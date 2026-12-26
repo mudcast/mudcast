@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -16,9 +17,10 @@ import (
 )
 
 const (
-	maxBatchBodyBytes  = 4 << 20 // 4 MiB
-	viewerWriteTimeout = 5 * time.Second
-	wsReadTimeout      = 60 * time.Second
+	maxBatchBodyBytes   = 4 << 20  // 4 MiB
+	maxPairingBodyBytes = 64 << 10 // 64 KiB
+	viewerWriteTimeout  = 5 * time.Second
+	wsReadTimeout       = 60 * time.Second
 )
 
 // Handler returns the HTTP handler serving all MCSP v0.2 API routes and static assets.
@@ -29,6 +31,11 @@ func (h *Hub) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/watch/{id}", h.handleWatchWS)
 	mux.HandleFunc("GET /v1/streams", h.handleStreams)
 	mux.HandleFunc("GET /v1/streams/{id}/clip.mcast", h.handleClipMcast)
+	mux.HandleFunc("POST /v1/device/code", h.handleDeviceCode)
+	mux.HandleFunc("POST /v1/device/token", h.handleDeviceToken)
+	mux.HandleFunc("GET /v1/device/lookup", h.handleDeviceLookup)
+	mux.HandleFunc("POST /v1/device/approve", h.handleDeviceApprove)
+	mux.HandleFunc("GET /pair", h.handlePairPage)
 
 	if h.packagesDir != "" {
 		mux.Handle("/packages/", http.StripPrefix("/packages/", http.FileServer(http.Dir(h.packagesDir))))
@@ -63,9 +70,183 @@ func isSameOriginOrEmpty(r *http.Request) bool {
 	return strings.EqualFold(u.Host, r.Host)
 }
 
+func isStrictSameOrigin(r *http.Request) bool {
+	origin := r.Header.Get("Origin")
+	if origin == "" {
+		return false
+	}
+	u, err := url.Parse(origin)
+	if err != nil || u.Host == "" {
+		return false
+	}
+	return strings.EqualFold(u.Host, r.Host)
+}
+
+func requestBaseURL(r *http.Request) string {
+	scheme := "http"
+	if r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https") {
+		scheme = "https"
+	}
+	return scheme + "://" + r.Host
+}
+
+func extractBearerToken(r *http.Request) (string, bool) {
+	auth := strings.TrimSpace(r.Header.Get("Authorization"))
+	if auth == "" {
+		return "", false
+	}
+	parts := strings.Fields(auth)
+	if len(parts) != 2 || !strings.EqualFold(parts[0], "Bearer") {
+		return "", false
+	}
+	return parts[1], true
+}
+
+func (h *Hub) authorizeIngest(w http.ResponseWriter, r *http.Request) (*IngestGrant, bool) {
+	tok, hasBearer := extractBearerToken(r)
+	if hasBearer {
+		grant, ok := h.pairing.ValidateToken(tok)
+		if !ok {
+			w.Header().Set("WWW-Authenticate", `Bearer realm="mudcast", error="invalid_token"`)
+			writeJSONError(w, http.StatusUnauthorized, "unauthorized", "invalid or expired bearer token", false)
+			return nil, false
+		}
+		return grant, true
+	}
+	if h.requireAuth {
+		w.Header().Set("WWW-Authenticate", `Bearer realm="mudcast"`)
+		writeJSONError(w, http.StatusUnauthorized, "unauthorized", "bearer token required", false)
+		return nil, false
+	}
+	return nil, true
+}
+
+func (h *Hub) handleDeviceCode(w http.ResponseWriter, r *http.Request) {
+	if !isSameOriginOrEmpty(r) {
+		writeJSONError(w, http.StatusForbidden, "origin_forbidden", "cross-origin pairing request rejected", false)
+		return
+	}
+
+	r.Body = http.MaxBytesReader(w, r.Body, maxPairingBodyBytes)
+	defer r.Body.Close()
+
+	var req mudcast.DeviceCodeRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "bad_json", "invalid device code JSON body", false)
+		return
+	}
+
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, h.pairing.Create(req, requestBaseURL(r)))
+}
+
+func (h *Hub) handleDeviceToken(w http.ResponseWriter, r *http.Request) {
+	if !isSameOriginOrEmpty(r) {
+		writeJSONError(w, http.StatusForbidden, "origin_forbidden", "cross-origin token request rejected", false)
+		return
+	}
+
+	r.Body = http.MaxBytesReader(w, r.Body, maxPairingBodyBytes)
+	defer r.Body.Close()
+
+	var req mudcast.DeviceTokenRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, mudcast.DeviceTokenResponse{
+			Error:            "invalid_request",
+			ErrorDescription: "invalid token request JSON body",
+		})
+		return
+	}
+	if strings.TrimSpace(req.DeviceCode) == "" {
+		writeJSON(w, http.StatusBadRequest, mudcast.DeviceTokenResponse{
+			Error:            "invalid_request",
+			ErrorDescription: "device_code is required",
+		})
+		return
+	}
+
+	resp, status := h.pairing.Poll(req.DeviceCode)
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, status, resp)
+}
+
+func (h *Hub) handleDeviceLookup(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	info, err := h.pairing.LookupByUserCode(r.URL.Query().Get("code"))
+	if err != nil {
+		switch {
+		case errors.Is(err, ErrPairingNotFound):
+			writeJSONError(w, http.StatusNotFound, "not_found", err.Error(), false)
+		case errors.Is(err, ErrPairingExpired):
+			writeJSONError(w, http.StatusGone, "expired_token", err.Error(), false)
+		case errors.Is(err, ErrPairingUsed):
+			writeJSONError(w, http.StatusConflict, "already_approved", err.Error(), false)
+		default:
+			writeJSONError(w, http.StatusInternalServerError, "lookup_failed", err.Error(), true)
+		}
+		return
+	}
+	writeJSON(w, http.StatusOK, info)
+}
+
+func (h *Hub) handleDeviceApprove(w http.ResponseWriter, r *http.Request) {
+	if !isStrictSameOrigin(r) {
+		writeJSONError(w, http.StatusForbidden, "origin_forbidden", "same-origin approval required", false)
+		return
+	}
+
+	r.Body = http.MaxBytesReader(w, r.Body, maxPairingBodyBytes)
+	defer r.Body.Close()
+
+	var req struct {
+		UserCode    string `json:"user_code"`
+		Broadcaster string `json:"broadcaster"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "bad_json", "invalid approve JSON body", false)
+		return
+	}
+
+	streamID, err := h.pairing.Approve(req.UserCode, req.Broadcaster)
+	if err != nil {
+		switch {
+		case errors.Is(err, ErrInvalidBroadcaster):
+			writeJSONError(w, http.StatusBadRequest, "invalid_broadcaster", err.Error(), false)
+		case errors.Is(err, ErrPairingNotFound):
+			writeJSONError(w, http.StatusNotFound, "not_found", err.Error(), false)
+		case errors.Is(err, ErrPairingExpired):
+			writeJSONError(w, http.StatusGone, "expired_token", err.Error(), false)
+		case errors.Is(err, ErrPairingUsed):
+			writeJSONError(w, http.StatusConflict, "already_approved", err.Error(), false)
+		default:
+			writeJSONError(w, http.StatusInternalServerError, "approve_failed", err.Error(), true)
+		}
+		return
+	}
+
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":        true,
+		"stream_id": streamID,
+		"watch_url": "/?stream=" + url.QueryEscape(streamID),
+	})
+}
+
+func (h *Hub) handlePairPage(w http.ResponseWriter, r *http.Request) {
+	if h.webDir == "" {
+		http.NotFound(w, r)
+		return
+	}
+	http.ServeFile(w, r, filepath.Join(h.webDir, "pair.html"))
+}
+
 func (h *Hub) handleIngestWS(w http.ResponseWriter, r *http.Request) {
 	if !isSameOriginOrEmpty(r) {
 		writeJSONError(w, http.StatusForbidden, "origin_forbidden", "cross-origin ingest rejected", false)
+		return
+	}
+	grant, ok := h.authorizeIngest(w, r)
+	if !ok {
 		return
 	}
 
@@ -88,7 +269,13 @@ func (h *Hub) handleIngestWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	welcome, err := h.RegisterStream(*helloEnv.Hello)
+	hello := *helloEnv.Hello
+	if grant != nil {
+		hello.Meta.Broadcaster = grant.Broadcaster
+		hello.Meta.StreamID = grant.StreamID
+	}
+
+	welcome, err := h.RegisterStream(hello)
 	if err != nil {
 		_ = writeWSError(ctx, conn, "invalid_hello", err.Error(), false)
 		return
@@ -134,6 +321,10 @@ func (h *Hub) handleIngestBatch(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusForbidden, "origin_forbidden", "cross-origin ingest rejected", false)
 		return
 	}
+	grant, ok := h.authorizeIngest(w, r)
+	if !ok {
+		return
+	}
 
 	r.Body = http.MaxBytesReader(w, r.Body, maxBatchBodyBytes)
 	defer r.Body.Close()
@@ -143,6 +334,14 @@ func (h *Hub) handleIngestBatch(w http.ResponseWriter, r *http.Request) {
 	if err := dec.Decode(&req); err != nil {
 		writeJSONError(w, http.StatusBadRequest, "bad_json", "invalid batch JSON body", false)
 		return
+	}
+
+	if grant != nil {
+		req.StreamID = grant.StreamID
+		if req.Hello != nil {
+			req.Hello.Meta.Broadcaster = grant.Broadcaster
+			req.Hello.Meta.StreamID = grant.StreamID
+		}
 	}
 
 	ack, err := h.IngestBatch(req)

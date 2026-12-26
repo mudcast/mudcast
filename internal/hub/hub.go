@@ -53,6 +53,8 @@ type Config struct {
 	MinDelaySec int
 	// AllowDevVerified allows producers to self-assert capabilities.verified_mud (dev only).
 	AllowDevVerified bool
+	// RequireAuth requires a valid Bearer ingest token on /v1/ingest and /v1/ingest/batch.
+	RequireAuth bool
 	// WebDir is the static directory served at /.
 	WebDir string
 	// PackagesDir is the static directory served at /packages/.
@@ -133,8 +135,10 @@ type Hub struct {
 	nowFn            func() time.Time
 	minDelaySec      int
 	AllowDevVerified bool
+	requireAuth      bool
 	webDir           string
 	packagesDir      string
+	pairing          *PairingStore
 	streams          map[string]*stream
 	nextViewerID     uint64
 }
@@ -150,10 +154,17 @@ func New(cfg Config) *Hub {
 		nowFn:            nowFn,
 		minDelaySec:      minDelay,
 		AllowDevVerified: cfg.AllowDevVerified,
+		requireAuth:      cfg.RequireAuth,
 		webDir:           cfg.WebDir,
 		packagesDir:      cfg.PackagesDir,
+		pairing:          NewPairingStore(nowFn),
 		streams:          make(map[string]*stream),
 	}
+}
+
+// Pairing returns the hub's RFC 8628 device pairing and Bearer token store.
+func (h *Hub) Pairing() *PairingStore {
+	return h.pairing
 }
 
 // RegisterStream creates or resumes a stream from a producer HelloMessage and returns the WelcomeMessage.

@@ -18,6 +18,7 @@ func main() {
 	addr := flag.String("addr", "127.0.0.1:8787", "HTTP listen address")
 	minDelay := flag.Int("min-delay", 0, "Hub minimum enforced delay floor in seconds")
 	devAllowVerified := flag.Bool("dev-allow-verified", false, "Allow producers to self-assert capabilities.verified_mud (dev only)")
+	requireAuth := flag.Bool("require-auth", false, "Require Bearer token authentication on ingest endpoints")
 	webDir := flag.String("web-dir", "web", "Directory served at /")
 	packagesDir := flag.String("packages-dir", "packages", "Directory served at /packages/")
 	flag.Parse()
@@ -25,6 +26,7 @@ func main() {
 	h := hub.New(hub.Config{
 		MinDelaySec:      *minDelay,
 		AllowDevVerified: *devAllowVerified,
+		RequireAuth:      *requireAuth,
 		WebDir:           *webDir,
 		PackagesDir:      *packagesDir,
 	})
@@ -54,7 +56,7 @@ func main() {
 
 	errCh := make(chan error, 1)
 	go func() {
-		log.Printf("mudcast-server listening on http://%s (min-delay=%ds web=%s packages=%s)", *addr, *minDelay, *webDir, *packagesDir)
+		log.Printf("mudcast-server listening on http://%s (min-delay=%ds require-auth=%v web=%s packages=%s)", *addr, *minDelay, *requireAuth, *webDir, *packagesDir)
 		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			errCh <- err
 		}

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -29,6 +30,12 @@ type Producer struct {
 
 // DialWS connects to a MUDcast hub WebSocket ingest endpoint and completes the Hello/Welcome handshake.
 func DialWS(ctx context.Context, ingestURL string, meta StreamMeta) (*Producer, error) {
+	return DialWSWithToken(ctx, ingestURL, "", meta)
+}
+
+// DialWSWithToken connects to a MUDcast hub WebSocket ingest endpoint with an optional Bearer token
+// and completes the Hello/Welcome handshake.
+func DialWSWithToken(ctx context.Context, ingestURL, bearerToken string, meta StreamMeta) (*Producer, error) {
 	if meta.StreamID == "" {
 		return nil, errors.New("mudcast: stream_id is required")
 	}
@@ -54,7 +61,16 @@ func DialWS(ctx context.Context, ingestURL string, meta StreamMeta) (*Producer, 
 		meta.BroadcasterType = BroadcasterHuman
 	}
 
-	conn, _, err := websocket.Dial(ctx, ingestURL, nil)
+	var dialOpts *websocket.DialOptions
+	if tok := strings.TrimSpace(bearerToken); tok != "" {
+		dialOpts = &websocket.DialOptions{
+			HTTPHeader: http.Header{
+				"Authorization": []string{"Bearer " + tok},
+			},
+		}
+	}
+
+	conn, _, err := websocket.Dial(ctx, ingestURL, dialOpts)
 	if err != nil {
 		return nil, fmt.Errorf("mudcast: dial %s: %w", ingestURL, err)
 	}
