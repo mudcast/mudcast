@@ -9,7 +9,8 @@
       color-scheme: dark;
       --bg: #0b0d11;
       --surface: #12151d;
-      --surface-hover: #181c26;
+      --surface-alt: #171b25;
+      --surface-hover: #1d2230;
       --border: #252b38;
       --border-strong: #363f52;
       --ink: #ece7dc;
@@ -18,6 +19,8 @@
       --accent-hover: #a62f28;
       --accent-ink: #f7f2ea;
       --live: #3fb950;
+      --live-text: #6ad97a;
+      --ai: #d4a259;
       --radius: 3px;
       --font-display: "DM Serif Display", "Iowan Old Style", Georgia, serif;
       --font-body: "Source Serif 4", Charter, Georgia, serif;
@@ -28,6 +31,7 @@
       color-scheme: light;
       --bg: #EFE7D6;
       --surface: #E5DAC1;
+      --surface-alt: #EFE7D6;
       --surface-hover: #DCD0B3;
       --border: rgba(26, 22, 20, 0.22);
       --border-strong: #0F0F0F;
@@ -37,6 +41,8 @@
       --accent-hover: #7A1812;
       --accent-ink: #EFE7D6;
       --live: #3A8A3A;
+      --live-text: #225C22;
+      --ai: #7A1812;
       --radius: 0px;
     }
 
@@ -44,6 +50,7 @@
       color-scheme: dark;
       --bg: #000000;
       --surface: #000000;
+      --surface-alt: #0d0d0d;
       --surface-hover: #1a1a1a;
       --border: #00FFFF;
       --border-strong: #FFFF00;
@@ -53,7 +60,21 @@
       --accent-hover: #00FFFF;
       --accent-ink: #000000;
       --live: #00FF00;
+      --live-text: #00FF00;
+      --ai: #00FFFF;
       --radius: 0px;
+    }
+
+    .sr-only {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      padding: 0;
+      margin: -1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+      white-space: nowrap;
+      border: 0;
     }
 
     .skip-links {
@@ -84,18 +105,18 @@
       outline-offset: 2px;
     }
 
-    html[data-theme="high-contrast"] .skip-link:focus,
-    html[data-theme="high-contrast"] .skip-link:focus-visible,
-    html[data-theme="high-contrast"] .btn:focus-visible,
-    html[data-theme="high-contrast"] .theme-btn:focus-visible,
-    html[data-theme="high-contrast"] .stream-chip:focus-visible {
+    :is(a, button, input):focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+    }
+
+    html[data-theme="high-contrast"] :is(a, button, input):focus-visible {
       outline: 3px solid #FFFF00;
       outline-offset: 2px;
     }
 
     @media (prefers-reduced-motion: reduce) {
-      .btn,
-      .stream-chip {
+      *, *::before, *::after {
         transition: none !important;
       }
     }
@@ -118,20 +139,20 @@
       flex-direction: column;
       height: 100dvh;
       min-height: 100vh;
-      padding: 0.75rem 1rem 0.9rem;
-      gap: 0.65rem;
+      padding: 0.65rem 1rem 0.85rem;
+      gap: 0.55rem;
       max-width: 1520px;
       margin: 0 auto;
     }
 
-    /* ---- Header ---- */
+    /* ---- Masthead ---- */
     .masthead {
       display: flex;
       flex-wrap: wrap;
       align-items: center;
       justify-content: space-between;
-      gap: 0.6rem 1rem;
-      padding-bottom: 0.55rem;
+      gap: 0.55rem 1rem;
+      padding-bottom: 0.5rem;
       border-bottom: 1px solid var(--border-strong);
     }
 
@@ -165,33 +186,37 @@
       display: flex;
       flex-wrap: wrap;
       align-items: center;
-      gap: 0.5rem;
+      gap: 0.45rem;
     }
 
     .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 0.35rem;
       font: inherit;
       font-family: var(--font-mono);
       font-size: 0.72rem;
       letter-spacing: 0.04em;
-      padding: 0.34rem 0.7rem;
+      padding: 0.32rem 0.68rem;
+      min-block-size: 30px;
       border: 1px solid var(--border-strong);
       border-radius: var(--radius);
       background: var(--surface);
       color: var(--ink);
+      text-decoration: none;
       cursor: pointer;
       white-space: nowrap;
       transition: background 120ms ease;
     }
 
-    .btn:hover {
+    .btn:hover:not(:disabled) {
       background: var(--surface-hover);
     }
 
-    .btn:focus-visible,
-    .theme-btn:focus-visible,
-    .stream-chip:focus-visible {
-      outline: 2px solid var(--accent);
-      outline-offset: 2px;
+    .btn:disabled {
+      opacity: 0.5;
+      cursor: not-allowed;
     }
 
     .btn-primary {
@@ -200,9 +225,15 @@
       border-color: var(--accent);
     }
 
-    .btn-primary:hover {
+    .btn-primary:hover:not(:disabled) {
       background: var(--accent-hover);
       border-color: var(--accent-hover);
+    }
+
+    .btn-sm {
+      font-size: 0.68rem;
+      padding: 0.2rem 0.5rem;
+      min-block-size: 26px;
     }
 
     .theme-group {
@@ -216,7 +247,8 @@
       font: inherit;
       font-family: var(--font-mono);
       font-size: 0.7rem;
-      padding: 0.34rem 0.65rem;
+      padding: 0.32rem 0.6rem;
+      min-block-size: 30px;
       border: none;
       background: var(--surface);
       color: var(--ink-muted);
@@ -233,61 +265,238 @@
       font-weight: 700;
     }
 
-    /* ---- Watch -> Play Strip ---- */
-    .live-strip {
-      display: flex;
+    /* ---- Auth Masthead Control ---- */
+    .auth-controls {
+      display: inline-flex;
       align-items: center;
-      gap: 0.6rem;
-      min-height: 2.35rem;
-      padding: 0.35rem 0.65rem;
+      gap: 0.4rem;
+      position: relative;
+    }
+
+    .auth-user-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.35rem;
+      padding: 0.22rem 0.55rem;
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      background: var(--surface);
+      font-family: var(--font-mono);
+      font-size: 0.72rem;
+      color: var(--ink);
+    }
+
+    .auth-avatar {
+      width: 18px;
+      height: 18px;
+      border-radius: 50%;
+      object-fit: cover;
+      border: 1px solid var(--border-strong);
+    }
+
+    .signin-popover {
+      margin: 0;
+      padding: 0.55rem;
+      border: 1px solid var(--border-strong);
+      border-radius: var(--radius);
+      background: var(--surface);
+      color: var(--ink);
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+      min-width: 210px;
+    }
+
+    .signin-popover:popover-open {
+      display: flex;
+      flex-direction: column;
+      gap: 0.4rem;
+      position: fixed;
+      inset: 3.5rem 1rem auto auto;
+    }
+
+    .signin-popover-title {
+      margin: 0 0 0.15rem;
+      font-family: var(--font-mono);
+      font-size: 0.66rem;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: var(--ink-muted);
+    }
+
+    /* ---- Directory Shelf ---- */
+    .directory {
       background: var(--surface);
       border: 1px solid var(--border);
       border-radius: var(--radius);
-      overflow-x: auto;
-    }
-
-    .strip-label {
-      font-family: var(--font-mono);
-      font-size: 0.66rem;
-      font-weight: 700;
-      letter-spacing: 0.1em;
-      text-transform: uppercase;
-      color: var(--ink-muted);
-      white-space: nowrap;
+      display: flex;
+      flex-direction: column;
       flex-shrink: 0;
     }
 
-    .stream-list {
+    .directory-bar {
       display: flex;
       align-items: center;
-      gap: 0.45rem;
+      justify-content: space-between;
+      gap: 0.5rem;
+      padding: 0 0.55rem;
+      border-bottom: 1px solid var(--border);
+      min-block-size: 38px;
+    }
+
+    .directory[data-collapsed="true"] .directory-bar {
+      border-bottom: none;
+    }
+
+    .tablist {
+      display: flex;
+      align-items: stretch;
+      gap: 0.2rem;
+      overflow-x: auto;
+      scrollbar-width: none;
       flex: 1 1 auto;
       min-width: 0;
     }
 
-    .stream-chip {
+    .tablist::-webkit-scrollbar {
+      display: none;
+    }
+
+    .tab-btn {
+      position: relative;
+      flex: none;
       display: inline-flex;
       align-items: center;
-      gap: 0.4rem;
-      padding: 0.24rem 0.6rem;
-      border: 1px solid var(--border);
-      border-radius: var(--radius);
+      gap: 0.35rem;
+      padding: 0.45rem 0.7rem;
+      min-block-size: 36px;
+      border: none;
       background: transparent;
-      color: var(--ink);
+      color: var(--ink-muted);
       font-family: var(--font-mono);
       font-size: 0.72rem;
+      letter-spacing: 0.03em;
       cursor: pointer;
       white-space: nowrap;
-      transition: background 120ms ease, border-color 120ms ease;
     }
 
-    .stream-chip:hover {
-      background: var(--surface-hover);
+    .tab-btn:hover {
+      color: var(--ink);
     }
 
-    .stream-chip[aria-current="true"] {
+    .tab-btn[aria-selected="true"] {
+      color: var(--ink);
+    }
+
+    .tab-btn[aria-selected="true"]::after {
+      content: "";
+      position: absolute;
+      inset: auto 0 0;
+      border-block-end: 3px solid var(--accent);
+    }
+
+    .tab-count {
+      font-size: 0.66rem;
+      padding: 0.05rem 0.32rem;
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      color: var(--ink-muted);
+    }
+
+    .tab-btn[aria-selected="true"] .tab-count {
+      border-color: var(--border-strong);
+      color: var(--ink);
+    }
+
+    .directory-body {
+      max-height: 225px;
+      overflow-y: auto;
+    }
+
+    .directory[data-collapsed="true"] .directory-body {
+      display: none;
+    }
+
+    /* No padding/borders/bg on [role="tabpanel"] itself so hidden="until-found" renders cleanly */
+    .panel-inner {
+      padding: 0.55rem 0.65rem 0.65rem;
+      display: flex;
+      flex-direction: column;
+      gap: 0.55rem;
+    }
+
+    .panel-toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.45rem;
+    }
+
+    .filter-group {
+      display: inline-flex;
+      border: 1px solid var(--border-strong);
+      border-radius: var(--radius);
+      overflow: hidden;
+    }
+
+    .filter-btn {
+      font: inherit;
+      font-family: var(--font-mono);
+      font-size: 0.68rem;
+      padding: 0.22rem 0.55rem;
+      min-block-size: 26px;
+      border: none;
+      background: transparent;
+      color: var(--ink-muted);
+      cursor: pointer;
+    }
+
+    .filter-btn:not(:last-child) {
+      border-right: 1px solid var(--border-strong);
+    }
+
+    .filter-btn[aria-pressed="true"] {
+      background: var(--accent);
+      color: var(--accent-ink);
+      font-weight: 700;
+    }
+
+    .card-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(290px, 1fr));
+      gap: 0.5rem;
+      margin: 0;
+      padding: 0;
+      list-style: none;
+    }
+
+    .dir-card {
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 0.4rem;
+      padding: 0.55rem 0.65rem;
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      background: var(--surface-alt);
+    }
+
+    .dir-card[data-active="true"] {
       border-color: var(--accent);
       background: var(--surface-hover);
+    }
+
+    .card-head {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 0.4rem;
+    }
+
+    .card-title-row {
+      display: flex;
+      align-items: center;
+      gap: 0.4rem;
+      min-width: 0;
     }
 
     .chip-dot {
@@ -298,16 +507,104 @@
       flex-shrink: 0;
     }
 
-    .chip-meta {
-      color: var(--ink-muted);
-      font-size: 0.68rem;
+    .card-title {
+      font-family: var(--font-mono);
+      font-size: 0.78rem;
+      font-weight: 700;
+      color: var(--ink);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
     }
 
-    .strip-empty {
+    .card-sub {
+      margin: 0;
       font-family: var(--font-mono);
-      font-size: 0.72rem;
+      font-size: 0.7rem;
       color: var(--ink-muted);
       white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .badge-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.3rem;
+    }
+
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      padding: 0.08rem 0.38rem;
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      font-family: var(--font-mono);
+      font-size: 0.64rem;
+      color: var(--ink-muted);
+      white-space: nowrap;
+    }
+
+    .badge-verified {
+      border-color: var(--live);
+      color: var(--live-text);
+    }
+
+    .badge-ai {
+      border-color: var(--ai);
+      color: var(--ai);
+    }
+
+    .card-actions {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.35rem;
+    }
+
+    .empty-note {
+      margin: 0;
+      font-family: var(--font-mono);
+      font-size: 0.74rem;
+      color: var(--ink-muted);
+      padding: 0.25rem 0;
+    }
+
+    /* ---- Verify MUD Domain Form ---- */
+    .verify-form {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.45rem;
+    }
+
+    .verify-label {
+      font-family: var(--font-mono);
+      font-size: 0.7rem;
+      color: var(--ink-muted);
+      white-space: nowrap;
+    }
+
+    .verify-input {
+      padding: 0.25rem 0.5rem;
+      min-block-size: 28px;
+      min-width: 190px;
+      border: 1px solid var(--border-strong);
+      border-radius: var(--radius);
+      background: var(--bg);
+      color: var(--ink);
+      font-family: var(--font-mono);
+      font-size: 0.74rem;
+    }
+
+    .verify-status {
+      font-family: var(--font-mono);
+      font-size: 0.7rem;
+      color: var(--live-text);
+    }
+
+    .verify-status[data-error="true"] {
+      color: var(--accent);
     }
 
     /* ---- Main Player ---- */
@@ -337,7 +634,7 @@
         min-height: 100dvh;
       }
       mudcast-player {
-        min-height: 620px;
+        min-height: 580px;
       }
     }
   </style>
@@ -345,8 +642,11 @@
 <body>
   <div class="skip-links">
     <a class="skip-link" id="skip-to-terminal" href="#main-content">Skip to live terminal</a>
-    <a class="skip-link" href="#live-streams">Skip to live streams</a>
+    <a class="skip-link" href="#directory-tabs">Skip to directory</a>
   </div>
+
+  <div class="sr-only" id="hub-live-status" aria-live="polite" aria-atomic="true"></div>
+
   <div class="app">
     <header class="masthead">
       <div class="brand">
@@ -360,17 +660,78 @@
           <button type="button" class="theme-btn" data-theme-choice="paperback" aria-pressed="false">Haunted Paperback</button>
           <button type="button" class="theme-btn" data-theme-choice="high-contrast" aria-pressed="false">High Contrast</button>
         </div>
-        <button type="button" class="btn btn-primary" id="load-replay-btn">Load .mcast Replay</button>
+        <button type="button" class="btn" id="load-replay-btn">Load .mcast</button>
         <input type="file" class="file-input-hidden" id="replay-file-input" accept=".mcast,.ndjson,.json,text/plain" />
+        <div class="auth-controls" id="auth-controls"></div>
       </div>
     </header>
 
-    <nav class="live-strip" id="live-streams" tabindex="-1" aria-label="Live streams">
-      <span class="strip-label">Watch Live</span>
-      <div class="stream-list" id="stream-list">
-        <span class="strip-empty">Scanning hub for active broadcasts…</span>
+    <section class="directory" id="directory" data-collapsed="false" aria-label="MUDcast Directory">
+      <div class="directory-bar">
+        <div class="tablist" id="directory-tabs" role="tablist" aria-label="Directory views">
+          <button type="button" class="tab-btn" id="tab-live" role="tab" aria-selected="true" tabindex="0" data-tab="live">
+            <span>Live Now</span>
+            <span class="tab-count" id="count-live">0</span>
+          </button>
+          <button type="button" class="tab-btn" id="tab-clips" role="tab" aria-selected="false" tabindex="-1" data-tab="clips">
+            <span>Clips</span>
+            <span class="tab-count" id="count-clips">0</span>
+          </button>
+          <button type="button" class="tab-btn" id="tab-muds" role="tab" aria-selected="false" tabindex="-1" data-tab="muds">
+            <span>Supports MUDcast</span>
+            <span class="tab-count" id="count-muds">0</span>
+          </button>
+        </div>
+        <button type="button" class="btn btn-sm" id="toggle-directory-btn" aria-expanded="true">Hide Directory</button>
       </div>
-    </nav>
+
+      <div class="directory-body" id="directory-body">
+        <div id="panel-live" role="tabpanel" aria-labelledby="tab-live">
+          <div class="panel-inner">
+            <div class="panel-toolbar">
+              <div class="filter-group" role="group" aria-label="Filter live streams by broadcaster type">
+                <button type="button" class="filter-btn" data-stream-filter="all" aria-pressed="true">All</button>
+                <button type="button" class="filter-btn" data-stream-filter="human" aria-pressed="false">Human</button>
+                <button type="button" class="filter-btn" data-stream-filter="ai" aria-pressed="false">AI</button>
+              </div>
+              <span class="empty-note" id="live-summary">Scanning hub for active broadcasts…</span>
+            </div>
+            <ul class="card-grid" id="stream-list" role="list"></ul>
+          </div>
+        </div>
+
+        <div id="panel-clips" role="tabpanel" aria-labelledby="tab-clips" hidden="until-found">
+          <div class="panel-inner">
+            <div class="panel-toolbar">
+              <span class="empty-note" id="clips-summary">Loading saved clips…</span>
+              <button type="button" class="btn btn-sm" id="refresh-clips-btn">Refresh</button>
+            </div>
+            <ul class="card-grid" id="clips-list" role="list"></ul>
+          </div>
+        </div>
+
+        <div id="panel-muds" role="tabpanel" aria-labelledby="tab-muds" hidden="until-found">
+          <div class="panel-inner">
+            <form class="verify-form" id="verify-mud-form" novalidate>
+              <label class="verify-label" for="verify-domain-input">Verify a MUD domain:</label>
+              <input
+                type="text"
+                id="verify-domain-input"
+                name="domain"
+                class="verify-input"
+                placeholder="darkpawns.org"
+                autocomplete="off"
+                spellcheck="false"
+                required
+              />
+              <button type="submit" class="btn btn-sm btn-primary" id="verify-mud-btn">Verify Domain</button>
+              <span class="verify-status" id="verify-status" role="status" aria-live="polite"></span>
+            </form>
+            <ul class="card-grid" id="muds-list" role="list"></ul>
+          </div>
+        </div>
+      </div>
+    </section>
 
     <main class="stage-main" id="main-content" tabindex="-1">
       <mudcast-player id="player" theme="dark"></mudcast-player>
@@ -379,18 +740,81 @@
 
   <script type="module">
     import "/packages/player/mudcast-player.js";
+    import { formatClipDuration, safeHttpUrl } from "/packages/core/index.js";
+
+    const STORAGE_THEME_KEY = "mudcast-theme";
+    const PROVIDER_LABELS = {
+      google: "Google",
+      discord: "Discord",
+      github: "GitHub",
+    };
 
     const player = document.getElementById("player");
-    const streamList = document.getElementById("stream-list");
+    const hubLiveStatus = document.getElementById("hub-live-status");
+    const authControls = document.getElementById("auth-controls");
     const loadReplayBtn = document.getElementById("load-replay-btn");
     const replayFileInput = document.getElementById("replay-file-input");
     const themeBtns = [...document.querySelectorAll("[data-theme-choice]")];
-
-    const STORAGE_THEME_KEY = "mudcast-theme";
     const skipToTerminal = document.getElementById("skip-to-terminal");
-    let selectedStreamId = new URLSearchParams(window.location.search).get("stream") || "";
-    let replayActive = false;
 
+    const directoryEl = document.getElementById("directory");
+    const toggleDirectoryBtn = document.getElementById("toggle-directory-btn");
+    const tabBtns = [...document.querySelectorAll('[role="tab"]')];
+    const tabPanels = {
+      live: document.getElementById("panel-live"),
+      clips: document.getElementById("panel-clips"),
+      muds: document.getElementById("panel-muds"),
+    };
+    const countEls = {
+      live: document.getElementById("count-live"),
+      clips: document.getElementById("count-clips"),
+      muds: document.getElementById("count-muds"),
+    };
+
+    const filterBtns = [...document.querySelectorAll("[data-stream-filter]")];
+    const liveSummary = document.getElementById("live-summary");
+    const streamList = document.getElementById("stream-list");
+
+    const clipsSummary = document.getElementById("clips-summary");
+    const clipsList = document.getElementById("clips-list");
+    const refreshClipsBtn = document.getElementById("refresh-clips-btn");
+
+    const verifyMudForm = document.getElementById("verify-mud-form");
+    const verifyDomainInput = document.getElementById("verify-domain-input");
+    const verifyMudBtn = document.getElementById("verify-mud-btn");
+    const verifyStatus = document.getElementById("verify-status");
+    const mudsList = document.getElementById("muds-list");
+
+    const initialParams = new URLSearchParams(window.location.search);
+    let selectedStreamId = initialParams.get("stream") || "";
+    let selectedClipId = initialParams.get("clip") || "";
+    let replayActive = Boolean(selectedClipId);
+    let activeTab = "live";
+    let streamFilter = "all";
+    let lastStreams = [];
+    let lastClips = [];
+    let lastMuds = [];
+
+    function announceStatus(msg) {
+      hubLiveStatus.textContent = "";
+      setTimeout(() => {
+        hubLiveStatus.textContent = msg;
+      }, 20);
+    }
+
+    function providerLabel(provider) {
+      const key = String(provider || "").toLowerCase();
+      return PROVIDER_LABELS[key] || (key ? key.charAt(0).toUpperCase() + key.slice(1) : "Account");
+    }
+
+    function formatShortDate(iso) {
+      if (!iso) return "";
+      const d = new Date(iso);
+      if (Number.isNaN(d.getTime())) return "";
+      return d.toLocaleDateString(undefined, { month: "short", day: "numeric" });
+    }
+
+    // ---- Theme Management ----
     function normalizeTheme(theme) {
       if (theme === "paperback" || theme === "high-contrast" || theme === "dark") {
         return theme;
@@ -442,6 +866,186 @@
       });
     }
 
+    // ---- Directory Collapse & Accessible Tabs ----
+    function setDirectoryCollapsed(collapsed) {
+      directoryEl.dataset.collapsed = String(Boolean(collapsed));
+      toggleDirectoryBtn.setAttribute("aria-expanded", String(!collapsed));
+      toggleDirectoryBtn.textContent = collapsed ? "Show Directory" : "Hide Directory";
+    }
+
+    toggleDirectoryBtn.addEventListener("click", () => {
+      const isCollapsed = directoryEl.dataset.collapsed === "true";
+      setDirectoryCollapsed(!isCollapsed);
+    });
+
+    function selectTab(tabName, { focusTab = false, expand = true } = {}) {
+      if (!tabPanels[tabName]) return;
+      activeTab = tabName;
+      if (expand && directoryEl.dataset.collapsed === "true") {
+        setDirectoryCollapsed(false);
+      }
+      for (const btn of tabBtns) {
+        const selected = btn.dataset.tab === tabName;
+        btn.setAttribute("aria-selected", String(selected));
+        btn.tabIndex = selected ? 0 : -1;
+        if (selected) {
+          btn.scrollIntoView({ block: "nearest", inline: "nearest" });
+          if (focusTab) btn.focus();
+        }
+      }
+      for (const [name, panel] of Object.entries(tabPanels)) {
+        if (name === tabName) {
+          panel.removeAttribute("hidden");
+        } else {
+          panel.setAttribute("hidden", "until-found");
+        }
+      }
+      if (tabName === "clips") {
+        fetchClips();
+      } else if (tabName === "muds") {
+        fetchMuds();
+      }
+    }
+
+    for (const btn of tabBtns) {
+      btn.addEventListener("click", () => selectTab(btn.dataset.tab, { expand: true }));
+      btn.addEventListener("keydown", (e) => {
+        const idx = tabBtns.indexOf(btn);
+        let nextIdx = -1;
+        if (e.key === "ArrowRight") nextIdx = (idx + 1) % tabBtns.length;
+        else if (e.key === "ArrowLeft") nextIdx = (idx - 1 + tabBtns.length) % tabBtns.length;
+        else if (e.key === "Home") nextIdx = 0;
+        else if (e.key === "End") nextIdx = tabBtns.length - 1;
+        if (nextIdx >= 0) {
+          e.preventDefault();
+          selectTab(tabBtns[nextIdx].dataset.tab, { focusTab: true, expand: true });
+        }
+      });
+    }
+
+    for (const [name, panel] of Object.entries(tabPanels)) {
+      panel.addEventListener("beforematch", () => {
+        selectTab(name, { expand: true });
+      });
+    }
+
+    // Start collapsed when deep-linked directly to a stream or clip so the player gets maximum height.
+    if (selectedStreamId || selectedClipId) {
+      setDirectoryCollapsed(true);
+    }
+
+    // ---- Auth Masthead Control ----
+    function buildReturnTo() {
+      return `${window.location.pathname}${window.location.search}`;
+    }
+
+    function renderAuthControls(data) {
+      authControls.textContent = "";
+      const authenticated = Boolean(data?.authenticated && data?.user);
+      const providers = Array.isArray(data?.providers) ? data.providers.filter((p) => typeof p === "string" && p) : [];
+      const devFallback = Boolean(data?.dev_fallback);
+
+      if (authenticated) {
+        const pill = document.createElement("span");
+        pill.className = "auth-user-pill";
+
+        const safeAvatar = safeHttpUrl(data.user.avatar_url);
+        if (safeAvatar) {
+          const img = document.createElement("img");
+          img.className = "auth-avatar";
+          img.src = safeAvatar;
+          img.alt = "";
+          pill.appendChild(img);
+        }
+
+        const handle = document.createElement("span");
+        handle.textContent = data.user.handle || data.user.display_name || "Signed in";
+        pill.appendChild(handle);
+        authControls.appendChild(pill);
+
+        const pairLink = document.createElement("a");
+        pairLink.className = "btn";
+        pairLink.href = "/pair";
+        pairLink.textContent = "Pair";
+        authControls.appendChild(pairLink);
+
+        const signOutBtn = document.createElement("button");
+        signOutBtn.type = "button";
+        signOutBtn.className = "btn";
+        signOutBtn.textContent = "Sign out";
+        signOutBtn.addEventListener("click", async () => {
+          signOutBtn.disabled = true;
+          try {
+            await fetch("/auth/logout", { method: "POST" });
+          } catch {
+            // Refresh auth status regardless.
+          }
+          await fetchAuthMe();
+        });
+        authControls.appendChild(signOutBtn);
+        return;
+      }
+
+      if (providers.length > 0) {
+        const popId = "signin-popover";
+        const trigger = document.createElement("button");
+        trigger.type = "button";
+        trigger.className = "btn btn-primary";
+        trigger.textContent = "Sign in";
+        trigger.setAttribute("popovertarget", popId);
+        authControls.appendChild(trigger);
+
+        const pop = document.createElement("div");
+        pop.id = popId;
+        pop.className = "signin-popover";
+        pop.setAttribute("popover", "auto");
+
+        const title = document.createElement("p");
+        title.className = "signin-popover-title";
+        title.textContent = "Sign in to MUDcast";
+        pop.appendChild(title);
+
+        for (const provider of providers) {
+          const a = document.createElement("a");
+          a.className = "btn";
+          a.href = `/auth/${encodeURIComponent(provider)}/login?return_to=${encodeURIComponent(buildReturnTo())}`;
+          a.textContent = `Continue with ${providerLabel(provider)}`;
+          pop.appendChild(a);
+        }
+        authControls.appendChild(pop);
+
+        const pairLink = document.createElement("a");
+        pairLink.className = "btn";
+        pairLink.href = "/pair";
+        pairLink.textContent = "Pair";
+        authControls.appendChild(pairLink);
+        return;
+      }
+
+      if (devFallback) {
+        const pairLink = document.createElement("a");
+        pairLink.className = "btn";
+        pairLink.href = "/pair";
+        pairLink.textContent = "Pair Broadcaster";
+        authControls.appendChild(pairLink);
+      }
+    }
+
+    async function fetchAuthMe() {
+      try {
+        const resp = await fetch("/auth/me", { cache: "no-store" });
+        if (!resp.ok) {
+          renderAuthControls({ authenticated: false, providers: [], dev_fallback: true });
+          return;
+        }
+        const data = await resp.json();
+        renderAuthControls(data);
+      } catch {
+        renderAuthControls({ authenticated: false, providers: [], dev_fallback: true });
+      }
+    }
+
+    // ---- Replay Loading ----
     loadReplayBtn.addEventListener("click", () => replayFileInput.click());
     replayFileInput.addEventListener("change", async (e) => {
       const file = e.target.files?.[0];
@@ -450,10 +1054,12 @@
         const text = await file.text();
         replayActive = true;
         selectedStreamId = "";
-        player.loadMcast(text);
+        selectedClipId = "";
+        player.loadReplay(text);
         renderStreamList(lastStreams);
+        renderClipsList(lastClips);
       } catch (err) {
-        console.error("Failed to load .mcast replay:", err);
+        announceStatus(`Failed to load replay: ${err.message}`);
       } finally {
         e.target.value = "";
       }
@@ -465,62 +1071,156 @@
       renderStreamList(lastStreams);
     });
 
+    player.addEventListener("clip-saved", () => {
+      fetchClips();
+    });
+
+    // ---- Live Streams Tab ----
+    for (const btn of filterBtns) {
+      btn.addEventListener("click", () => {
+        streamFilter = btn.dataset.streamFilter || "all";
+        for (const other of filterBtns) {
+          other.setAttribute("aria-pressed", String(other === btn));
+        }
+        renderStreamList(lastStreams);
+      });
+    }
+
     function selectStream(streamId) {
       if (!streamId) return;
       replayActive = false;
       selectedStreamId = streamId;
+      selectedClipId = "";
       const url = new URL(window.location.href);
       url.searchParams.set("stream", streamId);
+      url.searchParams.delete("clip");
       window.history.replaceState({}, "", url);
       player.loadStream(streamId, window.location.origin);
       renderStreamList(lastStreams);
+      renderClipsList(lastClips);
     }
 
-    let lastStreams = [];
-
     function renderStreamList(streams) {
+      const all = Array.isArray(streams) ? streams : [];
+      countEls.live.textContent = String(all.length);
+
+      const filtered = all.filter((s) => {
+        if (streamFilter === "ai") return s.broadcaster_type === "ai";
+        if (streamFilter === "human") return s.broadcaster_type !== "ai";
+        return true;
+      });
+
       streamList.textContent = "";
-      if (!Array.isArray(streams) || streams.length === 0) {
-        const empty = document.createElement("span");
-        empty.className = "strip-empty";
-        empty.textContent = "No live broadcasts yet — start one with `go run ./cmd/mudcast-demo` or load a .mcast replay.";
-        streamList.appendChild(empty);
+      if (all.length === 0) {
+        liveSummary.textContent = "No live broadcasts yet — start one with `mudcast proxy` or load a .mcast replay.";
         return;
       }
 
-      for (const s of streams) {
-        const btn = document.createElement("button");
-        btn.type = "button";
-        btn.className = "stream-chip";
-        if (!replayActive && s.stream_id === selectedStreamId) {
-          btn.setAttribute("aria-current", "true");
-        }
+      liveSummary.textContent =
+        filtered.length === all.length
+          ? `${all.length} live broadcast${all.length === 1 ? "" : "s"}`
+          : `Showing ${filtered.length} of ${all.length} live broadcasts`;
+
+      if (filtered.length === 0) {
+        const li = document.createElement("li");
+        const p = document.createElement("p");
+        p.className = "empty-note";
+        p.textContent = `No ${streamFilter === "ai" ? "AI" : "human"} broadcasts live right now.`;
+        li.appendChild(p);
+        streamList.appendChild(li);
+        return;
+      }
+
+      for (const s of filtered) {
+        const li = document.createElement("li");
+        li.className = "dir-card";
+        const isCurrent = !replayActive && s.stream_id === selectedStreamId;
+        li.dataset.active = String(isCurrent);
+
+        const head = document.createElement("div");
+        head.className = "card-head";
+
+        const titleRow = document.createElement("div");
+        titleRow.className = "card-title-row";
 
         const dot = document.createElement("span");
         dot.className = "chip-dot";
         dot.setAttribute("aria-hidden", "true");
-        btn.appendChild(dot);
+        titleRow.appendChild(dot);
 
+        const titleEl = document.createElement("span");
+        titleEl.className = "card-title";
         const who = s.character || s.broadcaster || s.stream_id;
-        const label = document.createElement("strong");
-        label.textContent = who;
-        btn.appendChild(label);
+        titleEl.textContent = s.title ? `${who} — ${s.title}` : who;
+        titleRow.appendChild(titleEl);
+        head.appendChild(titleRow);
+        li.appendChild(head);
 
-        if (s.title) {
-          const title = document.createElement("span");
-          title.textContent = `— ${s.title}`;
-          btn.appendChild(title);
+        const sub = document.createElement("p");
+        sub.className = "card-sub";
+        const mudLabel = s.mud_name || s.mud || "Unknown MUD";
+        const locParts = [mudLabel];
+        if (s.room_name) locParts.push(s.room_name);
+        else if (s.zone_name) locParts.push(s.zone_name);
+        sub.textContent = locParts.join(" · ");
+        li.appendChild(sub);
+
+        const badges = document.createElement("div");
+        badges.className = "badge-row";
+
+        if (s.capabilities?.verified_mud) {
+          const b = document.createElement("span");
+          b.className = "badge badge-verified";
+          b.textContent = "✓ Verified MUD";
+          badges.appendChild(b);
         }
 
-        const kind = s.broadcaster_type === "ai" ? "AI Agent" : "Human";
-        const viewers = typeof s.viewer_count === "number" ? s.viewer_count : 0;
-        const meta = document.createElement("span");
-        meta.className = "chip-meta";
-        meta.textContent = `· ${kind} · ${viewers} watching`;
-        btn.appendChild(meta);
+        const kindBadge = document.createElement("span");
+        kindBadge.className = s.broadcaster_type === "ai" ? "badge badge-ai" : "badge";
+        kindBadge.textContent = s.broadcaster_type === "ai" ? "AI Agent" : "Human";
+        badges.appendChild(kindBadge);
 
-        btn.addEventListener("click", () => selectStream(s.stream_id));
-        streamList.appendChild(btn);
+        const delaySec = Number(s.effective_delay_sec) || 0;
+        if (delaySec > 0) {
+          const delayBadge = document.createElement("span");
+          delayBadge.className = "badge";
+          delayBadge.textContent = `${delaySec}s delay`;
+          badges.appendChild(delayBadge);
+        }
+
+        const viewers = typeof s.viewer_count === "number" ? s.viewer_count : 0;
+        const viewerBadge = document.createElement("span");
+        viewerBadge.className = "badge";
+        viewerBadge.textContent = `${viewers} watching`;
+        badges.appendChild(viewerBadge);
+
+        li.appendChild(badges);
+
+        const actions = document.createElement("div");
+        actions.className = "card-actions";
+
+        const watchBtn = document.createElement("button");
+        watchBtn.type = "button";
+        watchBtn.className = isCurrent ? "btn btn-sm btn-primary" : "btn btn-sm";
+        watchBtn.textContent = isCurrent ? "Watching" : "Watch";
+        watchBtn.setAttribute("aria-label", `${isCurrent ? "Watching" : "Watch"} ${who}`);
+        watchBtn.addEventListener("click", () => selectStream(s.stream_id));
+        actions.appendChild(watchBtn);
+
+        const playHref = safeHttpUrl(s.play_url);
+        if (playHref) {
+          const playLink = document.createElement("a");
+          playLink.className = "btn btn-sm";
+          playLink.href = playHref;
+          playLink.target = "_blank";
+          playLink.rel = "noopener noreferrer";
+          playLink.textContent = "Watch → Play";
+          playLink.setAttribute("aria-label", `Play ${mudLabel}`);
+          actions.appendChild(playLink);
+        }
+
+        li.appendChild(actions);
+        streamList.appendChild(li);
       }
     }
 
@@ -535,7 +1235,7 @@
         if (!replayActive) {
           if (selectedStreamId && !player.streamId) {
             player.loadStream(selectedStreamId, window.location.origin);
-          } else if (!selectedStreamId && streams.length > 0) {
+          } else if (!selectedStreamId && !selectedClipId && streams.length > 0) {
             selectStream(streams[0].stream_id);
             return;
           }
@@ -546,12 +1246,298 @@
       }
     }
 
-    if (selectedStreamId) {
+    // ---- Clips Tab ----
+    async function loadClipById(clipId) {
+      if (!clipId) return;
+      try {
+        const resp = await fetch(`/v1/clips/${encodeURIComponent(clipId)}.mcast`, { cache: "no-store" });
+        if (!resp.ok) {
+          announceStatus("Could not load clip.");
+          return;
+        }
+        const text = await resp.text();
+        replayActive = true;
+        selectedStreamId = "";
+        selectedClipId = clipId;
+        const url = new URL(window.location.href);
+        url.searchParams.set("clip", clipId);
+        url.searchParams.delete("stream");
+        window.history.replaceState({}, "", url);
+        player.loadReplay(text);
+        renderStreamList(lastStreams);
+        renderClipsList(lastClips);
+        announceStatus("Clip loaded in player.");
+      } catch {
+        announceStatus("Network error loading clip.");
+      }
+    }
+
+    function renderClipsList(clips) {
+      const list = Array.isArray(clips) ? clips : [];
+      countEls.clips.textContent = String(list.length);
+      clipsList.textContent = "";
+
+      if (list.length === 0) {
+        clipsSummary.textContent = "No saved clips yet. Click Save Clip while watching a live stream.";
+        return;
+      }
+
+      clipsSummary.textContent = `${list.length} saved clip${list.length === 1 ? "" : "s"}`;
+
+      for (const c of list) {
+        const li = document.createElement("li");
+        li.className = "dir-card";
+        const isCurrent = replayActive && c.clip_id === selectedClipId;
+        li.dataset.active = String(isCurrent);
+
+        const titleEl = document.createElement("span");
+        titleEl.className = "card-title";
+        titleEl.textContent = c.title || "Untitled Clip";
+        li.appendChild(titleEl);
+
+        const sub = document.createElement("p");
+        sub.className = "card-sub";
+        const who = c.character || c.broadcaster || "Unknown";
+        const parts = [who];
+        if (c.mud) parts.push(c.mud);
+        const dateStr = formatShortDate(c.created_at);
+        if (dateStr) parts.push(dateStr);
+        sub.textContent = parts.join(" · ");
+        li.appendChild(sub);
+
+        const badges = document.createElement("div");
+        badges.className = "badge-row";
+
+        if (c.broadcaster_type === "ai") {
+          const b = document.createElement("span");
+          b.className = "badge badge-ai";
+          b.textContent = "AI Agent";
+          badges.appendChild(b);
+        }
+
+        const durBadge = document.createElement("span");
+        durBadge.className = "badge";
+        durBadge.textContent = formatClipDuration(c.duration_ms);
+        badges.appendChild(durBadge);
+
+        if (typeof c.frame_count === "number" && c.frame_count > 0) {
+          const fBadge = document.createElement("span");
+          fBadge.className = "badge";
+          fBadge.textContent = `${c.frame_count} frames`;
+          badges.appendChild(fBadge);
+        }
+
+        li.appendChild(badges);
+
+        const actions = document.createElement("div");
+        actions.className = "card-actions";
+
+        const playBtn = document.createElement("button");
+        playBtn.type = "button";
+        playBtn.className = isCurrent ? "btn btn-sm btn-primary" : "btn btn-sm";
+        playBtn.textContent = isCurrent ? "Playing Clip" : "Play Clip";
+        playBtn.setAttribute("aria-label", `Play clip ${c.title || c.clip_id}`);
+        playBtn.addEventListener("click", () => loadClipById(c.clip_id));
+        actions.appendChild(playBtn);
+
+        const shareBtn = document.createElement("button");
+        shareBtn.type = "button";
+        shareBtn.className = "btn btn-sm";
+        shareBtn.textContent = "Share";
+        shareBtn.setAttribute("aria-label", `Copy share link for ${c.title || c.clip_id}`);
+        shareBtn.addEventListener("click", async () => {
+          const shareUrl = `${window.location.origin}/clip/${encodeURIComponent(c.clip_id)}`;
+          try {
+            await navigator.clipboard.writeText(shareUrl);
+            shareBtn.textContent = "Copied!";
+            announceStatus("Clip link copied to clipboard.");
+            setTimeout(() => {
+              shareBtn.textContent = "Share";
+            }, 2200);
+          } catch {
+            window.prompt("Copy clip link:", shareUrl);
+          }
+        });
+        actions.appendChild(shareBtn);
+
+        li.appendChild(actions);
+        clipsList.appendChild(li);
+      }
+    }
+
+    async function fetchClips() {
+      try {
+        const resp = await fetch("/v1/clips", { cache: "no-store" });
+        if (!resp.ok) return;
+        const data = await resp.json();
+        const clips = Array.isArray(data) ? data : Array.isArray(data?.clips) ? data.clips : [];
+        lastClips = clips;
+        renderClipsList(clips);
+      } catch {
+        // Keep current UI quiet on transient failures.
+      }
+    }
+
+    refreshClipsBtn.addEventListener("click", fetchClips);
+
+    // ---- Supports MUDcast Tab ----
+    function renderMudsList(muds) {
+      const list = Array.isArray(muds) ? muds : [];
+      countEls.muds.textContent = String(list.length);
+      mudsList.textContent = "";
+
+      if (list.length === 0) {
+        const li = document.createElement("li");
+        const p = document.createElement("p");
+        p.className = "empty-note";
+        p.textContent = "No MUDs registered yet. Verify a domain with /.well-known/mudcast.json above.";
+        li.appendChild(p);
+        mudsList.appendChild(li);
+        return;
+      }
+
+      for (const m of list) {
+        const li = document.createElement("li");
+        li.className = "dir-card";
+
+        const titleEl = document.createElement("span");
+        titleEl.className = "card-title";
+        titleEl.textContent = m.name || m.domain || m.slug || "Unnamed MUD";
+        li.appendChild(titleEl);
+
+        const sub = document.createElement("p");
+        sub.className = "card-sub";
+        const connParts = [];
+        if (m.domain) connParts.push(m.domain);
+        if (m.telnet_tls) connParts.push(`TLS ${m.telnet_tls}`);
+        else if (m.telnet) connParts.push(`Telnet ${m.telnet}`);
+        sub.textContent = connParts.join(" · ");
+        li.appendChild(sub);
+
+        const badges = document.createElement("div");
+        badges.className = "badge-row";
+
+        if (m.verified) {
+          const b = document.createElement("span");
+          b.className = "badge badge-verified";
+          b.textContent = "✓ Verified";
+          badges.appendChild(b);
+        }
+
+        if (typeof m.players_online === "number") {
+          const b = document.createElement("span");
+          b.className = "badge";
+          b.textContent = `${m.players_online} online`;
+          badges.appendChild(b);
+        }
+
+        if (typeof m.min_delay_sec === "number" && m.min_delay_sec > 0) {
+          const b = document.createElement("span");
+          b.className = "badge";
+          b.textContent = `${m.min_delay_sec}s min delay`;
+          badges.appendChild(b);
+        }
+
+        li.appendChild(badges);
+
+        const actions = document.createElement("div");
+        actions.className = "card-actions";
+
+        const playHref = safeHttpUrl(m.play_url);
+        if (playHref) {
+          const playLink = document.createElement("a");
+          playLink.className = "btn btn-sm btn-primary";
+          playLink.href = playHref;
+          playLink.target = "_blank";
+          playLink.rel = "noopener noreferrer";
+          playLink.textContent = "Play";
+          playLink.setAttribute("aria-label", `Play ${m.name || m.domain}`);
+          actions.appendChild(playLink);
+        }
+
+        const liveHref = safeHttpUrl(m.live_url);
+        if (liveHref) {
+          const liveLink = document.createElement("a");
+          liveLink.className = "btn btn-sm";
+          liveLink.href = liveHref;
+          liveLink.target = "_blank";
+          liveLink.rel = "noopener noreferrer";
+          liveLink.textContent = "Watch Live";
+          liveLink.setAttribute("aria-label", `Watch live streams for ${m.name || m.domain}`);
+          actions.appendChild(liveLink);
+        }
+
+        if (actions.childElementCount > 0) {
+          li.appendChild(actions);
+        }
+
+        mudsList.appendChild(li);
+      }
+    }
+
+    async function fetchMuds() {
+      try {
+        const resp = await fetch("/v1/muds", { cache: "no-store" });
+        if (!resp.ok) return;
+        const data = await resp.json();
+        const muds = Array.isArray(data) ? data : Array.isArray(data?.muds) ? data.muds : [];
+        lastMuds = muds;
+        renderMudsList(muds);
+      } catch {
+        // Keep current UI quiet on transient failures.
+      }
+    }
+
+    verifyMudForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const domain = verifyDomainInput.value.trim();
+      verifyStatus.dataset.error = "false";
+      if (!domain) {
+        verifyStatus.dataset.error = "true";
+        verifyStatus.textContent = "Enter a MUD domain (e.g. darkpawns.org).";
+        verifyDomainInput.focus();
+        return;
+      }
+
+      verifyMudBtn.disabled = true;
+      verifyStatus.textContent = "Verifying /.well-known/mudcast.json…";
+      try {
+        const resp = await fetch("/v1/muds/verify", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ domain }),
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok) {
+          verifyStatus.dataset.error = "true";
+          verifyStatus.textContent = data.message || "Domain verification failed.";
+          return;
+        }
+        verifyStatus.dataset.error = "false";
+        verifyStatus.textContent = `Verified ${data.name || data.domain || domain}!`;
+        verifyDomainInput.value = "";
+        announceStatus(`Verified ${data.name || data.domain || domain}.`);
+        await fetchMuds();
+      } catch {
+        verifyStatus.dataset.error = "true";
+        verifyStatus.textContent = "Network error while verifying domain.";
+      } finally {
+        verifyMudBtn.disabled = false;
+      }
+    });
+
+    // ---- Boot ----
+    if (selectedClipId) {
+      loadClipById(selectedClipId);
+    } else if (selectedStreamId) {
       player.loadStream(selectedStreamId, window.location.origin);
     }
 
+    fetchAuthMe();
     pollStreams();
-    setInterval(pollStreams, 3000);
+    fetchClips();
+    fetchMuds();
+    setInterval(pollStreams, 5000);
   </script>
 </body>
 </html>

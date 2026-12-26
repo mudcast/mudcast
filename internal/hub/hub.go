@@ -2,6 +2,7 @@ package hub
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,6 +14,9 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/mudcast/mudcast/internal/attest"
+	"github.com/mudcast/mudcast/internal/auth"
+	"github.com/mudcast/mudcast/internal/directory"
 	mudcast "github.com/mudcast/mudcast/sdk/go"
 )
 
@@ -41,13 +45,16 @@ const (
 
 // Sentinel errors returned by Hub operations.
 var (
-	ErrStreamNotFound = errors.New("hub: stream not found")
-	ErrClipsDisabled  = errors.New("hub: clips disabled by stream retention policy")
-	ErrFrameTooLarge  = errors.New("hub: frame payload exceeds max frame bytes")
-	ErrInvalidHello   = errors.New("hub: invalid hello metadata")
-	ErrStaleSession   = errors.New("hub: stale or mismatched producer session")
-	ErrUnauthorized   = errors.New("hub: unauthorized to modify authenticated stream")
+	ErrStreamNotFound     = errors.New("hub: stream not found")
+	ErrClipsDisabled      = errors.New("hub: clips disabled by stream retention policy")
+	ErrFrameTooLarge      = errors.New("hub: frame payload exceeds max frame bytes")
+	ErrInvalidHello       = errors.New("hub: invalid hello metadata")
+	ErrStaleSession       = errors.New("hub: stale or mismatched producer session")
+	ErrUnauthorized       = errors.New("hub: unauthorized to modify authenticated stream")
+	ErrInvalidAttestation = errors.New("hub: invalid mud session attestation")
 )
+
+const wellKnownCacheTTL = 5 * time.Minute
 
 // Config configures a Hub instance.
 type Config struct {
@@ -63,6 +70,14 @@ type Config struct {
 	WebDir string
 	// PackagesDir is the static directory served at /packages/.
 	PackagesDir string
+	// WellKnownFetcher fetches /.well-known/mudcast.json for a domain. Defaults to attest.FetchWellKnown.
+	WellKnownFetcher func(ctx context.Context, domain string) (*attest.WellKnownDoc, error)
+	// Auth enables OAuth2 login and authenticated device pairing approval when non-nil.
+	Auth *auth.Manager
+	// Directory stores MUD directory entries and saved clip metadata.
+	Directory directory.Store
+	// ClipsDir is the filesystem directory where saved .mcast clips are stored.
+	ClipsDir string
 	// Now returns the current clock time. Defaults to time.Now when nil.
 	Now func() time.Time
 }
@@ -104,6 +119,7 @@ func (v *Viewer) TakeResync() bool {
 
 type stream struct {
 	meta           mudcast.StreamMeta
+	minDelaySec    int
 	effectiveDelay int
 
 	// Ingest-only state (never exposed directly to consumers).
@@ -134,6 +150,11 @@ type stream struct {
 	viewers map[uint64]*Viewer
 }
 
+type cachedWellKnown struct {
+	doc       *attest.WellKnownDoc
+	fetchedAt time.Time
+}
+
 // Hub manages active MUDcast streams, single-timeline delay queues, privacy masks, and viewer fanout.
 type Hub struct {
 	mu               sync.Mutex
@@ -144,6 +165,12 @@ type Hub struct {
 	publicBaseURL    string
 	webDir           string
 	packagesDir      string
+	wellKnownFetcher func(ctx context.Context, domain string) (*attest.WellKnownDoc, error)
+	wkMu             sync.Mutex
+	wkCache          map[string]cachedWellKnown
+	auth             *auth.Manager
+	directory        directory.Store
+	clipsDir         string
 	pairing          *PairingStore
 	rateMu           sync.Mutex
 	rateBuckets      map[string]*ipRateBucket
@@ -163,6 +190,12 @@ func New(cfg Config) *Hub {
 		nowFn = time.Now
 	}
 	minDelay := max(cfg.MinDelaySec, 0)
+	wkFetcher := cfg.WellKnownFetcher
+	if wkFetcher == nil {
+		wkFetcher = func(ctx context.Context, domain string) (*attest.WellKnownDoc, error) {
+			return attest.FetchWellKnown(ctx, nil, domain)
+		}
+	}
 	return &Hub{
 		nowFn:            nowFn,
 		minDelaySec:      minDelay,
@@ -171,6 +204,11 @@ func New(cfg Config) *Hub {
 		publicBaseURL:    strings.TrimRight(strings.TrimSpace(cfg.PublicBaseURL), "/"),
 		webDir:           cfg.WebDir,
 		packagesDir:      cfg.PackagesDir,
+		wellKnownFetcher: wkFetcher,
+		wkCache:          make(map[string]cachedWellKnown),
+		auth:             cfg.Auth,
+		directory:        cfg.Directory,
+		clipsDir:         cfg.ClipsDir,
 		pairing:          NewPairingStore(nowFn),
 		rateBuckets:      make(map[string]*ipRateBucket),
 		streams:          make(map[string]*stream),
@@ -190,6 +228,10 @@ func (h *Hub) RegisterStream(hello mudcast.HelloMessage) (mudcast.WelcomeMessage
 // RegisterStreamAuth creates or resumes a stream, marking it authBound when authenticated via Bearer token.
 // An unauthenticated caller may never clobber or resume an existing authBound stream.
 func (h *Hub) RegisterStreamAuth(hello mudcast.HelloMessage, authBound bool) (mudcast.WelcomeMessage, error) {
+	return h.registerStream(hello, authBound, false, 0)
+}
+
+func (h *Hub) registerStream(hello mudcast.HelloMessage, authBound, verifiedMUD bool, streamMinDelay int) (mudcast.WelcomeMessage, error) {
 	meta := normalizeMeta(hello.Meta, h.nowFn().UTC())
 	if meta.StreamID == "" {
 		return mudcast.WelcomeMessage{}, ErrInvalidHello
@@ -198,13 +240,16 @@ func (h *Hub) RegisterStreamAuth(hello mudcast.HelloMessage, authBound bool) (mu
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
-	if !h.AllowDevVerified {
+	if verifiedMUD {
+		meta.Capabilities.VerifiedMUD = true
+	} else if !h.AllowDevVerified {
 		meta.Capabilities.VerifiedMUD = false
 	}
 
 	now := h.nowFn().UTC()
-	effDelay := h.effectiveDelay(meta.DelaySec)
-	if h.minDelaySec > 0 {
+	floorDelay := max(h.minDelaySec, max(streamMinDelay, 0))
+	effDelay := max(max(meta.DelaySec, floorDelay), 0)
+	if floorDelay > 0 {
 		meta.Capabilities.DelayEnforced = true
 	}
 
@@ -214,7 +259,7 @@ func (h *Hub) RegisterStreamAuth(hello mudcast.HelloMessage, authBound bool) (mu
 		return mudcast.WelcomeMessage{}, ErrUnauthorized
 	}
 	if !exists {
-		s = newStream(meta, effDelay, now)
+		s = newStream(meta, floorDelay, effDelay, now)
 		s.authBound = authBound
 		h.streams[meta.StreamID] = s
 		welcomeDelay = s.ingestDelay
@@ -227,6 +272,10 @@ func (h *Hub) RegisterStreamAuth(hello mudcast.HelloMessage, authBound bool) (mu
 			if authBound {
 				s.authBound = true
 			}
+			if floorDelay > s.minDelaySec {
+				s.minDelaySec = floorDelay
+			}
+			effDelay = max(effDelay, s.minDelaySec)
 			s.ingestDelay = effDelay
 			s.exitPending = false
 			if s.ingestDelay > 0 || len(s.pending) > 0 {
@@ -239,7 +288,7 @@ func (h *Hub) RegisterStreamAuth(hello mudcast.HelloMessage, authBound bool) (mu
 		} else {
 			// New broadcast session on the same stream_id: keep connected viewers and resync them.
 			existingViewers := s.viewers
-			s = newStream(meta, effDelay, now)
+			s = newStream(meta, floorDelay, effDelay, now)
 			s.authBound = authBound
 			s.viewers = existingViewers
 			h.streams[meta.StreamID] = s
@@ -285,7 +334,7 @@ func (h *Hub) IngestFrame(streamID, sessionID string, f mudcast.Frame) (bool, bo
 		return false, false, ErrStaleSession
 	}
 	now := h.nowFn().UTC()
-	accepted, dedup := s.ingestFrameLocked(f, now, h.minDelaySec)
+	accepted, dedup := s.ingestFrameLocked(f, now, max(h.minDelaySec, s.minDelaySec))
 	return accepted, dedup, nil
 }
 
@@ -296,6 +345,10 @@ func (h *Hub) IngestBatch(req mudcast.BatchRequest) (mudcast.BatchAck, error) {
 
 // IngestBatchAuth atomically processes an idempotent HTTP batch request with authBound protection.
 func (h *Hub) IngestBatchAuth(req mudcast.BatchRequest, authBound bool) (mudcast.BatchAck, error) {
+	return h.ingestBatch(req, authBound, false, 0)
+}
+
+func (h *Hub) ingestBatch(req mudcast.BatchRequest, authBound, verifiedMUD bool, streamMinDelay int) (mudcast.BatchAck, error) {
 	for _, f := range req.Frames {
 		if len(f.Data) > mudcast.MaxFrameBytes {
 			return mudcast.BatchAck{}, ErrFrameTooLarge
@@ -327,16 +380,19 @@ func (h *Hub) IngestBatchAuth(req mudcast.BatchRequest, authBound bool) (mudcast
 			meta.SessionID = req.SessionID
 		}
 		meta = normalizeMeta(meta, now)
-		if !h.AllowDevVerified {
+		if verifiedMUD {
+			meta.Capabilities.VerifiedMUD = true
+		} else if !h.AllowDevVerified {
 			meta.Capabilities.VerifiedMUD = false
 		}
-		effDelay := h.effectiveDelay(meta.DelaySec)
-		if h.minDelaySec > 0 {
+		floorDelay := max(h.minDelaySec, max(streamMinDelay, 0))
+		effDelay := max(max(meta.DelaySec, floorDelay), 0)
+		if floorDelay > 0 {
 			meta.Capabilities.DelayEnforced = true
 		}
 
 		if !exists {
-			s = newStream(meta, effDelay, now)
+			s = newStream(meta, floorDelay, effDelay, now)
 			s.authBound = authBound
 			h.streams[streamID] = s
 			exists = true
@@ -344,7 +400,7 @@ func (h *Hub) IngestBatchAuth(req mudcast.BatchRequest, authBound bool) (mudcast
 			isResume := req.Hello.ResumeFromSeq > 0 || (meta.SessionID != "" && meta.SessionID == s.activeSessionID)
 			if !isResume {
 				existingViewers := s.viewers
-				s = newStream(meta, effDelay, now)
+				s = newStream(meta, floorDelay, effDelay, now)
 				s.authBound = authBound
 				s.viewers = existingViewers
 				h.streams[streamID] = s
@@ -355,6 +411,10 @@ func (h *Hub) IngestBatchAuth(req mudcast.BatchRequest, authBound bool) (mudcast
 				if authBound {
 					s.authBound = true
 				}
+				if floorDelay > s.minDelaySec {
+					s.minDelaySec = floorDelay
+				}
+				effDelay = max(effDelay, s.minDelaySec)
 				s.ingestDelay = effDelay
 				s.exitPending = false
 				if s.ingestDelay > 0 || len(s.pending) > 0 {
@@ -387,8 +447,9 @@ func (h *Hub) IngestBatchAuth(req mudcast.BatchRequest, authBound bool) (mudcast
 		s.recordBatchIDLocked(req.BatchID)
 	}
 
+	streamFloor := max(h.minDelaySec, s.minDelaySec)
 	for _, f := range req.Frames {
-		accepted, dedup := s.ingestFrameLocked(f, now, h.minDelaySec)
+		accepted, dedup := s.ingestFrameLocked(f, now, streamFloor)
 		if accepted {
 			ack.Accepted++
 		}
@@ -434,7 +495,7 @@ func (h *Hub) Flush(now time.Time) {
 	defer h.mu.Unlock()
 
 	for _, s := range h.streams {
-		s.flushLocked(now, h.minDelaySec)
+		s.flushLocked(now, max(h.minDelaySec, s.minDelaySec))
 	}
 }
 
@@ -648,9 +709,10 @@ func (h *Hub) effectiveDelay(streamerDelay int) int {
 	return d
 }
 
-func newStream(meta mudcast.StreamMeta, effectiveDelay int, now time.Time) *stream {
+func newStream(meta mudcast.StreamMeta, minDelaySec, effectiveDelay int, now time.Time) *stream {
 	return &stream{
 		meta:             meta,
+		minDelaySec:      minDelaySec,
 		effectiveDelay:   effectiveDelay,
 		activeSessionID:  meta.SessionID,
 		ingestDelay:      effectiveDelay,

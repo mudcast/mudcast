@@ -30,14 +30,26 @@ type Producer struct {
 	readErr    error
 }
 
+// DialOptions configures optional authentication and attestation for DialWSWithOptions.
+type DialOptions struct {
+	BearerToken string
+	Attestation *SessionAttestation
+}
+
 // DialWS connects to a MUDcast hub WebSocket ingest endpoint and completes the Hello/Welcome handshake.
 func DialWS(ctx context.Context, ingestURL string, meta StreamMeta) (*Producer, error) {
-	return DialWSWithToken(ctx, ingestURL, "", meta)
+	return DialWSWithOptions(ctx, ingestURL, meta, DialOptions{})
 }
 
 // DialWSWithToken connects to a MUDcast hub WebSocket ingest endpoint with an optional Bearer token
 // and completes the Hello/Welcome handshake.
 func DialWSWithToken(ctx context.Context, ingestURL, bearerToken string, meta StreamMeta) (*Producer, error) {
+	return DialWSWithOptions(ctx, ingestURL, meta, DialOptions{BearerToken: bearerToken})
+}
+
+// DialWSWithOptions connects to a MUDcast hub WebSocket ingest endpoint with optional Bearer auth
+// and Ed25519 session attestation, then completes the Hello/Welcome handshake.
+func DialWSWithOptions(ctx context.Context, ingestURL string, meta StreamMeta, opts DialOptions) (*Producer, error) {
 	if meta.StreamID == "" {
 		return nil, errors.New("mudcast: stream_id is required")
 	}
@@ -64,7 +76,7 @@ func DialWSWithToken(ctx context.Context, ingestURL, bearerToken string, meta St
 	}
 
 	var dialOpts *websocket.DialOptions
-	if tok := strings.TrimSpace(bearerToken); tok != "" {
+	if tok := strings.TrimSpace(opts.BearerToken); tok != "" {
 		dialOpts = &websocket.DialOptions{
 			HTTPHeader: http.Header{
 				"Authorization": []string{"Bearer " + tok},
@@ -78,9 +90,10 @@ func DialWSWithToken(ctx context.Context, ingestURL, bearerToken string, meta St
 	}
 
 	hello := HelloMessage{
-		Type:     "hello",
-		Protocol: ProtocolVersion,
-		Meta:     meta,
+		Type:        "hello",
+		Protocol:    ProtocolVersion,
+		Meta:        meta,
+		Attestation: opts.Attestation,
 	}
 	if err := wsjson.Write(ctx, conn, IngestEnvelope{Type: "hello", Hello: &hello}); err != nil {
 		_ = conn.Close(websocket.StatusInternalError, "hello write failed")

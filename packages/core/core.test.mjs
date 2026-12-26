@@ -2,6 +2,7 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 
 import {
+  LiveDvrBuffer,
   MAX_LINES,
   MUDcastClient,
   McastReplayer,
@@ -9,6 +10,8 @@ import {
   buildWatchWsUrl,
   formatAgentSpeech,
   formatCapabilities,
+  formatClipDuration,
+  formatRelativeOffset,
   formatRoomSpeech,
   formatVitalsSpeech,
   parseMcast,
@@ -484,5 +487,85 @@ describe("accessibility speech helpers", () => {
     assert.equal(formatAgentSpeech(trace, "blackout"), "Stream is currently blacked out.");
     assert.equal(formatAgentSpeech([], "none"), "No AI decision trace available.");
     assert.equal(formatAgentSpeech(null, "none"), "No AI decision trace available.");
+  });
+});
+
+describe("LiveDvrBuffer & duration formatters", () => {
+  it("formats relative DVR offsets and clip durations cleanly", () => {
+    assert.equal(formatRelativeOffset(0), "LIVE");
+    assert.equal(formatRelativeOffset(900), "LIVE");
+    assert.equal(formatRelativeOffset(12400), "-12s");
+    assert.equal(formatRelativeOffset(60000), "-1m");
+    assert.equal(formatRelativeOffset(95000), "-1m 35s");
+
+    assert.equal(formatClipDuration(0), "0:00");
+    assert.equal(formatClipDuration(45000), "0:45");
+    assert.equal(formatClipDuration(125000), "2:05");
+    assert.equal(formatClipDuration(3661000), "1:01:01");
+  });
+
+  it("reconstructs live stream state at any buffered index and folds evicted frames", () => {
+    const dvr = new LiveDvrBuffer({ maxFrames: 3, maxLines: 100 });
+    dvr.reset(
+      {
+        mask: "none",
+        scrollback: ["Init line\n"],
+        gmcp_latest: { "Char.Vitals": { hp: 100 } },
+        recent_agent: [{ step: 1, choice: "look" }],
+      },
+      1000
+    );
+
+    dvr.push({ code: "o", data: "Line 1\n" }, 2000);
+    dvr.push({ code: "g", data: { pkg: "Char.Vitals", data: { hp: 80 } } }, 5000);
+    dvr.push({ code: "a", data: { step: 2, choice: "north" } }, 7000);
+
+    const mid = dvr.snapshotAt(1);
+    assert.equal(mid.items.length, 2);
+    assert.equal(mid.items[1].text, "Line 1\n");
+    assert.equal(mid.gmcpLatest["Char.Vitals"].hp, 100);
+    assert.equal(mid.recentAgent.length, 1);
+    assert.equal(mid.offsetMs, 5000);
+
+    const end = dvr.snapshotAt(3);
+    assert.equal(end.gmcpLatest["Char.Vitals"].hp, 80);
+    assert.equal(end.recentAgent.length, 2);
+    assert.equal(end.offsetMs, 0);
+
+    // Pushing a 4th frame folds frame 1 into base without losing continuity.
+    dvr.push({ code: "m", data: { label: "Boss fight" } }, 12000);
+    assert.equal(dvr.length, 3);
+    const atBase = dvr.snapshotAt(0);
+    assert.equal(atBase.items.length, 2);
+    assert.equal(atBase.items[1].text, "Line 1\n");
+    assert.equal(atBase.offsetMs, 10000);
+    const atLatest = dvr.snapshotAt(3);
+    assert.equal(atLatest.items[2].kind, "marker");
+    assert.equal(atLatest.items[2].label, "Boss fight");
+  });
+
+  it("wipes DVR buffer on panic purge and suppresses frames during blackout/map masks", () => {
+    const dvr = new LiveDvrBuffer({ maxFrames: 20 });
+    dvr.reset({ mask: "none", scrollback: ["Secret?\n"], gmcp_latest: { "Room.Info": { name: "Vault" } } }, 1000);
+    dvr.push({ code: "s", data: { mask: "map" } }, 2000);
+    dvr.push({ code: "g", data: { pkg: "Room.Info", data: { name: "Hidden" } } }, 3000);
+    dvr.push({ code: "s", data: { mask: "blackout" } }, 4000);
+    dvr.push({ code: "o", data: "Blocked\n" }, 5000);
+
+    const duringMap = dvr.snapshotAt(2);
+    assert.equal("Room.Info" in duringMap.gmcpLatest, false);
+
+    const duringBlackout = dvr.snapshotAt(4);
+    assert.equal(duringBlackout.mask, "blackout");
+    assert.equal(duringBlackout.items.length, 1); // "Blocked\n" suppressed
+
+    // Panic purge wipes the entire DVR buffer.
+    const res = dvr.push({ code: "p" }, 6000);
+    assert.equal(res.wiped, true);
+    assert.equal(dvr.length, 0);
+    const afterPanic = dvr.snapshotAt(0);
+    assert.equal(afterPanic.mask, "blackout");
+    assert.equal(afterPanic.items.length, 0);
+    assert.equal(Object.keys(afterPanic.gmcpLatest).length, 0);
   });
 });

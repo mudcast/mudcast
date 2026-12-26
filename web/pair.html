@@ -412,6 +412,87 @@
       font-size: 0.88rem;
       color: var(--ink-muted);
     }
+
+    .auth-panel {
+      margin-bottom: 1.25rem;
+      padding: 0.9rem 1rem;
+      background: var(--surface-elevated);
+      border: 1px solid var(--border-strong);
+      border-radius: var(--radius);
+    }
+
+    .auth-signed-in {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.75rem;
+    }
+
+    .auth-identity {
+      display: flex;
+      align-items: center;
+      gap: 0.65rem;
+      min-width: 0;
+    }
+
+    .auth-avatar {
+      width: 34px;
+      height: 34px;
+      border-radius: 50%;
+      border: 1px solid var(--border-strong);
+      object-fit: cover;
+      flex-shrink: 0;
+    }
+
+    .auth-handle {
+      font-family: var(--font-mono);
+      font-size: 0.92rem;
+      font-weight: 700;
+      color: var(--ink);
+    }
+
+    .auth-provider-tag {
+      display: inline-block;
+      margin-left: 0.4rem;
+      padding: 0.1rem 0.4rem;
+      border: 1px solid var(--border-strong);
+      border-radius: var(--radius);
+      font-family: var(--font-mono);
+      font-size: 0.7rem;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--ink-muted);
+    }
+
+    .auth-providers {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.55rem;
+      margin-top: 0.7rem;
+    }
+
+    .dev-note {
+      margin: 0;
+      font-family: var(--font-mono);
+      font-size: 0.78rem;
+      color: var(--ink-muted);
+    }
+
+    .verified-handle-box {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.45rem 0.75rem;
+      padding: 0.65rem 0.8rem;
+      border: 1px solid var(--ok-border);
+      background: var(--ok-bg);
+      color: var(--ok);
+      border-radius: var(--radius);
+      font-family: var(--font-mono);
+      font-size: 0.9rem;
+      margin-bottom: 1rem;
+    }
   </style>
 </head>
 <body>
@@ -442,6 +523,8 @@
         <p class="lead">
           Enter the 6-character code shown by your MUD client or harness to review and authorize a live stream.
         </p>
+
+        <section id="auth-panel" class="auth-panel hidden" aria-label="Account status"></section>
 
         <form id="lookup-form" novalidate>
           <div class="field">
@@ -489,7 +572,8 @@
           </dl>
 
           <form id="approve-form" novalidate>
-            <div class="field">
+            <div id="verified-handle-display" class="verified-handle-box hidden"></div>
+            <div id="broadcaster-field" class="field">
               <label class="label" for="broadcaster-handle">Your Broadcaster Handle</label>
               <input
                 id="broadcaster-handle"
@@ -507,6 +591,7 @@
                 Shown on your stream and bound to the issued ingest token. Remembered on this browser.
               </p>
             </div>
+            <div id="oauth-required-notice" class="alert alert-error hidden" role="note"></div>
             <div class="row-actions">
               <button type="submit" id="approve-btn" class="btn btn-primary">Approve &amp; Go Live</button>
               <button type="button" id="cancel-btn" class="btn">Cancel</button>
@@ -533,11 +618,20 @@
     </main>
   </div>
 
-  <script>
+  <script type="module">
+    import { safeHttpUrl } from "/packages/core/index.js";
+
     const STORAGE_THEME_KEY = "mudcast-theme";
     const STORAGE_BROADCASTER_KEY = "mudcast-broadcaster";
 
+    const PROVIDER_LABELS = {
+      google: "Google",
+      discord: "Discord",
+      github: "GitHub",
+    };
+
     const themeBtns = [...document.querySelectorAll("[data-theme-choice]")];
+    const authPanel = document.getElementById("auth-panel");
     const lookupForm = document.getElementById("lookup-form");
     const lookupBtn = document.getElementById("lookup-btn");
     const codeInput = document.getElementById("user-code");
@@ -547,7 +641,11 @@
     const approveForm = document.getElementById("approve-form");
     const approveBtn = document.getElementById("approve-btn");
     const cancelBtn = document.getElementById("cancel-btn");
+    const broadcasterField = document.getElementById("broadcaster-field");
     const broadcasterInput = document.getElementById("broadcaster-handle");
+    const broadcasterHint = document.getElementById("broadcaster-hint");
+    const verifiedHandleDisplay = document.getElementById("verified-handle-display");
+    const oauthRequiredNotice = document.getElementById("oauth-required-notice");
     const successPanel = document.getElementById("success-panel");
     const approvedStreamId = document.getElementById("approved-stream-id");
     const watchLink = document.getElementById("watch-link");
@@ -561,6 +659,223 @@
     let activeCode = "";
     let expiryTimer = null;
     let expiresAtMs = 0;
+    let authState = {
+      loaded: false,
+      authenticated: false,
+      providers: [],
+      dev_fallback: true,
+      user: null,
+    };
+
+    function providerLabel(provider) {
+      const key = String(provider || "").toLowerCase();
+      return PROVIDER_LABELS[key] || (key ? key.charAt(0).toUpperCase() + key.slice(1) : "Account");
+    }
+
+    function buildReturnTo() {
+      const url = new URL(window.location.href);
+      const code = activeCode || normalizeCode(codeInput.value);
+      if (code) {
+        url.searchParams.set("code", code);
+      }
+      return `${url.pathname}${url.search}`;
+    }
+
+    function buildLoginHref(provider) {
+      return `/auth/${encodeURIComponent(provider)}/login?return_to=${encodeURIComponent(buildReturnTo())}`;
+    }
+
+    function safeRelativeOrHttpUrl(raw) {
+      if (!raw || typeof raw !== "string") return "/";
+      const trimmed = raw.trim();
+      if (trimmed.startsWith("/") && !trimmed.startsWith("//")) {
+        return trimmed;
+      }
+      return safeHttpUrl(trimmed) || "/";
+    }
+
+    function createProviderButtons(providers) {
+      const wrap = document.createElement("div");
+      wrap.className = "auth-providers";
+      for (const provider of providers) {
+        const a = document.createElement("a");
+        a.className = "btn btn-primary";
+        a.href = buildLoginHref(provider);
+        a.dataset.oauthProvider = provider;
+        a.textContent = `Sign in with ${providerLabel(provider)}`;
+        wrap.appendChild(a);
+      }
+      return wrap;
+    }
+
+    function refreshLoginLinks() {
+      for (const link of document.querySelectorAll("a[data-oauth-provider]")) {
+        link.href = buildLoginHref(link.dataset.oauthProvider);
+      }
+    }
+
+    function syncApproveFormAuth() {
+      const expired = expiresAtMs > 0 && Math.ceil((expiresAtMs - Date.now()) / 1000) <= 0;
+
+      if (authState.authenticated && authState.user) {
+        broadcasterField.classList.add("hidden");
+        broadcasterInput.required = false;
+        oauthRequiredNotice.classList.add("hidden");
+
+        verifiedHandleDisplay.textContent = "";
+        const handleStrong = document.createElement("strong");
+        handleStrong.textContent = authState.user.handle || authState.user.display_name || "Signed-in user";
+        verifiedHandleDisplay.appendChild(document.createTextNode("Broadcaster: "));
+        verifiedHandleDisplay.appendChild(handleStrong);
+        const via = document.createElement("span");
+        via.className = "hint";
+        via.style.color = "inherit";
+        via.textContent = `(${providerLabel(authState.user.provider)} — bound automatically)`;
+        verifiedHandleDisplay.appendChild(via);
+        verifiedHandleDisplay.classList.remove("hidden");
+
+        approveBtn.disabled = expired;
+        return;
+      }
+
+      verifiedHandleDisplay.classList.add("hidden");
+
+      if (!authState.dev_fallback && authState.providers.length > 0) {
+        broadcasterField.classList.add("hidden");
+        broadcasterInput.required = false;
+        oauthRequiredNotice.textContent = "Sign in above with an account before approving this pairing code.";
+        oauthRequiredNotice.classList.remove("hidden");
+        approveBtn.disabled = true;
+        return;
+      }
+
+      broadcasterField.classList.remove("hidden");
+      broadcasterInput.required = true;
+      oauthRequiredNotice.classList.add("hidden");
+      broadcasterHint.textContent = authState.dev_fallback
+        ? "Local dev mode active — shown on your stream and bound to the issued ingest token."
+        : "Shown on your stream and bound to the issued ingest token. Remembered on this browser.";
+      approveBtn.disabled = expired;
+    }
+
+    function renderAuthPanel() {
+      authPanel.textContent = "";
+
+      if (authState.authenticated && authState.user) {
+        const row = document.createElement("div");
+        row.className = "auth-signed-in";
+
+        const identity = document.createElement("div");
+        identity.className = "auth-identity";
+
+        const safeAvatar = safeHttpUrl(authState.user.avatar_url);
+        if (safeAvatar) {
+          const img = document.createElement("img");
+          img.className = "auth-avatar";
+          img.src = safeAvatar;
+          img.alt = "";
+          identity.appendChild(img);
+        }
+
+        const textWrap = document.createElement("div");
+        const handleEl = document.createElement("span");
+        handleEl.className = "auth-handle";
+        handleEl.textContent = authState.user.handle || authState.user.display_name || "Authenticated";
+        textWrap.appendChild(handleEl);
+
+        if (authState.user.provider) {
+          const tag = document.createElement("span");
+          tag.className = "auth-provider-tag";
+          tag.textContent = providerLabel(authState.user.provider);
+          textWrap.appendChild(tag);
+        }
+
+        const sub = document.createElement("p");
+        sub.className = "hint";
+        sub.style.fontSize = "0.82rem";
+        sub.textContent = "Signed in — your broadcaster handle will be bound automatically.";
+        textWrap.appendChild(sub);
+
+        identity.appendChild(textWrap);
+        row.appendChild(identity);
+
+        const signOutBtn = document.createElement("button");
+        signOutBtn.type = "button";
+        signOutBtn.className = "btn";
+        signOutBtn.textContent = "Sign out";
+        signOutBtn.addEventListener("click", async () => {
+          signOutBtn.disabled = true;
+          try {
+            await fetch("/auth/logout", { method: "POST" });
+          } catch {
+            // Reload auth status even on transient network errors.
+          }
+          await loadAuthMe();
+        });
+        row.appendChild(signOutBtn);
+
+        authPanel.appendChild(row);
+        authPanel.classList.remove("hidden");
+        syncApproveFormAuth();
+        return;
+      }
+
+      if (!authState.dev_fallback && authState.providers.length > 0) {
+        const heading = document.createElement("h2");
+        heading.className = "section-heading";
+        heading.style.fontSize = "1.1rem";
+        heading.style.marginBottom = "0.3rem";
+        heading.textContent = "Sign in to Authorize";
+        authPanel.appendChild(heading);
+
+        const note = document.createElement("p");
+        note.className = "hint";
+        note.textContent = "Sign in to bind your broadcaster identity. Your pairing code will be preserved.";
+        authPanel.appendChild(note);
+
+        authPanel.appendChild(createProviderButtons(authState.providers));
+        authPanel.classList.remove("hidden");
+        syncApproveFormAuth();
+        return;
+      }
+
+      if (authState.dev_fallback) {
+        const note = document.createElement("p");
+        note.className = "dev-note";
+        note.textContent = "Local dev mode active — enter any broadcaster handle below to pair.";
+        authPanel.appendChild(note);
+        if (authState.providers.length > 0) {
+          authPanel.appendChild(createProviderButtons(authState.providers));
+        }
+        authPanel.classList.remove("hidden");
+        syncApproveFormAuth();
+        return;
+      }
+
+      authPanel.classList.add("hidden");
+      syncApproveFormAuth();
+    }
+
+    async function loadAuthMe() {
+      try {
+        const resp = await fetch("/auth/me", { cache: "no-store" });
+        if (!resp.ok) {
+          authState = { loaded: true, authenticated: false, providers: [], dev_fallback: true, user: null };
+        } else {
+          const data = await resp.json();
+          authState = {
+            loaded: true,
+            authenticated: Boolean(data?.authenticated),
+            providers: Array.isArray(data?.providers) ? data.providers.filter((p) => typeof p === "string" && p) : [],
+            dev_fallback: Boolean(data?.dev_fallback),
+            user: data?.user && typeof data.user === "object" ? data.user : null,
+          };
+        }
+      } catch {
+        authState = { loaded: true, authenticated: false, providers: [], dev_fallback: true, user: null };
+      }
+      renderAuthPanel();
+    }
 
     function normalizeTheme(theme) {
       if (theme === "paperback" || theme === "high-contrast" || theme === "dark") {
@@ -709,14 +1024,19 @@
 
         const expiresIn = typeof data.expires_in === "number" ? data.expires_in : 0;
         expiresAtMs = Date.now() + expiresIn * 1000;
-        approveBtn.disabled = expiresIn <= 0;
+        refreshLoginLinks();
+        syncApproveFormAuth();
         updateCountdown();
         if (expiresIn > 0) {
           expiryTimer = setInterval(updateCountdown, 1000);
         }
 
         confirmPanel.classList.remove("hidden");
-        broadcasterInput.focus();
+        if (authState.authenticated) {
+          approveBtn.focus();
+        } else if (!broadcasterField.classList.contains("hidden")) {
+          broadcasterInput.focus();
+        }
       } catch {
         showError("Network error while looking up the pairing code.");
       } finally {
@@ -739,17 +1059,26 @@
         return;
       }
 
-      const handle = broadcasterInput.value.trim();
-      if (!handle) {
+      if (!authState.authenticated && !authState.dev_fallback && authState.providers.length > 0) {
+        showError("Sign in with an account above before approving.");
+        return;
+      }
+
+      const handle = authState.authenticated
+        ? String(authState.user?.handle || "")
+        : broadcasterInput.value.trim();
+      if (!authState.authenticated && !handle) {
         showError("Enter your broadcaster handle before approving.");
         broadcasterInput.focus();
         return;
       }
 
-      try {
-        localStorage.setItem(STORAGE_BROADCASTER_KEY, handle);
-      } catch {
-        // Ignore storage errors.
+      if (!authState.authenticated && handle) {
+        try {
+          localStorage.setItem(STORAGE_BROADCASTER_KEY, handle);
+        } catch {
+          // Ignore storage errors.
+        }
       }
 
       approveBtn.disabled = true;
@@ -783,7 +1112,7 @@
         stopExpiryTimer();
         confirmPanel.classList.add("hidden");
         approvedStreamId.textContent = data.stream_id || "";
-        watchLink.href = data.watch_url || "/";
+        watchLink.href = safeRelativeOrHttpUrl(data.watch_url);
         successPanel.classList.remove("hidden");
         watchLink.focus();
       } catch {
@@ -812,12 +1141,16 @@
       codeInput.focus();
     });
 
+    codeInput.addEventListener("input", refreshLoginLinks);
+
     const params = new URLSearchParams(window.location.search);
     const initialCode = params.get("code");
-    if (initialCode) {
-      codeInput.value = normalizeCode(initialCode);
-      lookupCode(initialCode);
-    }
+    loadAuthMe().then(() => {
+      if (initialCode) {
+        codeInput.value = normalizeCode(initialCode);
+        lookupCode(initialCode);
+      }
+    });
   </script>
 </body>
 </html>

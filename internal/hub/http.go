@@ -14,6 +14,7 @@ import (
 
 	"github.com/coder/websocket"
 	"github.com/coder/websocket/wsjson"
+	"github.com/mudcast/mudcast/internal/auth"
 	mudcast "github.com/mudcast/mudcast/sdk/go"
 )
 
@@ -32,11 +33,22 @@ func (h *Hub) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/watch/{id}", h.handleWatchWS)
 	mux.HandleFunc("GET /v1/streams", h.handleStreams)
 	mux.HandleFunc("GET /v1/streams/{id}/clip.mcast", h.handleClipMcast)
+	mux.HandleFunc("POST /v1/streams/{id}/clips", h.handleCreateClip)
+	mux.HandleFunc("GET /v1/muds", h.handleListMUDs)
+	mux.HandleFunc("POST /v1/muds/verify", h.handleVerifyMUD)
+	mux.HandleFunc("GET /v1/clips", h.handleListClips)
+	mux.HandleFunc("GET /v1/clips/{id}/card.svg", h.handleGetClipCardSVG)
+	mux.HandleFunc("GET /v1/clips/{file}", h.handleGetClipMcast)
+	mux.HandleFunc("GET /clip/{id}", h.handleClipPage)
 	mux.HandleFunc("POST /v1/device/code", h.handleDeviceCode)
 	mux.HandleFunc("POST /v1/device/token", h.handleDeviceToken)
 	mux.HandleFunc("GET /v1/device/lookup", h.handleDeviceLookup)
 	mux.HandleFunc("POST /v1/device/approve", h.handleDeviceApprove)
 	mux.HandleFunc("GET /pair", h.handlePairPage)
+	mux.HandleFunc("GET /auth/me", h.handleAuthMe)
+	mux.HandleFunc("GET /auth/{provider}/login", h.handleAuthLogin)
+	mux.HandleFunc("GET /auth/{provider}/callback", h.handleAuthCallback)
+	mux.HandleFunc("POST /auth/logout", h.handleAuthLogout)
 
 	if h.packagesDir != "" {
 		mux.Handle("/packages/", http.StripPrefix("/packages/", http.FileServer(http.Dir(h.packagesDir))))
@@ -46,7 +58,7 @@ func (h *Hub) Handler() http.Handler {
 	}
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasPrefix(r.URL.Path, "/v1/streams") || strings.HasPrefix(r.URL.Path, "/v1/watch/") || strings.HasPrefix(r.URL.Path, "/packages/") {
+		if isPublicCORSRequest(r) {
 			w.Header().Set("Access-Control-Allow-Origin", "*")
 			w.Header().Set("Access-Control-Allow-Methods", "GET, OPTIONS")
 			w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
@@ -57,6 +69,29 @@ func (h *Hub) Handler() http.Handler {
 		}
 		mux.ServeHTTP(w, r)
 	})
+}
+
+func isPublicCORSRequest(r *http.Request) bool {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead && r.Method != http.MethodOptions {
+		return false
+	}
+	p := r.URL.Path
+	switch {
+	case p == "/v1/streams":
+		return true
+	case strings.HasPrefix(p, "/v1/streams/") && strings.HasSuffix(p, "/clip.mcast"):
+		return true
+	case strings.HasPrefix(p, "/v1/watch/"):
+		return true
+	case strings.HasPrefix(p, "/packages/"):
+		return true
+	case p == "/v1/muds":
+		return true
+	case p == "/v1/clips" || strings.HasPrefix(p, "/v1/clips/"):
+		return true
+	default:
+		return false
+	}
 }
 
 func isSameOriginOrEmpty(r *http.Request) bool {
@@ -81,7 +116,7 @@ func isStrictSameOrigin(r *http.Request) bool {
 		return false
 	}
 	expectedScheme := "http"
-	if r.TLS != nil {
+	if auth.IsHTTPS(r) {
 		expectedScheme = "https"
 	}
 	return strings.EqualFold(u.Scheme, expectedScheme) && strings.EqualFold(u.Host, r.Host)
@@ -92,7 +127,7 @@ func (h *Hub) baseURLForRequest(r *http.Request) string {
 		return h.publicBaseURL
 	}
 	scheme := "http"
-	if r.TLS != nil {
+	if auth.IsHTTPS(r) {
 		scheme = "https"
 	}
 	return scheme + "://" + r.Host
@@ -278,7 +313,18 @@ func (h *Hub) handleDeviceApprove(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	streamID, err := h.pairing.Approve(req.UserCode, req.Broadcaster)
+	broadcaster := req.Broadcaster
+	if h.auth != nil && len(h.auth.EnabledProviders()) > 0 {
+		user, ok := h.auth.VerifySession(r)
+		if !ok {
+			w.Header().Set("Cache-Control", "no-store")
+			writeJSONError(w, http.StatusUnauthorized, "unauthorized", "sign in required to approve device pairing", false)
+			return
+		}
+		broadcaster = user.Handle
+	}
+
+	streamID, err := h.pairing.Approve(req.UserCode, broadcaster)
 	if err != nil {
 		switch {
 		case errors.Is(err, ErrInvalidBroadcaster):
@@ -354,7 +400,13 @@ func (h *Hub) handleIngestWS(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	welcome, err := h.RegisterStreamAuth(hello, grant != nil)
+	attRes, err := h.verifyHelloAttestation(ctx, &hello)
+	if err != nil {
+		_ = writeWSError(ctx, conn, "invalid_attestation", err.Error(), false)
+		return
+	}
+
+	welcome, err := h.registerStream(hello, grant != nil, attRes.verified, attRes.minDelaySec)
 	if err != nil {
 		if errors.Is(err, ErrUnauthorized) {
 			_ = writeWSError(ctx, conn, "unauthorized", err.Error(), false)
@@ -433,7 +485,17 @@ func (h *Hub) handleIngestBatch(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	ack, err := h.IngestBatchAuth(req, grant != nil)
+	var attRes attestResult
+	if req.Hello != nil {
+		var err error
+		attRes, err = h.verifyHelloAttestation(r.Context(), req.Hello)
+		if err != nil {
+			writeJSONError(w, http.StatusForbidden, "invalid_attestation", err.Error(), false)
+			return
+		}
+	}
+
+	ack, err := h.ingestBatch(req, grant != nil, attRes.verified, attRes.minDelaySec)
 	if err != nil {
 		switch {
 		case errors.Is(err, ErrUnauthorized):

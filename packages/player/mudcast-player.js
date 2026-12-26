@@ -4,18 +4,22 @@
  */
 
 import {
+  LiveDvrBuffer,
   MUDcastClient,
   McastReplayer,
   MAX_LINES,
   ansiToHtml,
   formatAgentSpeech,
   formatCapabilities,
+  formatRelativeOffset,
   formatRoomSpeech,
   formatVitalsSpeech,
   parseMcast,
   safeHttpUrl,
   stripAnsi,
 } from "../core/index.js";
+
+const MAX_DVR_FRAMES = 5000;
 
 const STORAGE_SPEECH_MODE_KEY = "mudcast.speechMode";
 const STORAGE_FONT_SIZE_KEY = "mudcast.fontSize";
@@ -810,7 +814,8 @@ button, input, select, a {
   border-top: 1px solid var(--_border);
 }
 
-.replay-bar {
+.replay-bar,
+.dvr-bar {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -818,15 +823,141 @@ button, input, select, a {
   flex: 1 1 280px;
 }
 
-.replay-bar[hidden] {
+.replay-bar[hidden],
+.dvr-bar[hidden] {
   display: none;
 }
 
+.dvr-live-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.24rem 0.55rem;
+  border: 1px solid var(--_live);
+  border-radius: var(--_radius);
+  background: transparent;
+  color: var(--_live-text);
+  font-family: var(--_font-mono);
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.dvr-live-btn[data-live="false"] {
+  border-color: var(--_accent);
+  background: var(--_accent);
+  color: var(--_accent-ink);
+}
+
+.dvr-live-btn:focus-visible {
+  outline: 2px solid var(--_accent);
+  outline-offset: 2px;
+}
+
+:host([theme="high-contrast"]) .dvr-live-btn:focus-visible {
+  outline: 3px solid #FFFF00;
+  outline-offset: 2px;
+}
+
+.dvr-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  flex-shrink: 0;
+}
+
 .scrubber {
+  --slider-track-size: 5px;
+  --slider-thumb-size: 14px;
+  --slider-track-color: var(--_track);
+  --slider-fill-color: var(--_accent);
+  --slider-thumb-color: var(--_accent);
+  --attr-min: 0;
+  --attr-max: 100;
+  --control-value: 0;
+  --slider-progress: calc(
+    (var(--control-value) - var(--attr-min)) /
+    max(1, (var(--attr-max) - var(--attr-min))) * 100%
+  );
   flex: 1 1 120px;
   min-width: 100px;
+  block-size: 24px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
   accent-color: var(--_accent);
   cursor: pointer;
+  appearance: none;
+  -webkit-appearance: none;
+}
+
+.scrubber::-webkit-slider-runnable-track {
+  block-size: var(--slider-track-size);
+  border: 0;
+  border-radius: 999px;
+  background: linear-gradient(
+    to right,
+    var(--slider-fill-color) var(--slider-progress),
+    var(--slider-track-color) var(--slider-progress)
+  );
+}
+
+.scrubber::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  inline-size: var(--slider-thumb-size);
+  block-size: var(--slider-thumb-size);
+  margin-block-start: calc((var(--slider-track-size) - var(--slider-thumb-size)) / 2);
+  border: 0;
+  border-radius: 50%;
+  background: var(--slider-thumb-color);
+}
+
+.scrubber::-moz-range-track {
+  block-size: var(--slider-track-size);
+  border: 0;
+  border-radius: 999px;
+  background: var(--slider-track-color);
+}
+
+.scrubber::-moz-range-progress {
+  block-size: var(--slider-track-size);
+  border-radius: 999px;
+  background: var(--slider-fill-color);
+}
+
+.scrubber::-moz-range-thumb {
+  inline-size: var(--slider-thumb-size);
+  block-size: var(--slider-thumb-size);
+  border: 0;
+  border-radius: 50%;
+  background: var(--slider-thumb-color);
+}
+
+.clip-feedback {
+  font-family: var(--_font-mono);
+  font-size: 0.68rem;
+  color: var(--_live-text);
+  white-space: nowrap;
+}
+
+.clip-feedback[data-error="true"] {
+  color: var(--_warn);
+}
+
+.clip-feedback a {
+  color: var(--_ink);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.clip-feedback[hidden] {
+  display: none;
 }
 
 .time-label {
@@ -1143,6 +1274,15 @@ TEMPLATE.innerHTML = `
   </div>
 
   <footer class="controls" part="controls">
+    <div class="dvr-bar" data-el="dvr-bar" hidden>
+      <button type="button" class="dvr-live-btn" data-el="dvr-live-btn" data-live="true" aria-label="Jump to live edge">
+        <span class="dvr-dot" aria-hidden="true"></span>
+        <span data-el="dvr-live-label">LIVE</span>
+      </button>
+      <input type="range" class="scrubber" data-el="dvr-scrubber" min="0" max="0" value="0" aria-label="Live DVR timeline" aria-valuetext="Live edge" />
+      <span class="time-label" data-el="dvr-offset">LIVE</span>
+    </div>
+
     <div class="replay-bar" data-el="replay-bar" hidden>
       <button type="button" class="ctrl-btn" data-el="replay-toggle">Play</button>
       <button type="button" class="ctrl-btn" data-el="replay-stop">Reset</button>
@@ -1175,6 +1315,8 @@ TEMPLATE.innerHTML = `
     </div>
 
     <div class="actions-bar">
+      <span class="clip-feedback" data-el="clip-feedback" role="status" aria-live="polite" hidden></span>
+      <button type="button" class="ctrl-btn" data-el="save-clip-btn" disabled>Save Clip</button>
       <a class="ctrl-btn" data-el="clip-link" aria-disabled="true" download>Download .mcast</a>
       <button type="button" class="ctrl-btn" data-el="load-file-btn">Load .mcast file</button>
       <input type="file" class="file-input-hidden" data-el="file-input" accept=".mcast,.ndjson,.json,text/plain" />
@@ -1275,6 +1417,13 @@ export class MUDcastPlayer extends HTMLElement {
     this._lastAnnouncedRoomKey = "";
     this._assertiveTimer = null;
 
+    this._dvr = new LiveDvrBuffer({ maxFrames: MAX_DVR_FRAMES, maxLines: MAX_LINES });
+    this._dvrPinned = true;
+    this._dvrIndex = 0;
+    this._liveState = "idle";
+    this._clipFeedbackTimer = null;
+    this._savingClip = false;
+
     const savedSpeech = readStorage(STORAGE_SPEECH_MODE_KEY);
     this._speechMode = savedSpeech === "all" || savedSpeech === "highlights" ? savedSpeech : "off";
 
@@ -1345,6 +1494,10 @@ export class MUDcastPlayer extends HTMLElement {
     if (this._assertiveTimer !== null) {
       clearTimeout(this._assertiveTimer);
       this._assertiveTimer = null;
+    }
+    if (this._clipFeedbackTimer !== null) {
+      clearTimeout(this._clipFeedbackTimer);
+      this._clipFeedbackTimer = null;
     }
     this.disconnect();
   }
@@ -1427,6 +1580,20 @@ export class MUDcastPlayer extends HTMLElement {
       }
     });
 
+    this._els["save-clip-btn"].addEventListener("click", () => {
+      this._saveClip();
+    });
+
+    this._els["dvr-live-btn"].addEventListener("click", () => {
+      this._goLive(true);
+    });
+
+    this._els["dvr-scrubber"].addEventListener("input", (e) => {
+      const target = Number(e.target.value);
+      this._syncSliderVars(e.target);
+      this._seekDvr(target);
+    });
+
     this._els["load-file-btn"].addEventListener("click", () => {
       this._els["file-input"].click();
     });
@@ -1473,9 +1640,17 @@ export class MUDcastPlayer extends HTMLElement {
     }
 
     this._els.scrubber.addEventListener("input", (e) => {
+      this._syncSliderVars(e.target);
       if (!this._replayer) return;
       this._replayer.seek(Number(e.target.value));
     });
+  }
+
+  _syncSliderVars(slider) {
+    if (!slider) return;
+    slider.style.setProperty("--attr-min", slider.min || "0");
+    slider.style.setProperty("--attr-max", slider.max || "1");
+    slider.style.setProperty("--control-value", slider.value || "0");
   }
 
   _shouldHandleShortcut(e) {
@@ -1703,6 +1878,10 @@ export class MUDcastPlayer extends HTMLElement {
   }
 
   _catchUp() {
+    if (this._mode === "live" && !this._dvrPinned) {
+      this._goLive(true);
+      return;
+    }
     const wasPaused = this._paused;
     this._paused = false;
     this._els["pause-btn"].setAttribute("aria-pressed", "false");
@@ -1716,6 +1895,209 @@ export class MUDcastPlayer extends HTMLElement {
     this._els["jump-btn"].hidden = true;
     if (wasPaused) {
       this._announceAssertive("Resumed live feed");
+    }
+  }
+
+  _renderDvrItems(items) {
+    this._clearTerminal();
+    if (!items || items.length === 0) return;
+    const sliced = items.slice(-MAX_LINES);
+    const frag = document.createDocumentFragment();
+    for (let i = 0; i < sliced.length; i++) {
+      const item = sliced[i];
+      if (item.kind === "marker") {
+        const el = document.createElement("div");
+        el.className = "term-marker";
+        el.textContent = item.label || "Marker";
+        frag.appendChild(el);
+        this._termLineCount += 1;
+      } else {
+        const raw = String(item.text ?? "");
+        const div = document.createElement("div");
+        div.className = "term-line";
+        div.innerHTML = ansiToHtml(raw.replace(/\r?\n$/, ""));
+        if (i === sliced.length - 1 && !raw.endsWith("\n")) {
+          div.dataset.incomplete = "true";
+        }
+        frag.appendChild(div);
+        this._termLineCount += 1;
+      }
+    }
+    this._els.terminal.appendChild(frag);
+    this._els.terminal.scrollTop = this._els.terminal.scrollHeight;
+  }
+
+  _updateDvrUi() {
+    const scrubber = this._els["dvr-scrubber"];
+    const total = this._dvr.length;
+    const value = this._dvrPinned ? total : Math.min(this._dvrIndex, total);
+    scrubber.min = "0";
+    scrubber.max = String(total);
+    scrubber.value = String(value);
+    this._syncSliderVars(scrubber);
+
+    const liveBtn = this._els["dvr-live-btn"];
+    const liveLabel = this._els["dvr-live-label"];
+    const offsetEl = this._els["dvr-offset"];
+
+    if (this._dvrPinned || value >= total) {
+      liveBtn.dataset.live = "true";
+      liveLabel.textContent = "LIVE";
+      offsetEl.textContent = "LIVE";
+      scrubber.setAttribute("aria-valuetext", "Live edge");
+    } else {
+      const offsetMs = this._dvr.offsetMsAt(value);
+      const label = offsetMs >= 1000 ? formatRelativeOffset(offsetMs) : "DVR";
+      liveBtn.dataset.live = "false";
+      liveLabel.textContent = "Go Live";
+      offsetEl.textContent = label;
+      const sec = Math.max(1, Math.floor(offsetMs / 1000));
+      scrubber.setAttribute("aria-valuetext", `${sec} second${sec === 1 ? "" : "s"} behind live`);
+    }
+  }
+
+  _seekDvr(index) {
+    if (this._mode !== "live") return;
+    const total = this._dvr.length;
+    const clamped = Math.max(0, Math.min(total, Math.trunc(Number(index) || 0)));
+    if (clamped >= total) {
+      this._goLive(false);
+      return;
+    }
+    this._dvrPinned = false;
+    this._dvrIndex = clamped;
+    const snap = this._dvr.snapshotAt(clamped);
+    this._mask = snap.mask || "none";
+    this._gmcp = { ...(snap.gmcpLatest || {}) };
+    this._agentTrace = Array.isArray(snap.recentAgent) ? [...snap.recentAgent].reverse() : [];
+    this._renderDvrItems(snap.items);
+    this._renderVitals();
+    this._renderLocation();
+    this._renderAgent();
+    this._updateBlackout();
+    this._updateDvrUi();
+    this._updateStatus("replay", `DVR (${this._els["dvr-offset"].textContent})`);
+  }
+
+  _goLive(announce = false) {
+    if (this._mode !== "live") return;
+    const wasScrubbed = !this._dvrPinned;
+    this._dvrPinned = true;
+    this._dvrIndex = this._dvr.length;
+    if (wasScrubbed) {
+      const snap = this._dvr.snapshotAt(this._dvr.length);
+      this._mask = snap.mask || "none";
+      this._gmcp = { ...(snap.gmcpLatest || {}) };
+      this._agentTrace = Array.isArray(snap.recentAgent) ? [...snap.recentAgent].reverse() : [];
+      this._renderDvrItems(snap.items);
+      this._renderVitals();
+      this._renderLocation();
+      this._renderAgent();
+      this._updateBlackout();
+      this._updateStatus(this._liveState || "live", this._liveState || "live");
+    }
+    this._paused = false;
+    this._pausedBuffer = [];
+    this._pausedUnreadLines = 0;
+    this._els["pause-btn"].setAttribute("aria-pressed", "false");
+    this._els["pause-btn"].textContent = "Pause Feed";
+    this._els["catchup-btn"].hidden = true;
+    this._autoScroll = true;
+    this._els.terminal.scrollTop = this._els.terminal.scrollHeight;
+    this._els["jump-btn"].hidden = true;
+    this._updateDvrUi();
+    if (announce && wasScrubbed) {
+      this._announceAssertive("Returned to live edge");
+    }
+  }
+
+  _setClipFeedback(message, { isError = false, linkHref = "", linkLabel = "" } = {}) {
+    const el = this._els["clip-feedback"];
+    if (!el) return;
+    if (this._clipFeedbackTimer !== null) {
+      clearTimeout(this._clipFeedbackTimer);
+      this._clipFeedbackTimer = null;
+    }
+    el.textContent = "";
+    el.dataset.error = String(Boolean(isError));
+    if (!message && !linkHref) {
+      el.hidden = true;
+      return;
+    }
+    if (message) {
+      el.appendChild(document.createTextNode(message));
+    }
+    const safeLink = safeHttpUrl(linkHref);
+    if (safeLink) {
+      const a = document.createElement("a");
+      a.href = safeLink;
+      a.target = "_blank";
+      a.rel = "noopener noreferrer";
+      a.textContent = linkLabel || "Open clip";
+      el.appendChild(a);
+    }
+    el.hidden = false;
+    this._clipFeedbackTimer = setTimeout(() => {
+      this._clipFeedbackTimer = null;
+      el.hidden = true;
+    }, 8000);
+  }
+
+  async _saveClip() {
+    if (this._savingClip || this._mode !== "live" || !this._activeStreamId) return;
+    const safeBase = safeHttpUrl(this._activeHubUrl);
+    if (!safeBase) return;
+    const btn = this._els["save-clip-btn"];
+    this._savingClip = true;
+    btn.disabled = true;
+    btn.textContent = "Saving…";
+    try {
+      const base = safeBase.replace(/\/+$/, "");
+      const resp = await fetch(`${base}/v1/streams/${encodeURIComponent(this._activeStreamId)}/clips`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ title: this._meta?.title || "" }),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        this._setClipFeedback(data.message || "Could not save clip.", { isError: true });
+        return;
+      }
+      let absUrl = "";
+      if (data.clip_url) {
+        try {
+          absUrl = safeHttpUrl(new URL(data.clip_url, base).href) || "";
+        } catch {
+          absUrl = "";
+        }
+      } else if (data.clip_id) {
+        absUrl = safeHttpUrl(`${base}/clip/${encodeURIComponent(data.clip_id)}`) || "";
+      }
+
+      let copied = false;
+      if (absUrl && typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+        try {
+          await navigator.clipboard.writeText(absUrl);
+          copied = true;
+        } catch {
+          copied = false;
+        }
+      }
+
+      if (copied) {
+        this._setClipFeedback("Clip saved — link copied! ", { linkHref: absUrl, linkLabel: "Open" });
+      } else if (absUrl) {
+        this._setClipFeedback("Clip saved: ", { linkHref: absUrl, linkLabel: "Open clip" });
+      } else {
+        this._setClipFeedback("Clip saved!");
+      }
+      this.dispatchEvent(new CustomEvent("clip-saved", { detail: { ...data, abs_clip_url: absUrl } }));
+    } catch {
+      this._setClipFeedback("Network error saving clip.", { isError: true });
+    } finally {
+      this._savingClip = false;
+      btn.textContent = "Save Clip";
+      this._updateClipLink();
     }
   }
 
@@ -1737,6 +2119,7 @@ export class MUDcastPlayer extends HTMLElement {
     this._activeStreamId = streamId;
     this._activeHubUrl = hubUrl || window.location.origin;
     this._els["replay-bar"].hidden = true;
+    this._els["dvr-bar"].hidden = false;
     this._els.viewers.hidden = false;
 
     if (this.getAttribute("stream-id") !== streamId) {
@@ -1749,12 +2132,18 @@ export class MUDcastPlayer extends HTMLElement {
     this._gmcp = {};
     this._agentTrace = [];
     this._lastAnnouncedRoomKey = "";
+    this._dvr = new LiveDvrBuffer({ maxFrames: MAX_DVR_FRAMES, maxLines: MAX_LINES });
+    this._dvrPinned = true;
+    this._dvrIndex = 0;
+    this._liveState = "connecting";
+    this._setClipFeedback("");
     this._resetPauseState();
     this._clearPolite();
     this._clearTerminal();
     this._showTerminalMessage(`Connecting to stream "${streamId}"…`);
     this._updateStatus("connecting", "Connecting");
     this._updateBlackout();
+    this._updateDvrUi();
     this._renderVitals();
     this._renderLocation();
     this._renderAgent();
@@ -1773,6 +2162,10 @@ export class MUDcastPlayer extends HTMLElement {
         delete this._gmcp["Room.Info"];
       }
       this._agentTrace = Array.isArray(init.recent_agent) ? [...init.recent_agent].reverse() : [];
+      this._dvr.reset(init, Date.now());
+      this._dvrPinned = true;
+      this._dvrIndex = 0;
+      this._liveState = init.state || "live";
       this._els.viewers.textContent = `${init.viewer_count ?? 0} watching`;
       this._renderMeta();
       this._renderScrollback(init.scrollback || []);
@@ -1781,35 +2174,89 @@ export class MUDcastPlayer extends HTMLElement {
       this._renderAgent();
       this._updateBlackout();
       this._updateClipLink();
-      this._updateStatus(init.state || "live", init.state || "live");
+      this._updateDvrUi();
+      this._updateStatus(this._liveState, this._liveState);
     });
 
     client.addEventListener("output", (e) => {
-      this._appendOutput(e.detail.text);
+      const frame = e.detail.frame || { code: "o", data: e.detail.text };
+      this._dvr.push(frame, Date.now());
+      if (this._dvrPinned) {
+        this._appendOutput(e.detail.text);
+      }
+      this._updateDvrUi();
     });
 
     client.addEventListener("gmcp", (e) => {
-      this._gmcp[e.detail.pkg] = e.detail.data;
-      if (e.detail.pkg === "Char.Vitals") this._renderVitals();
-      if (e.detail.pkg === "Room.Info") {
-        this._renderLocation();
-        this._maybeAnnounceRoomChange();
+      const frame = e.detail.frame || { code: "g", data: { pkg: e.detail.pkg, data: e.detail.data } };
+      this._dvr.push(frame, Date.now());
+      if (this._dvrPinned) {
+        this._gmcp[e.detail.pkg] = e.detail.data;
+        if (e.detail.pkg === "Char.Vitals") this._renderVitals();
+        if (e.detail.pkg === "Room.Info") {
+          this._renderLocation();
+          this._maybeAnnounceRoomChange();
+        }
       }
+      this._updateDvrUi();
     });
 
     client.addEventListener("agent", (e) => {
-      this._agentTrace.unshift(e.detail.trace);
-      if (this._agentTrace.length > 50) this._agentTrace.length = 50;
-      this._renderAgent();
+      const frame = e.detail.frame || { code: "a", data: e.detail.trace };
+      this._dvr.push(frame, Date.now());
+      if (this._dvrPinned) {
+        this._agentTrace.unshift(e.detail.trace);
+        if (this._agentTrace.length > 50) this._agentTrace.length = 50;
+        this._renderAgent();
+      }
+      this._updateDvrUi();
     });
 
     client.addEventListener("marker", (e) => {
-      this._appendMarker(e.detail.label || "Marker");
+      const frame = e.detail.frame || { code: "m", data: { label: e.detail.label || "Marker" } };
+      this._dvr.push(frame, Date.now());
+      if (this._dvrPinned) {
+        this._appendMarker(e.detail.label || "Marker");
+      }
+      this._updateDvrUi();
+    });
+
+    client.addEventListener("panic", (e) => {
+      this._dvr.push(e.detail?.frame || { code: "p" }, Date.now());
+      this._dvrPinned = true;
+      this._dvrIndex = 0;
+      this._mask = "blackout";
+      this._gmcp = {};
+      this._agentTrace = [];
+      this._lastAnnouncedRoomKey = "";
+      this._resetPauseState();
+      this._clearTerminal();
+      this._updateBlackout();
+      this._renderVitals();
+      this._renderLocation();
+      this._renderAgent();
+      this._updateDvrUi();
+      if (this._speechMode !== "off") {
+        this._announceAssertive("Stream is currently blacked out.");
+      }
     });
 
     client.addEventListener("status", (e) => {
-      const { state, mask, delay_sec: delaySec } = e.detail || {};
-      if (mask) {
+      const { state, mask, delay_sec: delaySec, frame, panic } = e.detail || {};
+      if (!panic && frame) {
+        this._dvr.push(frame, Date.now());
+      }
+      if (state) {
+        this._liveState = state;
+      }
+      if (mask === "blackout" && !this._dvrPinned) {
+        // Immediately enforce blackout even if scrubbed backwards so masked content is never shown.
+        this._mask = "blackout";
+        delete this._gmcp["Room.Info"];
+        this._updateBlackout();
+        this._renderVitals();
+        this._renderLocation();
+      } else if (mask && this._dvrPinned) {
         const prevMask = this._mask;
         this._mask = mask;
         if (mask === "map" || mask === "blackout") {
@@ -1833,9 +2280,10 @@ export class MUDcastPlayer extends HTMLElement {
         this._effectiveDelaySec = delaySec;
         this._renderCapPill();
       }
-      if (state) {
+      if (state && this._dvrPinned) {
         this._updateStatus(state, state);
       }
+      this._updateDvrUi();
     });
 
     client.addEventListener("viewers", (e) => {
@@ -1843,7 +2291,10 @@ export class MUDcastPlayer extends HTMLElement {
     });
 
     client.addEventListener("ended", (e) => {
-      this._updateStatus("ended", `Ended (${e.detail.reason || "stopped"})`);
+      this._liveState = "ended";
+      if (this._dvrPinned) {
+        this._updateStatus("ended", `Ended (${e.detail.reason || "stopped"})`);
+      }
       if (this._speechMode === "highlights" || this._speechMode === "all") {
         this._announcePolite("Stream ended.");
       }
@@ -1857,6 +2308,10 @@ export class MUDcastPlayer extends HTMLElement {
     });
 
     client.connect();
+  }
+
+  loadReplay(ndjsonText, options = { autoplay: true }) {
+    return this.loadMcast(ndjsonText, options);
   }
 
   loadMcast(ndjsonText, options = { autoplay: true }) {
@@ -1874,13 +2329,17 @@ export class MUDcastPlayer extends HTMLElement {
     this._gmcp = {};
     this._agentTrace = [];
     this._lastAnnouncedRoomKey = "";
+    this._dvrPinned = true;
+    this._setClipFeedback("");
     this._resetPauseState();
     this._clearPolite();
 
+    this._els["dvr-bar"].hidden = true;
     this._els["replay-bar"].hidden = false;
     this._els.viewers.hidden = true;
     this._els.scrubber.max = String(replayer.frames.length);
     this._els.scrubber.value = "0";
+    this._syncSliderVars(this._els.scrubber);
     this._els["time-label"].textContent = `00:00 / ${formatDuration(replayer.durationMs)}`;
     const autoplay = options.autoplay !== false;
     this._els["replay-toggle"].textContent = autoplay ? "Pause" : "Play";
@@ -1982,6 +2441,7 @@ export class MUDcastPlayer extends HTMLElement {
 
     replayer.addEventListener("progress", (e) => {
       this._els.scrubber.value = String(e.detail.index);
+      this._syncSliderVars(this._els.scrubber);
       this._els["time-label"].textContent = `${formatDuration(e.detail.elapsedMs)} / ${formatDuration(e.detail.durationMs)}`;
     });
 
@@ -2041,17 +2501,27 @@ export class MUDcastPlayer extends HTMLElement {
 
   _updateClipLink() {
     const link = this._els["clip-link"];
-    const allowClips = Boolean(this._meta?.retention?.allow_clips);
+    const saveBtn = this._els["save-clip-btn"];
+    const allowClips = this._meta ? this._meta?.retention?.allow_clips !== false : false;
     const safeBase = safeHttpUrl(this._activeHubUrl);
-    if (this._mode === "live" && this._activeStreamId && allowClips && safeBase) {
+    const enabled = this._mode === "live" && Boolean(this._activeStreamId) && allowClips && Boolean(safeBase);
+    if (enabled) {
       const base = safeBase.replace(/\/+$/, "");
       link.href = `${base}/v1/streams/${encodeURIComponent(this._activeStreamId)}/clip.mcast`;
       link.removeAttribute("aria-disabled");
       link.title = "Download recent .mcast clip";
+      if (saveBtn) {
+        saveBtn.disabled = this._savingClip;
+        saveBtn.title = "Save a shareable clip on this hub";
+      }
     } else {
       link.removeAttribute("href");
       link.setAttribute("aria-disabled", "true");
       link.title = allowClips ? "Available for live streams" : "Clips disabled by broadcaster";
+      if (saveBtn) {
+        saveBtn.disabled = true;
+        saveBtn.title = allowClips ? "Available for live streams" : "Clips disabled by broadcaster";
+      }
     }
   }
 

@@ -900,6 +900,14 @@ export class MUDcastClient extends EventTarget {
         this._emit("marker", { ...marker, frame });
         break;
       }
+      case "p": {
+        this.mask = "blackout";
+        this.lines = [];
+        delete this.gmcpLatest["Room.Info"];
+        this._emit("panic", { mask: this.mask, frame });
+        this._emit("status", { mask: this.mask, state: this.state, panic: true, frame });
+        break;
+      }
       case "x": {
         const exit = frame.data && typeof frame.data === "object" ? frame.data : {};
         this.state = "ended";
@@ -1044,6 +1052,14 @@ export class McastReplayer extends EventTarget {
         }
         break;
       }
+      case "p": {
+        this.mask = "blackout";
+        this.lines = [];
+        delete this.gmcpLatest["Room.Info"];
+        this._emit("panic", { mask: this.mask, frame });
+        this._emit("status", { mask: this.mask, state: this.state, panic: true, frame });
+        break;
+      }
       case "x": {
         if (emitEvents) {
           const exit = frame.data && typeof frame.data === "object" ? frame.data : {};
@@ -1164,5 +1180,264 @@ export class McastReplayer extends EventTarget {
 
   _emit(name, detail) {
     this.dispatchEvent(new CustomEvent(name, { detail }));
+  }
+}
+
+/**
+ * Formats a DVR offset behind live (in milliseconds) into a compact label.
+ * Returns "LIVE" when offset is < 1000 ms.
+ *
+ * @param {number} ms
+ * @returns {string}
+ */
+export function formatRelativeOffset(ms) {
+  const totalSec = Math.max(0, Math.floor((Number(ms) || 0) / 1000));
+  if (totalSec === 0) return "LIVE";
+  if (totalSec < 60) return `-${totalSec}s`;
+  const min = Math.floor(totalSec / 60);
+  const sec = totalSec % 60;
+  return sec === 0 ? `-${min}m` : `-${min}m ${sec}s`;
+}
+
+/**
+ * Formats a clip or replay duration (in milliseconds) as M:SS or H:MM:SS.
+ *
+ * @param {number} ms
+ * @returns {string}
+ */
+export function formatClipDuration(ms) {
+  const totalSec = Math.max(0, Math.floor((Number(ms) || 0) / 1000));
+  const hrs = Math.floor(totalSec / 3600);
+  const min = Math.floor((totalSec % 3600) / 60);
+  const sec = totalSec % 60;
+  if (hrs > 0) {
+    return `${hrs}:${String(min).padStart(2, "0")}:${String(sec).padStart(2, "0")}`;
+  }
+  return `${min}:${String(sec).padStart(2, "0")}`;
+}
+
+function appendTerminalItems(items, text, maxLines) {
+  const s = String(text ?? "");
+  if (!s) return;
+  const segments = s.split(/(?<=\n)/);
+  for (const seg of segments) {
+    if (!seg) continue;
+    const last = items.length > 0 ? items[items.length - 1] : null;
+    if (last && last.kind === "output" && !last.text.endsWith("\n")) {
+      last.text += seg;
+    } else {
+      items.push({ kind: "output", text: seg });
+    }
+  }
+  if (items.length > maxLines) {
+    items.splice(0, items.length - maxLines);
+  }
+}
+
+function cloneDvrState(state) {
+  return {
+    mask: state.mask,
+    items: state.items.map((item) => ({ ...item })),
+    gmcpLatest: { ...state.gmcpLatest },
+    recentAgent: [...state.recentAgent],
+  };
+}
+
+function applyDvrFrameToState(state, frame, maxLines, maxAgentTrace) {
+  if (!frame || typeof frame !== "object") return;
+  if (frame.code === "p") {
+    state.mask = "blackout";
+    state.items = [];
+    delete state.gmcpLatest["Room.Info"];
+    state.recentAgent = [];
+    return;
+  }
+  if (
+    state.mask === "blackout" &&
+    (frame.code === "o" || frame.code === "g" || frame.code === "a" || frame.code === "m")
+  ) {
+    return;
+  }
+  switch (frame.code) {
+    case "o": {
+      const text = typeof frame.data === "string" ? frame.data : String(frame.data ?? "");
+      appendTerminalItems(state.items, text, maxLines);
+      break;
+    }
+    case "g": {
+      const payload = frame.data;
+      if (payload && typeof payload === "object" && typeof payload.pkg === "string") {
+        if (state.mask === "map" && payload.pkg === "Room.Info") {
+          break;
+        }
+        state.gmcpLatest[payload.pkg] = payload.data;
+      }
+      break;
+    }
+    case "a": {
+      const trace = frame.data;
+      if (trace && typeof trace === "object") {
+        state.recentAgent.push(trace);
+        if (state.recentAgent.length > maxAgentTrace) {
+          state.recentAgent.splice(0, state.recentAgent.length - maxAgentTrace);
+        }
+      }
+      break;
+    }
+    case "m": {
+      const label =
+        frame.data && typeof frame.data === "object"
+          ? String(frame.data.label || "Marker")
+          : String(frame.data ?? "Marker");
+      state.items.push({ kind: "marker", label });
+      if (state.items.length > maxLines) {
+        state.items.splice(0, state.items.length - maxLines);
+      }
+      break;
+    }
+    case "s": {
+      const status = frame.data && typeof frame.data === "object" ? frame.data : {};
+      if (typeof status.mask === "string" && status.mask) {
+        state.mask = status.mask;
+        if (state.mask === "map" || state.mask === "blackout") {
+          delete state.gmcpLatest["Room.Info"];
+        }
+      }
+      break;
+    }
+    default:
+      break;
+  }
+}
+
+/**
+ * Bounded Live DVR frame buffer for in-progress streams.
+ * Starts from an InitSnapshot base state, buffers up to maxFrames published frames,
+ * folds evicted frames into the base state, and enforces panic purge & blackout masking.
+ */
+export class LiveDvrBuffer {
+  /**
+   * @param {{ maxFrames?: number, maxLines?: number, maxAgentTrace?: number }} [options]
+   */
+  constructor(options = {}) {
+    this.maxFrames = Math.max(1, Number(options.maxFrames) || 5000);
+    this.maxLines = Math.max(1, Number(options.maxLines) || MAX_LINES);
+    this.maxAgentTrace = Math.max(1, Number(options.maxAgentTrace) || MAX_AGENT_TRACE);
+    this.reset(null);
+  }
+
+  get length() {
+    return this._entries.length;
+  }
+
+  /**
+   * Resets the buffer to an optional InitSnapshot base state.
+   *
+   * @param {object|null|undefined} initSnapshot
+   * @param {number} [timestampMs]
+   */
+  reset(initSnapshot = null, timestampMs = Date.now()) {
+    const mask = initSnapshot?.mask || "none";
+    const isBlackout = mask === "blackout";
+    const gmcpLatest =
+      !isBlackout && initSnapshot?.gmcp_latest && typeof initSnapshot.gmcp_latest === "object"
+        ? { ...initSnapshot.gmcp_latest }
+        : {};
+    if (mask === "map" || isBlackout) {
+      delete gmcpLatest["Room.Info"];
+    }
+    const items = [];
+    if (!isBlackout && Array.isArray(initSnapshot?.scrollback)) {
+      for (const line of initSnapshot.scrollback.slice(-this.maxLines)) {
+        items.push({ kind: "output", text: String(line ?? "") });
+      }
+    }
+    const recentAgent =
+      !isBlackout && Array.isArray(initSnapshot?.recent_agent)
+        ? initSnapshot.recent_agent.slice(-this.maxAgentTrace)
+        : [];
+
+    this._base = {
+      mask,
+      items,
+      gmcpLatest,
+      recentAgent,
+    };
+    this._baseTs = Number.isFinite(timestampMs) ? timestampMs : Date.now();
+    this._entries = [];
+  }
+
+  /**
+   * Appends a published frame to the DVR buffer.
+   * On CodePanic ("p"), wipes the entire buffered timeline and enters blackout.
+   *
+   * @param {object} frame
+   * @param {number} [timestampMs]
+   * @returns {{ wiped: boolean, length: number }}
+   */
+  push(frame, timestampMs = Date.now()) {
+    const ts = Number.isFinite(timestampMs) ? timestampMs : Date.now();
+    if (!frame || typeof frame !== "object") {
+      return { wiped: false, length: this._entries.length };
+    }
+    if (frame.code === "p") {
+      this._base = {
+        mask: "blackout",
+        items: [],
+        gmcpLatest: {},
+        recentAgent: [],
+      };
+      this._baseTs = ts;
+      this._entries = [];
+      return { wiped: true, length: 0 };
+    }
+
+    this._entries.push({ frame, ts });
+    if (this._entries.length > this.maxFrames) {
+      const evicted = this._entries.shift();
+      applyDvrFrameToState(this._base, evicted.frame, this.maxLines, this.maxAgentTrace);
+      this._baseTs = evicted.ts;
+    }
+    return { wiped: false, length: this._entries.length };
+  }
+
+  /**
+   * Returns how many milliseconds behind the latest frame the given index is.
+   *
+   * @param {number} index
+   * @returns {number}
+   */
+  offsetMsAt(index) {
+    const total = this._entries.length;
+    if (total === 0) return 0;
+    const clamped = Math.max(0, Math.min(total, Math.trunc(Number(index) || 0)));
+    if (clamped >= total) return 0;
+    const latestTs = this._entries[total - 1].ts;
+    const targetTs = clamped === 0 ? this._baseTs : this._entries[clamped - 1].ts;
+    return Math.max(0, latestTs - targetTs);
+  }
+
+  /**
+   * Reconstructs terminal, GMCP, agent, and mask state at the given frame index.
+   *
+   * @param {number} index
+   * @returns {{ index: number, total: number, items: Array<{kind: string, text?: string, label?: string}>, gmcpLatest: Record<string, any>, recentAgent: Array<any>, mask: string, offsetMs: number }}
+   */
+  snapshotAt(index) {
+    const total = this._entries.length;
+    const clamped = Math.max(0, Math.min(total, Math.trunc(Number(index) || 0)));
+    const state = cloneDvrState(this._base);
+    for (let i = 0; i < clamped; i++) {
+      applyDvrFrameToState(state, this._entries[i].frame, this.maxLines, this.maxAgentTrace);
+    }
+    return {
+      index: clamped,
+      total,
+      items: state.items,
+      gmcpLatest: state.gmcpLatest,
+      recentAgent: state.recentAgent,
+      mask: state.mask,
+      offsetMs: this.offsetMsAt(clamped),
+    };
   }
 }

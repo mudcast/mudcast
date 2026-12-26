@@ -151,6 +151,8 @@ Hosted statically at `https://<mud-domain>/.well-known/mudcast.json`:
 }
 ```
 
+Producers asserting verified MUD identity include an optional `attestation` object in their `hello` message (`domain`, `mud`, optional `character`, `broadcaster_type`, `min_delay_sec`, `issued_at`, `kid`, and base64url Ed25519 `sig`). The hub fetches `https://<domain>/.well-known/mudcast.json`, verifies the signature against the matching `kid`, enforces `max(policy.min_delay_sec, attestation.min_delay_sec)`, and only then marks `capabilities.verified_mud: true`.
+
 ### 5.4 Human & AI Broadcasters (Pawn Crossover)
 Every stream declares `broadcaster_type: "human" | "ai"`. AI streams include optional `agent` metadata (`name`, `model`, `harness`, `goal`) and optional `"a"` decision-trace frames, with transparent **Human** / **AI Agent** badges and directory filters.
 

@@ -92,12 +92,25 @@ type StreamMeta struct {
 	StartedAt       time.Time       `json:"started_at"`
 }
 
+// SessionAttestation carries a MUD server's Ed25519 signature attesting that a stream belongs to that MUD.
+type SessionAttestation struct {
+	Domain          string    `json:"domain"`
+	MUD             string    `json:"mud"`
+	Character       string    `json:"character,omitempty"`
+	BroadcasterType string    `json:"broadcaster_type,omitempty"`
+	MinDelaySec     int       `json:"min_delay_sec,omitempty"`
+	IssuedAt        time.Time `json:"issued_at"`
+	KeyID           string    `json:"kid"`
+	Signature       string    `json:"sig"`
+}
+
 // HelloMessage is sent by a producer to start or resume an ingest session.
 type HelloMessage struct {
-	Type          string     `json:"type"` // "hello"
-	Protocol      string     `json:"protocol"`
-	Meta          StreamMeta `json:"meta"`
-	ResumeFromSeq uint64     `json:"resume_from_seq,omitempty"`
+	Type          string              `json:"type"` // "hello"
+	Protocol      string              `json:"protocol"`
+	Meta          StreamMeta          `json:"meta"`
+	ResumeFromSeq uint64              `json:"resume_from_seq,omitempty"`
+	Attestation   *SessionAttestation `json:"attestation,omitempty"`
 }
 
 // WelcomeMessage is returned by the hub after accepting a HelloMessage.
