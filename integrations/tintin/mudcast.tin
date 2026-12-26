@@ -1,0 +1,198 @@
+#nop MUDcast GMCP integration for TinTin++ (screen-reader friendly)
+#nop Implements GMCP MUDcast 1 (IAC SB 201 ... IAC SE) with zero ASCII box-art.
+#nop Load in TinTin++ with: #read integrations/tintin/mudcast.tin
+
+#var {mudcast_mask} {none}
+#var {mudcast_state} {stopped}
+#var {mudcast_delay_pref} {90}
+#var {mudcast_title} {}
+#var {mudcast_pair_code} {}
+#var {mudcast_pair_url} {https://mudcast.org/pair}
+#var {mudcast_watch_url} {}
+
+#event {IAC WILL GMCP}
+{
+    #send {\xFF\xFD\xC9\};
+    #send {\xFF\xFA\xC9Core.Supports.Add ["MUDcast 1"]\xFF\xF0\}
+}
+
+#event {IAC SB GMCP MUDcast.PairCode}
+{
+    #var {mudcast_pair_code} {};
+    #var {mudcast_pair_url} {https://mudcast.org/pair};
+    #var {mudcast_pair_ttl} {300};
+    #regex {%0} {"code"\s*:\s*"([^"]+)"} {#var {mudcast_pair_code} {&1}};
+    #regex {%0} {"verify_url"\s*:\s*"([^"]+)"} {#var {mudcast_pair_url} {&1}};
+    #regex {%0} {"expires_in"\s*:\s*([0-9]+)} {#var {mudcast_pair_ttl} {&1}};
+    #showme {[MUDcast] Pair code: $mudcast_pair_code. Open $mudcast_pair_url within ${mudcast_pair_ttl}s to approve.}
+}
+
+#event {IAC SB GMCP MUDcast.Status}
+{
+    #var {mudcast_state} {};
+    #var {mudcast_watch_url} {};
+    #var {mudcast_eff_delay} {};
+    #regex {%0} {"state"\s*:\s*"([^"]+)"} {#var {mudcast_state} {&1}};
+    #regex {%0} {"url"\s*:\s*"([^"]+)"} {#var {mudcast_watch_url} {&1}};
+    #regex {%0} {"effective_delay_sec"\s*:\s*([0-9]+)} {#var {mudcast_eff_delay} {&1}};
+    #if {"$mudcast_state" == "live"}
+    {
+        #if {"$mudcast_watch_url" != ""}
+        {
+            #showme {[MUDcast] Live. Watch URL: $mudcast_watch_url. Delay: ${mudcast_eff_delay} seconds.}
+        };
+        #else
+        {
+            #showme {[MUDcast] Live. Delay: ${mudcast_eff_delay} seconds.}
+        }
+    };
+    #elseif {"$mudcast_state" == "reconnecting"}
+    {
+        #showme {[MUDcast] Stream reconnecting.}
+    };
+    #elseif {"$mudcast_state" == "stopped"}
+    {
+        #var {mudcast_mask} {none};
+        #showme {[MUDcast] Stream stopped.}
+    };
+    #else
+    {
+        #showme {[MUDcast] Status: $mudcast_state.}
+    }
+}
+
+#event {IAC SB GMCP MUDcast.ClipCreated}
+{
+    #var {mudcast_clip_url} {};
+    #regex {%0} {"url"\s*:\s*"([^"]+)"} {#var {mudcast_clip_url} {&1}};
+    #if {"$mudcast_clip_url" != ""}
+    {
+        #showme {[MUDcast] Clip created: $mudcast_clip_url}
+    };
+    #else
+    {
+        #showme {[MUDcast] Clip created.}
+    }
+}
+
+#event {IAC SB GMCP MUDcast.Error}
+{
+    #var {mudcast_err_msg} {%0};
+    #regex {%0} {"message"\s*:\s*"([^"]+)"} {#var {mudcast_err_msg} {&1}};
+    #showme {[MUDcast] Error: $mudcast_err_msg}
+}
+
+#alias {dp}
+{
+    #var {mudcast_cmd} {%1};
+    #format {mudcast_cmd} {%l} {$mudcast_cmd};
+    #var {mudcast_arg} {};
+    #regex {%0} {^%1\s+(.+)$} {#var {mudcast_arg} {&1}};
+    #replace {mudcast_arg} {\\} {\\\\};
+    #replace {mudcast_arg} {"} {\"};
+
+    #if {"$mudcast_cmd" == "" || "$mudcast_cmd" == "help"}
+    {
+        #showme {[MUDcast] Commands for GMCP MUDcast 1:};
+        #showme {dp live [title] - Request pairing code or go live.};
+        #showme {dp start [title] - Start stream after pairing.};
+        #showme {dp mask - Toggle map and room masking.};
+        #showme {dp blackout - Toggle full blackout masking.};
+        #showme {dp unmask - Clear active mask.};
+        #showme {dp panic - Purge unpublished delay buffer and enter blackout.};
+        #showme {dp clip [title] - Save a 60 second clip marker.};
+        #showme {dp stop - Stop broadcasting.};
+        #showme {dp delay <seconds> - Set preferred stream delay.}
+    };
+    #elseif {"$mudcast_cmd" == "live"}
+    {
+        #if {"$mudcast_arg" != ""}
+        {
+            #var {mudcast_title} {$mudcast_arg}
+        };
+        #if {"$mudcast_state" == "live"}
+        {
+            #showme {[MUDcast] Already live at $mudcast_watch_url.}
+        };
+        #else
+        {
+            #send {\xFF\xFA\xC9MUDcast.Pair {}\xFF\xF0\};
+            #showme {[MUDcast] Requested pairing code.}
+        }
+    };
+    #elseif {"$mudcast_cmd" == "start"}
+    {
+        #if {"$mudcast_arg" != ""}
+        {
+            #var {mudcast_title} {$mudcast_arg}
+        };
+        #send {\xFF\xFA\xC9MUDcast.Start {"delay_sec":$mudcast_delay_pref,"title":"$mudcast_title","allow_clips":true,"include_party_chat":false}\xFF\xF0\};
+        #showme {[MUDcast] Start requested with ${mudcast_delay_pref}s delay.}
+    };
+    #elseif {"$mudcast_cmd" == "mask"}
+    {
+        #if {"$mudcast_mask" == "map"}
+        {
+            #var {mudcast_mask} {none}
+        };
+        #else
+        {
+            #var {mudcast_mask} {map}
+        };
+        #send {\xFF\xFA\xC9MUDcast.Mask {"mode":"$mudcast_mask"}\xFF\xF0\};
+        #showme {[MUDcast] Mask set to $mudcast_mask.}
+    };
+    #elseif {"$mudcast_cmd" == "blackout"}
+    {
+        #if {"$mudcast_mask" == "blackout"}
+        {
+            #var {mudcast_mask} {none}
+        };
+        #else
+        {
+            #var {mudcast_mask} {blackout}
+        };
+        #send {\xFF\xFA\xC9MUDcast.Mask {"mode":"$mudcast_mask"}\xFF\xF0\};
+        #showme {[MUDcast] Mask set to $mudcast_mask.}
+    };
+    #elseif {"$mudcast_cmd" == "unmask"}
+    {
+        #var {mudcast_mask} {none};
+        #send {\xFF\xFA\xC9MUDcast.Mask {"mode":"none"}\xFF\xF0\};
+        #showme {[MUDcast] Mask cleared.}
+    };
+    #elseif {"$mudcast_cmd" == "panic"}
+    {
+        #var {mudcast_mask} {blackout};
+        #send {\xFF\xFA\xC9MUDcast.Panic {}\xFF\xF0\};
+        #showme {[MUDcast] Panic sent. Delay buffer purged and blackout active.}
+    };
+    #elseif {"$mudcast_cmd" == "clip"}
+    {
+        #send {\xFF\xFA\xC9MUDcast.Clip {"seconds":60,"title":"$mudcast_arg"}\xFF\xF0\};
+        #showme {[MUDcast] Clip requested.}
+    };
+    #elseif {"$mudcast_cmd" == "stop"}
+    {
+        #send {\xFF\xFA\xC9MUDcast.Stop {}\xFF\xF0\};
+        #showme {[MUDcast] Stop requested.}
+    };
+    #elseif {"$mudcast_cmd" == "delay"}
+    {
+        #if {"$mudcast_arg" != ""}
+        {
+            #var {mudcast_delay_pref} {$mudcast_arg};
+            #showme {[MUDcast] Preferred delay set to ${mudcast_delay_pref} seconds.}
+        };
+        #else
+        {
+            #showme {[MUDcast] Current preferred delay is ${mudcast_delay_pref} seconds.}
+        }
+    };
+    #else
+    {
+        #showme {[MUDcast] Unknown command $mudcast_cmd. Type dp help for commands.}
+    }
+}
+
+#showme {[MUDcast] TinTin++ script loaded. Type dp help for commands.}

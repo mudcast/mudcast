@@ -46,7 +46,7 @@ func (h *Hub) Handler() http.Handler {
 	}
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasPrefix(r.URL.Path, "/v1/streams") || strings.HasPrefix(r.URL.Path, "/v1/watch/") {
+		if strings.HasPrefix(r.URL.Path, "/v1/streams") || strings.HasPrefix(r.URL.Path, "/v1/watch/") || strings.HasPrefix(r.URL.Path, "/packages/") {
 			w.Header().Set("Access-Control-Allow-Origin", "*")
 			w.Header().Set("Access-Control-Allow-Methods", "GET, OPTIONS")
 			w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
