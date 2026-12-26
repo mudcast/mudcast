@@ -27,6 +27,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 	switch args[0] {
 	case "proxy":
 		return runProxy(args[1:], stdout, stderr)
+	case "keygen":
+		return runKeygen(args[1:], stdout, stderr)
 	case "version", "-v", "--version":
 		_, _ = fmt.Fprintf(stdout, "mudcast %s\n", version)
 		return 0
@@ -45,10 +47,11 @@ func printUsage(w io.Writer) {
 
 Usage:
   mudcast proxy [flags] <host:port>
+  mudcast keygen [--kid <id>]
   mudcast version
   mudcast help
 
-Run "mudcast proxy -h" for proxy flags.
+Run "mudcast <subcommand> -h" for subcommand flags.
 `)
 }
 

@@ -1,0 +1,45 @@
+[Unit]
+Description=MUDcast Streaming Hub
+Documentation=https://github.com/mudcast/mudcast
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+DynamicUser=yes
+StateDirectory=mudcast
+StateDirectoryMode=0750
+WorkingDirectory=/opt/mudcast
+
+Environment="MUDCAST_ARGS=-public-url https://mudcast.org -require-auth -min-delay 0 -mssp-interval 15m"
+EnvironmentFile=/etc/mudcast/mudcast.env
+
+ExecStart=/usr/local/bin/mudcast-server \
+    -addr 127.0.0.1:8787 \
+    -data-dir /var/lib/mudcast \
+    -web-dir /opt/mudcast/web \
+    -packages-dir /opt/mudcast/packages \
+    $MUDCAST_ARGS
+
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=15s
+LimitNOFILE=65536
+
+# Hardening
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target

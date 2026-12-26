@@ -1,0 +1,17 @@
+.git
+.gitignore
+.DS_Store
+data/
+bin/
+dist/
+node_modules/
+deploy/
+docs/
+integrations/
+mudcast
+mudcast-server
+mudcast-demo
+*.mcast
+*.db
+*.sqlite
+*.md

@@ -1,0 +1,26 @@
+# Caddy reverse proxy configuration for mudcast.org
+# Caddy automatically provisions TLS certificates via Let's Encrypt and
+# transparently proxies WebSocket upgrades (/v1/ingest, /v1/watch/*).
+
+www.mudcast.org {
+	redir https://mudcast.org{uri} permanent
+}
+
+mudcast.org {
+	encode zstd gzip
+
+	header {
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "strict-origin-when-cross-origin"
+	}
+
+	reverse_proxy 127.0.0.1:8787 {
+		# Disable response buffering for low-latency live streams and WebSockets.
+		flush_interval -1
+
+		header_up Host {host}
+		header_up X-Real-IP {remote_host}
+		header_up X-Forwarded-For {remote_host}
+		header_up X-Forwarded-Proto {scheme}
+	}
+}
