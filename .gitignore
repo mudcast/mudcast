@@ -1,6 +1,9 @@
 node_modules/
 dist/
 bin/
+/mudcast
+/mudcast-server
+/mudcast-demo
 *.mcast
 *.db
 *.sqlite
