@@ -199,7 +199,21 @@ Uses Telnet Option 201 (`IAC SB 201 ... IAC SE`), preserving Dark Pawns R1/R2:
 
 ---
 
-## 7. The Homepage Pitch: Anonymous Spectating → Instant Play
+## 7. Accessibility (Founding Protocol & Player Requirement)
+
+Because MUDs have a vibrant blind and low-vision community for whom video streams are fundamentally inaccessible, **MUDcast treats accessibility as a first-class protocol and UX requirement**:
+
+- **Structured sidebands enable non-visual HUDs:** Carrying `Char.Vitals`, `Room.Info`, and `"a"` decision traces as typed JSON frames lets compliant players offer **spoken vitals, location, and AI decisions on demand** (`Alt+V`, `Alt+R`, `Alt+A`) without fragile text scraping.
+- **`basic` profile favors screen readers:** Clean UTF-8 scrolling text + ANSI SGR avoids cursor-positioned ASCII spam.
+- **Controlled live-region pacing:** Compliant web players MUST provide Pause & Catch-Up buffering and configurable live-region speech modes so fast combat never floods NVDA, JAWS, or VoiceOver queues.
+- **Low-vision ergonomics:** Compliant players SHOULD support a WCAG AAA High Contrast theme (`prefers-contrast: more`), adjustable font size (`12px–28px`), line spacing, `prefers-reduced-motion`, and full keyboard navigation.
+- **Accessible broadcasting:** **TinTin++** (the primary screen-reader MUD client) is a first-class broadcaster target alongside Mudlet and `mudcast proxy`.
+
+See [`docs/ACCESSIBILITY.md`](../ACCESSIBILITY.md) for the full keyboard contract and assistive-technology testing plan prior to `MCSP v1` freeze.
+
+---
+
+## 8. The Homepage Pitch: Anonymous Spectating → Instant Play
 
 The flagship embed for any MUD homepage (`<mudcast-live-strip>` + `<mudcast-player>`) solves the MUD genre's oldest onboarding barrier — letting a curious visitor *see* a living world before downloading a client or typing a single command:
 

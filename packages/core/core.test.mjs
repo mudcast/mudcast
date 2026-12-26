@@ -7,10 +7,14 @@ import {
   McastReplayer,
   ansiToHtml,
   buildWatchWsUrl,
+  formatAgentSpeech,
   formatCapabilities,
+  formatRoomSpeech,
+  formatVitalsSpeech,
   parseMcast,
   safeHttpUrl,
   sanitizeTerminalText,
+  stripAnsi,
 } from "./index.js";
 
 describe("sanitizeTerminalText", () => {
@@ -422,5 +426,63 @@ describe("McastReplayer", () => {
     );
     assert.equal(seen.filter((s) => s.ev === "agent").length, 0);
     assert.equal(seen.filter((s) => s.ev === "marker").length, 0);
+  });
+});
+
+describe("accessibility speech helpers", () => {
+  it("stripAnsi strips SGR codes, dangerous sequences, and carriage returns", () => {
+    const input = "\x1b]0;Title\x07\x1b[1;36mThe Bakery\x1b[0m\r\n\x1b[32m[ Exits: s ]\x1b[0m\r\n";
+    assert.equal(stripAnsi(input), "The Bakery\n[ Exits: s ]\n");
+    assert.equal(stripAnsi("\x1b[38;5;196mHit!\x1b[0m\x1b[2J"), "Hit!");
+    assert.equal(stripAnsi(null), "");
+    assert.equal(stripAnsi(undefined), "");
+  });
+
+  it("formatVitalsSpeech returns natural spoken prose and handles aliases and zero values", () => {
+    assert.equal(
+      formatVitalsSpeech({
+        "Char.Vitals": { hp: 108, maxhp: 120, mana: 96, maxmana: 100, mv: 82, maxmv: 100 },
+      }),
+      "Hit points 108 of 120. Mana 96 of 100. Move 82 of 100."
+    );
+    assert.equal(
+      formatVitalsSpeech({
+        "Char.Vitals": { hp: 0, max_hp: 50, move: 40, maxmove: 100 },
+      }),
+      "Hit points 0 of 50. Move 40 of 100."
+    );
+    assert.equal(formatVitalsSpeech({ "Char.Vitals": { hp: 42 } }), "Hit points 42.");
+    assert.equal(formatVitalsSpeech({}), "No vitals available yet.");
+    assert.equal(formatVitalsSpeech(null), "No vitals available yet.");
+    assert.equal(formatVitalsSpeech({ "Char.Vitals": { hp: "", mana: null } }), "No vitals available yet.");
+  });
+
+  it("formatRoomSpeech formats room info and never leaks room data when masked", () => {
+    const gmcp = {
+      "Room.Info": { name: "The Bakery", zone: "Midgaard", exits: ["south"] },
+    };
+    assert.equal(formatRoomSpeech(gmcp, "none"), "The Bakery, in Midgaard. Exits: south.");
+    assert.equal(
+      formatRoomSpeech({ "Room.Info": { name: "Secret Vault", exits: { north: 1, west: 2 } } }),
+      "Secret Vault. Exits: north, west."
+    );
+    assert.equal(formatRoomSpeech(gmcp, "map"), "Location is currently masked.");
+    assert.equal(formatRoomSpeech(gmcp, "blackout"), "Location is currently masked.");
+    assert.equal(formatRoomSpeech({}, "none"), "No room information available yet.");
+  });
+
+  it("formatAgentSpeech summarizes latest trace entry and respects blackout mask and empty state", () => {
+    const trace = [
+      { step: 1, agent: "Pippin", choice: "look", note: "Check exits." },
+      { step: 2, agent: "Pippin", choice: "buy bread", note: "Now holding 22 gold." },
+    ];
+    assert.equal(formatAgentSpeech(trace, "none"), "Pippin chose buy bread. Now holding 22 gold.");
+    assert.equal(
+      formatAgentSpeech([{ step: 3, choice: "south", note: "Return to square" }], "none", "Pippin"),
+      "Pippin chose south. Return to square."
+    );
+    assert.equal(formatAgentSpeech(trace, "blackout"), "Stream is currently blacked out.");
+    assert.equal(formatAgentSpeech([], "none"), "No AI decision trace available.");
+    assert.equal(formatAgentSpeech(null, "none"), "No AI decision trace available.");
   });
 });

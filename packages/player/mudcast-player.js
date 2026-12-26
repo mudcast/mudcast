@@ -8,10 +8,23 @@ import {
   McastReplayer,
   MAX_LINES,
   ansiToHtml,
+  formatAgentSpeech,
   formatCapabilities,
+  formatRoomSpeech,
+  formatVitalsSpeech,
   parseMcast,
   safeHttpUrl,
+  stripAnsi,
 } from "../core/index.js";
+
+const STORAGE_SPEECH_MODE_KEY = "mudcast.speechMode";
+const STORAGE_FONT_SIZE_KEY = "mudcast.fontSize";
+const STORAGE_LINE_SPACING_KEY = "mudcast.lineSpacing";
+const MIN_FONT_SIZE = 12;
+const MAX_FONT_SIZE = 28;
+const DEFAULT_FONT_SIZE = 14;
+const FONT_SIZE_STEP = 2;
+const MAX_SR_NODES = 12;
 
 const STYLES = `
 :host {
@@ -90,11 +103,74 @@ const STYLES = `
   background: var(--_bg);
 }
 
+:host([theme="high-contrast"]) {
+  --_bg: #000000;
+  --_surface: #000000;
+  --_surface-alt: #0d0d0d;
+  --_border: #00FFFF;
+  --_border-strong: #FFFF00;
+  --_ink: #FFFFFF;
+  --_ink-muted: #E0E0E0;
+  --_accent: #FFFF00;
+  --_accent-hover: #00FFFF;
+  --_accent-ink: #000000;
+  --_live: #00FF00;
+  --_live-text: #00FF00;
+  --_warn: #FFFF00;
+  --_ai: #00FFFF;
+  --_ai-bg: #001a1a;
+  --_pill-bg: #000000;
+  --_radius: 0px;
+  --_term-bg: #000000;
+  --_term-ink: #FFFFFF;
+  --_term-dim: #D4D4D4;
+  --_term-select: #FFFF00;
+  --_hp: #FF6666;
+  --_mana: #66DDFF;
+  --_mv: #66FF66;
+  --_track: #2b2b2b;
+
+  /* WCAG AAA vivid high-contrast ANSI palette on pure #000000 */
+  --mc-ansi-0: #B8B8B8;
+  --mc-ansi-1: #FF6B6B;
+  --mc-ansi-2: #5BFF7A;
+  --mc-ansi-3: #FFFF55;
+  --mc-ansi-4: #66C2FF;
+  --mc-ansi-5: #FF7BFF;
+  --mc-ansi-6: #55FFFF;
+  --mc-ansi-7: #FFFFFF;
+  --mc-ansi-8: #D0D0D0;
+  --mc-ansi-9: #FF8A8A;
+  --mc-ansi-10: #80FF99;
+  --mc-ansi-11: #FFFF80;
+  --mc-ansi-12: #99D6FF;
+  --mc-ansi-13: #FFA3FF;
+  --mc-ansi-14: #80FFFF;
+  --mc-ansi-15: #FFFFFF;
+
+  color-scheme: dark;
+  color: var(--_ink);
+  background: var(--_bg);
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+
 *, *::before, *::after {
   box-sizing: border-box;
 }
 
-button, input, a {
+button, input, select, a {
   font: inherit;
   color: inherit;
 }
@@ -177,7 +253,13 @@ button, input, a {
   .status-badge .status-dot {
     animation: none !important;
   }
-  .vital-fill {
+  .vital-fill,
+  .play-cta,
+  .ctrl-btn,
+  .jump-btn,
+  .catchup-btn,
+  .speed-btn,
+  .ctrl-select {
     transition: none !important;
   }
 }
@@ -269,10 +351,43 @@ button, input, a {
 
 .play-cta:focus-visible,
 .ctrl-btn:focus-visible,
+.ctrl-select:focus-visible,
 .jump-btn:focus-visible,
-.speed-btn:focus-visible {
+.catchup-btn:focus-visible,
+.speed-btn:focus-visible,
+.scrubber:focus-visible,
+.dialog-close:focus-visible,
+.quick-speak-btn:focus-visible {
   outline: 2px solid var(--_accent);
   outline-offset: 2px;
+}
+
+.terminal-scroll:focus-visible {
+  outline: 2px solid var(--_accent);
+  outline-offset: -2px;
+}
+
+:host([theme="high-contrast"]) .play-cta:focus-visible,
+:host([theme="high-contrast"]) .ctrl-btn:focus-visible,
+:host([theme="high-contrast"]) .ctrl-select:focus-visible,
+:host([theme="high-contrast"]) .jump-btn:focus-visible,
+:host([theme="high-contrast"]) .catchup-btn:focus-visible,
+:host([theme="high-contrast"]) .speed-btn:focus-visible,
+:host([theme="high-contrast"]) .scrubber:focus-visible,
+:host([theme="high-contrast"]) .dialog-close:focus-visible,
+:host([theme="high-contrast"]) .quick-speak-btn:focus-visible {
+  outline: 3px solid #FFFF00;
+  outline-offset: 2px;
+}
+
+:host([theme="high-contrast"]) .terminal-scroll:focus-visible {
+  outline: 3px solid #FFFF00;
+  outline-offset: -3px;
+}
+
+:host([theme="high-contrast"]) .terminal-scroll ::selection {
+  background: #FFFF00;
+  color: #000000;
 }
 
 /* ---- Stage Grid ---- */
@@ -311,8 +426,8 @@ button, input, a {
   overflow-x: auto;
   padding: 0.9rem 1rem 1.2rem;
   font-family: var(--_font-mono);
-  font-size: 0.84rem;
-  line-height: 1.5;
+  font-size: var(--_term-font-size, 14px);
+  line-height: var(--_term-line-height, 1.4);
   white-space: pre-wrap;
   word-break: break-word;
   overflow-wrap: anywhere;
@@ -327,7 +442,7 @@ button, input, a {
 }
 
 .term-line {
-  min-height: 1.5em;
+  min-height: 1em;
 }
 
 .term-marker {
@@ -372,8 +487,34 @@ button, input, a {
   box-shadow: 0 2px 10px rgba(0, 0, 0, 0.45);
 }
 
-.jump-btn[hidden] {
+.jump-btn[hidden],
+.catchup-btn[hidden] {
   display: none;
+}
+
+.catchup-btn {
+  position: absolute;
+  bottom: 0.85rem;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 6;
+  padding: 0.42rem 0.9rem;
+  background: var(--_accent);
+  color: var(--_accent-ink);
+  border: 2px solid var(--_border-strong);
+  border-radius: var(--_radius);
+  font-family: var(--_font-mono);
+  font-size: 0.78rem;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+  box-shadow: 0 3px 14px rgba(0, 0, 0, 0.55);
+}
+
+:host([theme="high-contrast"]) .catchup-btn {
+  background: #FFFF00;
+  color: #000000;
+  border: 2px solid #FFFFFF;
 }
 
 /* ---- Blackout Overlay ---- */
@@ -753,10 +894,169 @@ button, input, a {
   background: var(--_surface-alt);
 }
 
+.ctrl-btn[aria-pressed="true"] {
+  background: var(--_accent);
+  color: var(--_accent-ink);
+  border-color: var(--_accent);
+  font-weight: 700;
+}
+
 .ctrl-btn[aria-disabled="true"],
 .ctrl-btn:disabled {
   opacity: 0.42;
   cursor: not-allowed;
+}
+
+.a11y-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.ctrl-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  font-family: var(--_font-mono);
+  font-size: 0.68rem;
+  color: var(--_ink-muted);
+  white-space: nowrap;
+}
+
+.ctrl-select {
+  padding: 0.24rem 0.45rem;
+  border: 1px solid var(--_border-strong);
+  border-radius: var(--_radius);
+  background: var(--_bg);
+  color: var(--_ink);
+  font-family: var(--_font-mono);
+  font-size: 0.7rem;
+  cursor: pointer;
+}
+
+.font-size-group {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid var(--_border-strong);
+  border-radius: var(--_radius);
+  overflow: hidden;
+}
+
+.font-size-group .ctrl-btn {
+  border: none;
+  border-radius: 0;
+  padding: 0.24rem 0.46rem;
+}
+
+.font-size-val {
+  padding: 0 0.38rem;
+  font-family: var(--_font-mono);
+  font-size: 0.68rem;
+  color: var(--_ink-muted);
+  font-variant-numeric: tabular-nums;
+  border-left: 1px solid var(--_border);
+  border-right: 1px solid var(--_border);
+}
+
+/* ---- Keyboard Shortcuts Dialog ---- */
+.keys-dialog {
+  width: min(520px, calc(100vw - 2rem));
+  padding: 0;
+  border: 2px solid var(--_border-strong);
+  border-radius: var(--_radius);
+  background: var(--_surface);
+  color: var(--_ink);
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.6);
+}
+
+.keys-dialog::backdrop {
+  background: rgba(0, 0, 0, 0.68);
+}
+
+.dialog-inner {
+  padding: 1rem 1.15rem 1.1rem;
+}
+
+.dialog-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding-bottom: 0.6rem;
+  margin-bottom: 0.75rem;
+  border-bottom: 1px solid var(--_border);
+}
+
+.dialog-title {
+  margin: 0;
+  font-family: var(--_font-display);
+  font-size: 1.18rem;
+  font-weight: 400;
+}
+
+.dialog-close {
+  padding: 0.24rem 0.55rem;
+  border: 1px solid var(--_border-strong);
+  border-radius: var(--_radius);
+  background: transparent;
+  color: var(--_ink);
+  font-family: var(--_font-mono);
+  font-size: 0.72rem;
+  cursor: pointer;
+}
+
+.dialog-close:hover {
+  background: var(--_surface-alt);
+}
+
+.shortcuts-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.82rem;
+  margin-bottom: 0.9rem;
+}
+
+.shortcuts-table th,
+.shortcuts-table td {
+  padding: 0.36rem 0.45rem;
+  border-bottom: 1px solid var(--_border);
+  text-align: left;
+  vertical-align: top;
+}
+
+.shortcuts-table kbd {
+  display: inline-block;
+  padding: 0.1rem 0.36rem;
+  border: 1px solid var(--_border-strong);
+  border-radius: var(--_radius);
+  background: var(--_bg);
+  font-family: var(--_font-mono);
+  font-size: 0.72rem;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.quick-speak-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+  padding-top: 0.25rem;
+}
+
+.quick-speak-btn {
+  padding: 0.3rem 0.65rem;
+  border: 1px solid var(--_border-strong);
+  border-radius: var(--_radius);
+  background: var(--_bg);
+  color: var(--_ink);
+  font-family: var(--_font-mono);
+  font-size: 0.72rem;
+  cursor: pointer;
+}
+
+.quick-speak-btn:hover {
+  background: var(--_surface-alt);
 }
 
 .file-input-hidden {
@@ -772,6 +1072,8 @@ const TEMPLATE = document.createElement("template");
 TEMPLATE.innerHTML = `
 <style>${STYLES}</style>
 <div class="player">
+  <div class="sr-only" data-el="sr-polite" aria-live="polite" aria-atomic="false"></div>
+  <div class="sr-only" data-el="sr-assertive" aria-live="assertive" aria-atomic="true"></div>
   <header class="topbar" part="header">
     <span class="status-badge" data-el="status-badge" data-state="idle">
       <span class="status-dot" aria-hidden="true"></span>
@@ -790,9 +1092,10 @@ TEMPLATE.innerHTML = `
 
   <div class="stage">
     <section class="terminal-wrap" part="terminal" aria-label="Terminal output">
-      <div class="terminal-scroll" data-el="terminal" role="log" aria-live="off">
+      <div class="terminal-scroll" data-el="terminal" role="log" tabindex="0" aria-label="Live MUD terminal output" aria-live="off">
         <div class="term-empty">No broadcast connected.</div>
       </div>
+      <button type="button" class="catchup-btn" data-el="catchup-btn" hidden>0 unread lines — Catch up (Alt+C)</button>
       <button type="button" class="jump-btn" data-el="jump-btn" hidden>↓ Jump to live</button>
       <div class="blackout-overlay" data-el="blackout" hidden>
         <span class="blackout-tag">Privacy Blackout</span>
@@ -806,15 +1109,15 @@ TEMPLATE.innerHTML = `
         <h3 class="hud-heading">Vitals</h3>
         <div class="vital-row">
           <div class="vital-label-row"><span class="vital-name">HP</span><span class="vital-val" data-el="hp-val">—</span></div>
-          <div class="vital-track"><div class="vital-fill" data-kind="hp" data-el="hp-bar"></div></div>
+          <div class="vital-track" role="progressbar" aria-label="Hit points" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-valuetext="No data" data-el="hp-progress"><div class="vital-fill" data-kind="hp" data-el="hp-bar"></div></div>
         </div>
         <div class="vital-row">
           <div class="vital-label-row"><span class="vital-name">Mana</span><span class="vital-val" data-el="mana-val">—</span></div>
-          <div class="vital-track"><div class="vital-fill" data-kind="mana" data-el="mana-bar"></div></div>
+          <div class="vital-track" role="progressbar" aria-label="Mana" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-valuetext="No data" data-el="mana-progress"><div class="vital-fill" data-kind="mana" data-el="mana-bar"></div></div>
         </div>
         <div class="vital-row">
           <div class="vital-label-row"><span class="vital-name">Move</span><span class="vital-val" data-el="mv-val">—</span></div>
-          <div class="vital-track"><div class="vital-fill" data-kind="mv" data-el="mv-bar"></div></div>
+          <div class="vital-track" role="progressbar" aria-label="Move points" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-valuetext="No data" data-el="mv-progress"><div class="vital-fill" data-kind="mv" data-el="mv-bar"></div></div>
         </div>
       </section>
 
@@ -852,12 +1155,59 @@ TEMPLATE.innerHTML = `
       <span class="time-label" data-el="time-label">00:00 / 00:00</span>
     </div>
 
+    <div class="a11y-bar" role="group" aria-label="Accessibility controls">
+      <button type="button" class="ctrl-btn" data-el="pause-btn" aria-pressed="false" title="Pause or resume feed (Alt+P)">Pause Feed</button>
+      <label class="ctrl-label">
+        <span>Speech</span>
+        <select class="ctrl-select" data-el="speech-mode" aria-label="Screen-reader speech mode">
+          <option value="off">Off</option>
+          <option value="highlights">Rooms &amp; Highlights</option>
+          <option value="all">All lines</option>
+        </select>
+      </label>
+      <div class="font-size-group" role="group" aria-label="Terminal font size">
+        <button type="button" class="ctrl-btn" data-el="font-dec" aria-label="Decrease terminal font size">A-</button>
+        <span class="font-size-val" data-el="font-size-val" aria-live="off">14px</span>
+        <button type="button" class="ctrl-btn" data-el="font-inc" aria-label="Increase terminal font size">A+</button>
+      </div>
+      <button type="button" class="ctrl-btn" data-el="spacing-btn" aria-pressed="false" title="Toggle line spacing">Spacing: Compact</button>
+      <button type="button" class="ctrl-btn" data-el="keys-btn" aria-haspopup="dialog" title="Keyboard shortcuts and spoken status (Alt+/)">Keys (?)</button>
+    </div>
+
     <div class="actions-bar">
       <a class="ctrl-btn" data-el="clip-link" aria-disabled="true" download>Download .mcast</a>
       <button type="button" class="ctrl-btn" data-el="load-file-btn">Load .mcast file</button>
       <input type="file" class="file-input-hidden" data-el="file-input" accept=".mcast,.ndjson,.json,text/plain" />
     </div>
   </footer>
+
+  <dialog class="keys-dialog" data-el="keys-dialog" aria-labelledby="mc-keys-title">
+    <div class="dialog-inner">
+      <div class="dialog-header">
+        <h3 class="dialog-title" id="mc-keys-title">Keyboard Shortcuts &amp; Audio</h3>
+        <button type="button" class="dialog-close" data-el="keys-close" aria-label="Close shortcuts dialog">Close</button>
+      </div>
+      <table class="shortcuts-table">
+        <thead>
+          <tr><th scope="col">Shortcut</th><th scope="col">Action</th></tr>
+        </thead>
+        <tbody>
+          <tr><td><kbd>Alt+P</kbd></td><td>Pause / resume live feed (buffers unread lines)</td></tr>
+          <tr><td><kbd>Alt+C</kbd></td><td>Catch up and jump to live</td></tr>
+          <tr><td><kbd>Alt+V</kbd></td><td>Speak current vitals (HP, Mana, Move)</td></tr>
+          <tr><td><kbd>Alt+R</kbd></td><td>Speak current room, zone, and exits</td></tr>
+          <tr><td><kbd>Alt+A</kbd></td><td>Speak latest AI agent decision trace</td></tr>
+          <tr><td><kbd>Alt+L</kbd></td><td>Focus the terminal log</td></tr>
+          <tr><td><kbd>Alt+/</kbd></td><td>Open / close this shortcuts dialog</td></tr>
+        </tbody>
+      </table>
+      <div class="quick-speak-row" role="group" aria-label="Spoken status queries">
+        <button type="button" class="quick-speak-btn" data-el="speak-vitals-btn">Speak Vitals</button>
+        <button type="button" class="quick-speak-btn" data-el="speak-room-btn">Speak Room</button>
+        <button type="button" class="quick-speak-btn" data-el="speak-agent-btn">Speak AI</button>
+      </div>
+    </div>
+  </dialog>
 </div>
 `;
 
@@ -866,6 +1216,31 @@ function formatDuration(ms) {
   const min = Math.floor(totalSec / 60);
   const sec = totalSec % 60;
   return `${String(min).padStart(2, "0")}:${String(sec).padStart(2, "0")}`;
+}
+
+function readStorage(key) {
+  try {
+    return typeof localStorage !== "undefined" ? localStorage.getItem(key) : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeStorage(key, value) {
+  try {
+    if (typeof localStorage !== "undefined") {
+      localStorage.setItem(key, String(value));
+    }
+  } catch {
+    // Ignore storage errors in private contexts.
+  }
+}
+
+function countLinesInChunk(text) {
+  const s = String(text ?? "");
+  if (!s) return 0;
+  const matches = s.match(/\n/g);
+  return matches ? matches.length : 1;
 }
 
 export class MUDcastPlayer extends HTMLElement {
@@ -894,6 +1269,28 @@ export class MUDcastPlayer extends HTMLElement {
     this._activeStreamId = "";
     this._activeHubUrl = "";
 
+    this._paused = false;
+    this._pausedBuffer = [];
+    this._pausedUnreadLines = 0;
+    this._lastAnnouncedRoomKey = "";
+    this._assertiveTimer = null;
+
+    const savedSpeech = readStorage(STORAGE_SPEECH_MODE_KEY);
+    this._speechMode = savedSpeech === "all" || savedSpeech === "highlights" ? savedSpeech : "off";
+
+    const savedFontSize = Number(readStorage(STORAGE_FONT_SIZE_KEY));
+    this._fontSize = Number.isFinite(savedFontSize)
+      ? Math.max(MIN_FONT_SIZE, Math.min(MAX_FONT_SIZE, Math.round(savedFontSize)))
+      : DEFAULT_FONT_SIZE;
+
+    const savedSpacing = readStorage(STORAGE_LINE_SPACING_KEY);
+    this._lineSpacing = savedSpacing === "relaxed" ? "relaxed" : "compact";
+
+    this._onDocumentKeyDown = this._handleKeyDown.bind(this);
+
+    this._applySpeechMode(this._speechMode, false);
+    this._applyFontSize(this._fontSize, false);
+    this._applyLineSpacing(this._lineSpacing, false);
     this._bindEvents();
   }
 
@@ -917,12 +1314,24 @@ export class MUDcastPlayer extends HTMLElement {
     return this.getAttribute("theme") || "dark";
   }
   set theme(v) {
-    this.setAttribute("theme", v === "paperback" ? "paperback" : "dark");
+    const normalized = v === "paperback" || v === "high-contrast" ? v : "dark";
+    this.setAttribute("theme", normalized);
+  }
+
+  focusTerminal() {
+    this._els.terminal.focus();
   }
 
   connectedCallback() {
     if (!this.hasAttribute("theme")) {
-      this.setAttribute("theme", "dark");
+      const prefersHighContrast =
+        typeof window !== "undefined" &&
+        typeof window.matchMedia === "function" &&
+        window.matchMedia("(prefers-contrast: more)").matches;
+      this.setAttribute("theme", prefersHighContrast ? "high-contrast" : "dark");
+    }
+    if (typeof document !== "undefined") {
+      document.addEventListener("keydown", this._onDocumentKeyDown);
     }
     if (this.streamId && !this._client && !this._replayer) {
       this.loadStream(this.streamId, this.hubUrl);
@@ -930,6 +1339,13 @@ export class MUDcastPlayer extends HTMLElement {
   }
 
   disconnectedCallback() {
+    if (typeof document !== "undefined") {
+      document.removeEventListener("keydown", this._onDocumentKeyDown);
+    }
+    if (this._assertiveTimer !== null) {
+      clearTimeout(this._assertiveTimer);
+      this._assertiveTimer = null;
+    }
     this.disconnect();
   }
 
@@ -947,13 +1363,62 @@ export class MUDcastPlayer extends HTMLElement {
     term.addEventListener("scroll", () => {
       const distance = term.scrollHeight - term.scrollTop - term.clientHeight;
       this._autoScroll = distance <= 48;
-      this._els["jump-btn"].hidden = this._autoScroll;
+      this._els["jump-btn"].hidden = this._paused || this._autoScroll;
     });
 
     this._els["jump-btn"].addEventListener("click", () => {
-      this._autoScroll = true;
-      term.scrollTop = term.scrollHeight;
-      this._els["jump-btn"].hidden = true;
+      this._catchUp();
+    });
+
+    this._els["catchup-btn"].addEventListener("click", () => {
+      this._catchUp();
+    });
+
+    this._els["pause-btn"].addEventListener("click", () => {
+      this._togglePause();
+    });
+
+    this._els["speech-mode"].addEventListener("change", (e) => {
+      this._applySpeechMode(e.target.value, true);
+    });
+
+    this._els["font-dec"].addEventListener("click", () => {
+      this._applyFontSize(this._fontSize - FONT_SIZE_STEP, true);
+    });
+
+    this._els["font-inc"].addEventListener("click", () => {
+      this._applyFontSize(this._fontSize + FONT_SIZE_STEP, true);
+    });
+
+    this._els["spacing-btn"].addEventListener("click", () => {
+      const next = this._lineSpacing === "relaxed" ? "compact" : "relaxed";
+      this._applyLineSpacing(next, true);
+    });
+
+    this._els["keys-btn"].addEventListener("click", () => {
+      this._toggleKeysDialog();
+    });
+
+    this._els["keys-close"].addEventListener("click", () => {
+      this._closeKeysDialog();
+    });
+
+    this._els["keys-dialog"].addEventListener("click", (e) => {
+      if (e.target === this._els["keys-dialog"]) {
+        this._closeKeysDialog();
+      }
+    });
+
+    this._els["speak-vitals-btn"].addEventListener("click", () => {
+      this._speakVitals();
+    });
+
+    this._els["speak-room-btn"].addEventListener("click", () => {
+      this._speakRoom();
+    });
+
+    this._els["speak-agent-btn"].addEventListener("click", () => {
+      this._speakAgent();
     });
 
     this._els["clip-link"].addEventListener("click", (e) => {
@@ -1013,6 +1478,247 @@ export class MUDcastPlayer extends HTMLElement {
     });
   }
 
+  _shouldHandleShortcut(e) {
+    if (!e.altKey || e.ctrlKey || e.metaKey) return false;
+    const allPlayers = typeof document !== "undefined" ? document.querySelectorAll("mudcast-player") : [];
+    if (allPlayers.length > 1) {
+      const active = document.activeElement;
+      if (active !== this && !this.contains(active) && !this.shadowRoot.activeElement) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  _handleKeyDown(e) {
+    if (!this._shouldHandleShortcut(e)) return;
+    const code = e.code || "";
+    const key = String(e.key || "").toLowerCase();
+
+    if (code === "KeyP" || key === "p") {
+      e.preventDefault();
+      this._togglePause();
+    } else if (code === "KeyC" || key === "c") {
+      e.preventDefault();
+      this._catchUp();
+    } else if (code === "KeyV" || key === "v") {
+      e.preventDefault();
+      this._speakVitals();
+    } else if (code === "KeyR" || key === "r") {
+      e.preventDefault();
+      this._speakRoom();
+    } else if (code === "KeyA" || key === "a") {
+      e.preventDefault();
+      this._speakAgent();
+    } else if (code === "KeyL" || key === "l") {
+      e.preventDefault();
+      this.focusTerminal();
+    } else if (code === "Slash" || key === "/") {
+      e.preventDefault();
+      this._toggleKeysDialog();
+    }
+  }
+
+  _toggleKeysDialog() {
+    const dialog = this._els["keys-dialog"];
+    if (!dialog) return;
+    if (dialog.open) {
+      dialog.close();
+    } else if (typeof dialog.showModal === "function") {
+      dialog.showModal();
+    } else {
+      dialog.setAttribute("open", "");
+    }
+  }
+
+  _closeKeysDialog() {
+    const dialog = this._els["keys-dialog"];
+    if (!dialog || !dialog.open) return;
+    if (typeof dialog.close === "function") {
+      dialog.close();
+    } else {
+      dialog.removeAttribute("open");
+    }
+  }
+
+  _applySpeechMode(mode, persist = true) {
+    const normalized = mode === "all" || mode === "highlights" ? mode : "off";
+    this._speechMode = normalized;
+    this._els["speech-mode"].value = normalized;
+    if (normalized === "off") {
+      this._clearPolite();
+    }
+    if (persist) {
+      writeStorage(STORAGE_SPEECH_MODE_KEY, normalized);
+      const label =
+        normalized === "all"
+          ? "Speech mode: all lines"
+          : normalized === "highlights"
+            ? "Speech mode: rooms and highlights"
+            : "Speech mode off";
+      this._announceAssertive(label);
+    }
+  }
+
+  _applyFontSize(px, persist = true) {
+    const clamped = Math.max(MIN_FONT_SIZE, Math.min(MAX_FONT_SIZE, Math.round(Number(px) || DEFAULT_FONT_SIZE)));
+    this._fontSize = clamped;
+    this._els.terminal.style.setProperty("--_term-font-size", `${clamped}px`);
+    this._els["font-size-val"].textContent = `${clamped}px`;
+    this._els["font-dec"].disabled = clamped <= MIN_FONT_SIZE;
+    this._els["font-inc"].disabled = clamped >= MAX_FONT_SIZE;
+    if (persist) {
+      writeStorage(STORAGE_FONT_SIZE_KEY, clamped);
+    }
+  }
+
+  _applyLineSpacing(mode, persist = true) {
+    const normalized = mode === "relaxed" ? "relaxed" : "compact";
+    this._lineSpacing = normalized;
+    this._els.terminal.style.setProperty("--_term-line-height", normalized === "relaxed" ? "1.75" : "1.4");
+    const isRelaxed = normalized === "relaxed";
+    this._els["spacing-btn"].setAttribute("aria-pressed", String(isRelaxed));
+    this._els["spacing-btn"].textContent = isRelaxed ? "Spacing: Relaxed" : "Spacing: Compact";
+    if (persist) {
+      writeStorage(STORAGE_LINE_SPACING_KEY, normalized);
+    }
+  }
+
+  _clearPolite() {
+    this._els["sr-polite"].textContent = "";
+  }
+
+  _announcePolite(text) {
+    if (this._paused || this._speechMode === "off" || this._mask === "blackout") return;
+    const clean = stripAnsi(text).replace(/\s+/g, " ").trim();
+    if (!clean) return;
+    const region = this._els["sr-polite"];
+    const node = document.createElement("div");
+    node.textContent = clean;
+    region.appendChild(node);
+    while (region.childElementCount > MAX_SR_NODES && region.firstElementChild) {
+      region.firstElementChild.remove();
+    }
+  }
+
+  _announceAssertive(text) {
+    const clean = String(text ?? "").trim();
+    if (!clean) return;
+    const region = this._els["sr-assertive"];
+    if (this._assertiveTimer !== null) {
+      clearTimeout(this._assertiveTimer);
+      this._assertiveTimer = null;
+    }
+    region.textContent = "";
+    this._assertiveTimer = setTimeout(() => {
+      this._assertiveTimer = null;
+      region.textContent = clean;
+    }, 20);
+  }
+
+  _speakVitals() {
+    if (this._mask === "blackout") {
+      this._announceAssertive("Stream is currently blacked out.");
+      return;
+    }
+    this._announceAssertive(formatVitalsSpeech(this._gmcp));
+  }
+
+  _speakRoom() {
+    this._announceAssertive(formatRoomSpeech(this._gmcp, this._mask));
+  }
+
+  _speakAgent() {
+    const latest = this._agentTrace.length > 0 ? [this._agentTrace[0]] : [];
+    const fallbackName = this._meta?.agent?.name || this._meta?.character || "Agent";
+    this._announceAssertive(formatAgentSpeech(latest, this._mask, fallbackName));
+  }
+
+  _resetPauseState() {
+    this._paused = false;
+    this._pausedBuffer = [];
+    this._pausedUnreadLines = 0;
+    this._els["pause-btn"].setAttribute("aria-pressed", "false");
+    this._els["pause-btn"].textContent = "Pause Feed";
+    this._els["catchup-btn"].hidden = true;
+  }
+
+  _updateCatchUpButton() {
+    const btn = this._els["catchup-btn"];
+    if (!this._paused || this._mode !== "live") {
+      btn.hidden = true;
+      return;
+    }
+    const n = this._pausedUnreadLines;
+    btn.textContent = n > 0
+      ? `${n} unread line${n === 1 ? "" : "s"} — Catch up (Alt+C)`
+      : "Feed paused — Catch up (Alt+C)";
+    btn.hidden = false;
+    this._els["jump-btn"].hidden = true;
+  }
+
+  _togglePause() {
+    if (this._mode === "replay" && this._replayer) {
+      if (this._replayer.playing) {
+        this._replayer.pause();
+        this._els["replay-toggle"].textContent = "Play";
+        this._els["pause-btn"].setAttribute("aria-pressed", "true");
+        this._els["pause-btn"].textContent = "Resume Feed";
+        this._announceAssertive("Replay paused");
+      } else {
+        this._replayer.play();
+        this._els["replay-toggle"].textContent = "Pause";
+        this._els["pause-btn"].setAttribute("aria-pressed", "false");
+        this._els["pause-btn"].textContent = "Pause Feed";
+        this._announceAssertive("Replay resumed");
+      }
+      return;
+    }
+
+    if (this._paused) {
+      this._catchUp();
+    } else {
+      this._paused = true;
+      this._pausedBuffer = [];
+      this._pausedUnreadLines = 0;
+      this._els["pause-btn"].setAttribute("aria-pressed", "true");
+      this._els["pause-btn"].textContent = "Resume Feed";
+      this._clearPolite();
+      this._updateCatchUpButton();
+      this._announceAssertive("Live feed paused");
+    }
+  }
+
+  _flushPausedBuffer() {
+    const items = this._pausedBuffer;
+    this._pausedBuffer = [];
+    this._pausedUnreadLines = 0;
+    for (const item of items) {
+      if (item.kind === "marker") {
+        this._appendMarkerToDom(item.data);
+      } else {
+        this._appendOutputToDom(item.data);
+      }
+    }
+  }
+
+  _catchUp() {
+    const wasPaused = this._paused;
+    this._paused = false;
+    this._els["pause-btn"].setAttribute("aria-pressed", "false");
+    this._els["pause-btn"].textContent = "Pause Feed";
+    this._els["catchup-btn"].hidden = true;
+    if (wasPaused && this._pausedBuffer.length > 0) {
+      this._flushPausedBuffer();
+    }
+    this._autoScroll = true;
+    this._els.terminal.scrollTop = this._els.terminal.scrollHeight;
+    this._els["jump-btn"].hidden = true;
+    if (wasPaused) {
+      this._announceAssertive("Resumed live feed");
+    }
+  }
+
   disconnect() {
     if (this._client) {
       this._client.disconnect();
@@ -1042,6 +1748,9 @@ export class MUDcastPlayer extends HTMLElement {
     this._effectiveDelaySec = null;
     this._gmcp = {};
     this._agentTrace = [];
+    this._lastAnnouncedRoomKey = "";
+    this._resetPauseState();
+    this._clearPolite();
     this._clearTerminal();
     this._showTerminalMessage(`Connecting to stream "${streamId}"…`);
     this._updateStatus("connecting", "Connecting");
@@ -1082,7 +1791,10 @@ export class MUDcastPlayer extends HTMLElement {
     client.addEventListener("gmcp", (e) => {
       this._gmcp[e.detail.pkg] = e.detail.data;
       if (e.detail.pkg === "Char.Vitals") this._renderVitals();
-      if (e.detail.pkg === "Room.Info") this._renderLocation();
+      if (e.detail.pkg === "Room.Info") {
+        this._renderLocation();
+        this._maybeAnnounceRoomChange();
+      }
     });
 
     client.addEventListener("agent", (e) => {
@@ -1098,13 +1810,24 @@ export class MUDcastPlayer extends HTMLElement {
     client.addEventListener("status", (e) => {
       const { state, mask, delay_sec: delaySec } = e.detail || {};
       if (mask) {
+        const prevMask = this._mask;
         this._mask = mask;
         if (mask === "map" || mask === "blackout") {
           delete this._gmcp["Room.Info"];
+          this._lastAnnouncedRoomKey = "";
         }
         this._updateBlackout();
         this._renderVitals();
         this._renderLocation();
+        if (this._speechMode !== "off" && mask !== prevMask) {
+          if (mask === "blackout") {
+            this._announceAssertive("Stream is currently blacked out.");
+          } else if (mask === "map") {
+            this._announcePolite("Location is currently masked.");
+          } else if (prevMask === "blackout" || prevMask === "map") {
+            this._announcePolite("Mask lifted.");
+          }
+        }
       }
       if (typeof delaySec === "number") {
         this._effectiveDelaySec = delaySec;
@@ -1121,6 +1844,9 @@ export class MUDcastPlayer extends HTMLElement {
 
     client.addEventListener("ended", (e) => {
       this._updateStatus("ended", `Ended (${e.detail.reason || "stopped"})`);
+      if (this._speechMode === "highlights" || this._speechMode === "all") {
+        this._announcePolite("Stream ended.");
+      }
     });
 
     client.addEventListener("error", (e) => {
@@ -1147,13 +1873,19 @@ export class MUDcastPlayer extends HTMLElement {
     this._effectiveDelaySec = null;
     this._gmcp = {};
     this._agentTrace = [];
+    this._lastAnnouncedRoomKey = "";
+    this._resetPauseState();
+    this._clearPolite();
 
     this._els["replay-bar"].hidden = false;
     this._els.viewers.hidden = true;
     this._els.scrubber.max = String(replayer.frames.length);
     this._els.scrubber.value = "0";
     this._els["time-label"].textContent = `00:00 / ${formatDuration(replayer.durationMs)}`;
-    this._els["replay-toggle"].textContent = options.autoplay ? "Pause" : "Play";
+    const autoplay = options.autoplay !== false;
+    this._els["replay-toggle"].textContent = autoplay ? "Pause" : "Play";
+    this._els["pause-btn"].setAttribute("aria-pressed", String(!autoplay));
+    this._els["pause-btn"].textContent = autoplay ? "Pause Feed" : "Resume Feed";
 
     for (const btn of this.shadowRoot.querySelectorAll(".speed-btn")) {
       btn.setAttribute("aria-pressed", String(btn.dataset.speed === "1"));
@@ -1187,7 +1919,10 @@ export class MUDcastPlayer extends HTMLElement {
     replayer.addEventListener("gmcp", (e) => {
       this._gmcp[e.detail.pkg] = e.detail.data;
       if (e.detail.pkg === "Char.Vitals") this._renderVitals();
-      if (e.detail.pkg === "Room.Info") this._renderLocation();
+      if (e.detail.pkg === "Room.Info") {
+        this._renderLocation();
+        this._maybeAnnounceRoomChange();
+      }
     });
 
     replayer.addEventListener("agent", (e) => {
@@ -1203,26 +1938,45 @@ export class MUDcastPlayer extends HTMLElement {
     replayer.addEventListener("status", (e) => {
       const { state, mask } = e.detail || {};
       if (mask) {
+        const prevMask = this._mask;
         this._mask = mask;
         if (mask === "map" || mask === "blackout") {
           delete this._gmcp["Room.Info"];
+          this._lastAnnouncedRoomKey = "";
         }
         this._updateBlackout();
         this._renderVitals();
         this._renderLocation();
+        if (this._speechMode !== "off" && mask !== prevMask) {
+          if (mask === "blackout") {
+            this._announceAssertive("Stream is currently blacked out.");
+          } else if (mask === "map") {
+            this._announcePolite("Location is currently masked.");
+          } else if (prevMask === "blackout" || prevMask === "map") {
+            this._announcePolite("Mask lifted.");
+          }
+        }
       }
       if (state === "ended") {
         this._updateStatus("ended", "Replay ended");
         this._els["replay-toggle"].textContent = "Play";
+        this._els["pause-btn"].setAttribute("aria-pressed", "true");
+        this._els["pause-btn"].textContent = "Resume Feed";
       } else if (state === "paused") {
         this._updateStatus("replay", "Paused");
         this._els["replay-toggle"].textContent = "Play";
+        this._els["pause-btn"].setAttribute("aria-pressed", "true");
+        this._els["pause-btn"].textContent = "Resume Feed";
       } else if (state === "replay") {
         this._updateStatus("replay", "Replay");
         this._els["replay-toggle"].textContent = "Pause";
+        this._els["pause-btn"].setAttribute("aria-pressed", "false");
+        this._els["pause-btn"].textContent = "Pause Feed";
       } else if (state === "stopped") {
         this._updateStatus("replay", "Stopped");
         this._els["replay-toggle"].textContent = "Play";
+        this._els["pause-btn"].setAttribute("aria-pressed", "true");
+        this._els["pause-btn"].textContent = "Resume Feed";
       }
     });
 
@@ -1234,6 +1988,8 @@ export class MUDcastPlayer extends HTMLElement {
     replayer.addEventListener("ended", () => {
       this._updateStatus("ended", "Replay ended");
       this._els["replay-toggle"].textContent = "Play";
+      this._els["pause-btn"].setAttribute("aria-pressed", "true");
+      this._els["pause-btn"].textContent = "Resume Feed";
     });
 
     if (options.autoplay !== false) {
@@ -1303,6 +2059,9 @@ export class MUDcastPlayer extends HTMLElement {
     const isBlackout = this._mask === "blackout";
     this._els.blackout.hidden = !isBlackout;
     this._els.terminal.setAttribute("aria-hidden", String(isBlackout));
+    if (isBlackout) {
+      this._clearPolite();
+    }
   }
 
   _clearTerminal() {
@@ -1338,7 +2097,42 @@ export class MUDcastPlayer extends HTMLElement {
     this._maybeScrollBottom();
   }
 
+  _maybeAnnounceRoomChange() {
+    if (this._speechMode !== "highlights" || this._paused) return;
+    if (this._mask === "map" || this._mask === "blackout") return;
+    const room = this._gmcp["Room.Info"];
+    if (!room || typeof room !== "object") return;
+    const key = `${room.num ?? ""}|${room.name ?? ""}|${room.zone ?? room.area ?? ""}`;
+    if (key === this._lastAnnouncedRoomKey) return;
+    this._lastAnnouncedRoomKey = key;
+    this._announcePolite(formatRoomSpeech(this._gmcp, this._mask));
+  }
+
   _appendOutput(text) {
+    if (this._paused && this._mode === "live") {
+      this._pausedBuffer.push({ kind: "output", data: text });
+      if (this._pausedBuffer.length > MAX_LINES) {
+        this._pausedBuffer.splice(0, this._pausedBuffer.length - MAX_LINES);
+      }
+      this._pausedUnreadLines += countLinesInChunk(text);
+      this._updateCatchUpButton();
+      return;
+    }
+
+    this._appendOutputToDom(text);
+
+    if (this._speechMode === "all") {
+      const plain = stripAnsi(text);
+      for (const line of plain.split("\n")) {
+        const trimmed = line.trim();
+        if (trimmed) {
+          this._announcePolite(trimmed);
+        }
+      }
+    }
+  }
+
+  _appendOutputToDom(text) {
     const term = this._els.terminal;
     // Remove placeholder notice if present.
     const empty = term.querySelector(".term-empty");
@@ -1386,6 +2180,24 @@ export class MUDcastPlayer extends HTMLElement {
   }
 
   _appendMarker(label) {
+    if (this._paused && this._mode === "live") {
+      this._pausedBuffer.push({ kind: "marker", data: label });
+      if (this._pausedBuffer.length > MAX_LINES) {
+        this._pausedBuffer.splice(0, this._pausedBuffer.length - MAX_LINES);
+      }
+      this._pausedUnreadLines += 1;
+      this._updateCatchUpButton();
+      return;
+    }
+
+    this._appendMarkerToDom(label);
+
+    if (this._speechMode === "highlights" || this._speechMode === "all") {
+      this._announcePolite(`Marker: ${label}`);
+    }
+  }
+
+  _appendMarkerToDom(label) {
     const term = this._els.terminal;
     const el = document.createElement("div");
     el.className = "term-marker";
@@ -1405,28 +2217,47 @@ export class MUDcastPlayer extends HTMLElement {
   _renderVitals() {
     const vitals = this._gmcp["Char.Vitals"];
     if (this._mask === "blackout" || !vitals || typeof vitals !== "object") {
+      const valueText = this._mask === "blackout" ? "Masked" : "No data";
       for (const k of ["hp", "mana", "mv"]) {
         this._els[`${k}-val`].textContent = this._mask === "blackout" ? "Masked" : "—";
         this._els[`${k}-bar`].style.width = "0%";
+        const prog = this._els[`${k}-progress`];
+        prog.setAttribute("aria-valuemin", "0");
+        prog.setAttribute("aria-valuemax", "100");
+        prog.setAttribute("aria-valuenow", "0");
+        prog.setAttribute("aria-valuetext", valueText);
       }
       return;
     }
 
     const update = (key, cur, max) => {
-      const c = Number(cur);
-      const m = Number(max);
+      const c = cur === null || cur === undefined || cur === "" ? NaN : Number(cur);
+      const m = max === null || max === undefined || max === "" ? NaN : Number(max);
+      const prog = this._els[`${key}-progress`];
       if (!Number.isFinite(c)) {
         this._els[`${key}-val`].textContent = "—";
         this._els[`${key}-bar`].style.width = "0%";
+        prog.setAttribute("aria-valuemin", "0");
+        prog.setAttribute("aria-valuemax", "100");
+        prog.setAttribute("aria-valuenow", "0");
+        prog.setAttribute("aria-valuetext", "No data");
         return;
       }
       if (Number.isFinite(m) && m > 0) {
         const pct = Math.max(0, Math.min(100, (c / m) * 100));
         this._els[`${key}-val`].textContent = `${c} / ${m}`;
         this._els[`${key}-bar`].style.width = `${pct}%`;
+        prog.setAttribute("aria-valuemin", "0");
+        prog.setAttribute("aria-valuemax", String(m));
+        prog.setAttribute("aria-valuenow", String(c));
+        prog.setAttribute("aria-valuetext", `${c} of ${m}`);
       } else {
         this._els[`${key}-val`].textContent = String(c);
         this._els[`${key}-bar`].style.width = "100%";
+        prog.setAttribute("aria-valuemin", "0");
+        prog.setAttribute("aria-valuemax", String(Math.max(1, c)));
+        prog.setAttribute("aria-valuenow", String(c));
+        prog.setAttribute("aria-valuetext", String(c));
       }
     };
 

@@ -40,6 +40,66 @@
       --radius: 0px;
     }
 
+    html[data-theme="high-contrast"] {
+      color-scheme: dark;
+      --bg: #000000;
+      --surface: #000000;
+      --surface-hover: #1a1a1a;
+      --border: #00FFFF;
+      --border-strong: #FFFF00;
+      --ink: #FFFFFF;
+      --ink-muted: #E0E0E0;
+      --accent: #FFFF00;
+      --accent-hover: #00FFFF;
+      --accent-ink: #000000;
+      --live: #00FF00;
+      --radius: 0px;
+    }
+
+    .skip-links {
+      position: relative;
+      z-index: 100;
+    }
+
+    .skip-link {
+      position: absolute;
+      top: -100vh;
+      left: 0.75rem;
+      padding: 0.45rem 0.85rem;
+      background: var(--accent);
+      color: var(--accent-ink);
+      border: 2px solid var(--border-strong);
+      border-radius: var(--radius);
+      font-family: var(--font-mono);
+      font-size: 0.78rem;
+      font-weight: 700;
+      text-decoration: none;
+      z-index: 100;
+    }
+
+    .skip-link:focus,
+    .skip-link:focus-visible {
+      top: 0.5rem;
+      outline: 3px solid var(--accent);
+      outline-offset: 2px;
+    }
+
+    html[data-theme="high-contrast"] .skip-link:focus,
+    html[data-theme="high-contrast"] .skip-link:focus-visible,
+    html[data-theme="high-contrast"] .btn:focus-visible,
+    html[data-theme="high-contrast"] .theme-btn:focus-visible,
+    html[data-theme="high-contrast"] .stream-chip:focus-visible {
+      outline: 3px solid #FFFF00;
+      outline-offset: 2px;
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      .btn,
+      .stream-chip {
+        transition: none !important;
+      }
+    }
+
     *, *::before, *::after {
       box-sizing: border-box;
     }
@@ -128,6 +188,7 @@
     }
 
     .btn:focus-visible,
+    .theme-btn:focus-visible,
     .stream-chip:focus-visible {
       outline: 2px solid var(--accent);
       outline-offset: 2px;
@@ -162,7 +223,7 @@
       cursor: pointer;
     }
 
-    .theme-btn:first-child {
+    .theme-btn:not(:last-child) {
       border-right: 1px solid var(--border-strong);
     }
 
@@ -282,6 +343,10 @@
   </style>
 </head>
 <body>
+  <div class="skip-links">
+    <a class="skip-link" id="skip-to-terminal" href="#main-content">Skip to live terminal</a>
+    <a class="skip-link" href="#live-streams">Skip to live streams</a>
+  </div>
   <div class="app">
     <header class="masthead">
       <div class="brand">
@@ -293,20 +358,21 @@
         <div class="theme-group" role="group" aria-label="Color theme">
           <button type="button" class="theme-btn" data-theme-choice="dark" aria-pressed="true">Dark</button>
           <button type="button" class="theme-btn" data-theme-choice="paperback" aria-pressed="false">Haunted Paperback</button>
+          <button type="button" class="theme-btn" data-theme-choice="high-contrast" aria-pressed="false">High Contrast</button>
         </div>
         <button type="button" class="btn btn-primary" id="load-replay-btn">Load .mcast Replay</button>
         <input type="file" class="file-input-hidden" id="replay-file-input" accept=".mcast,.ndjson,.json,text/plain" />
       </div>
     </header>
 
-    <nav class="live-strip" aria-label="Live streams">
+    <nav class="live-strip" id="live-streams" tabindex="-1" aria-label="Live streams">
       <span class="strip-label">Watch Live</span>
       <div class="stream-list" id="stream-list">
         <span class="strip-empty">Scanning hub for active broadcasts…</span>
       </div>
     </nav>
 
-    <main class="stage-main">
+    <main class="stage-main" id="main-content" tabindex="-1">
       <mudcast-player id="player" theme="dark"></mudcast-player>
     </main>
   </div>
@@ -321,20 +387,30 @@
     const themeBtns = [...document.querySelectorAll("[data-theme-choice]")];
 
     const STORAGE_THEME_KEY = "mudcast-theme";
+    const skipToTerminal = document.getElementById("skip-to-terminal");
     let selectedStreamId = new URLSearchParams(window.location.search).get("stream") || "";
     let replayActive = false;
 
-    function applyTheme(theme) {
-      const normalized = theme === "paperback" ? "paperback" : "dark";
+    function normalizeTheme(theme) {
+      if (theme === "paperback" || theme === "high-contrast" || theme === "dark") {
+        return theme;
+      }
+      return "dark";
+    }
+
+    function applyTheme(theme, persist = true) {
+      const normalized = normalizeTheme(theme);
       document.documentElement.dataset.theme = normalized;
       player.setAttribute("theme", normalized);
       for (const btn of themeBtns) {
         btn.setAttribute("aria-pressed", String(btn.dataset.themeChoice === normalized));
       }
-      try {
-        localStorage.setItem(STORAGE_THEME_KEY, normalized);
-      } catch {
-        // Ignore storage errors in private contexts.
+      if (persist) {
+        try {
+          localStorage.setItem(STORAGE_THEME_KEY, normalized);
+        } catch {
+          // Ignore storage errors in private contexts.
+        }
       }
     }
 
@@ -345,12 +421,25 @@
         return null;
       }
     })();
-    if (savedTheme === "paperback" || savedTheme === "dark") {
-      applyTheme(savedTheme);
+    if (savedTheme === "paperback" || savedTheme === "high-contrast" || savedTheme === "dark") {
+      applyTheme(savedTheme, false);
+    } else if (window.matchMedia && window.matchMedia("(prefers-contrast: more)").matches) {
+      applyTheme("high-contrast", false);
     }
 
     for (const btn of themeBtns) {
-      btn.addEventListener("click", () => applyTheme(btn.dataset.themeChoice));
+      btn.addEventListener("click", () => applyTheme(btn.dataset.themeChoice, true));
+    }
+
+    if (skipToTerminal) {
+      skipToTerminal.addEventListener("click", (e) => {
+        e.preventDefault();
+        if (typeof player.focusTerminal === "function") {
+          player.focusTerminal();
+        } else {
+          document.getElementById("main-content")?.focus();
+        }
+      });
     }
 
     loadReplayBtn.addEventListener("click", () => replayFileInput.click());

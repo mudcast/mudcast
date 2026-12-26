@@ -112,6 +112,129 @@ export function sanitizeTerminalText(text) {
 }
 
 /**
+ * Sanitizes terminal text and strips all ANSI SGR escape sequences and carriage
+ * returns, returning clean plain text suitable for screen-reader speech.
+ *
+ * @param {string} text
+ * @returns {string}
+ */
+export function stripAnsi(text) {
+  return sanitizeTerminalText(text).replace(SGR_TOKEN_RE, "").replace(/\r/g, "");
+}
+
+function toFiniteNumber(value) {
+  if (value === null || value === undefined || value === "") return NaN;
+  const n = Number(value);
+  return Number.isFinite(n) ? n : NaN;
+}
+
+/**
+ * Formats GMCP Char.Vitals into natural spoken prose for screen readers.
+ *
+ * @param {Record<string, any>|null|undefined} gmcpLatest
+ * @returns {string}
+ */
+export function formatVitalsSpeech(gmcpLatest) {
+  const vitals = gmcpLatest && typeof gmcpLatest === "object" ? gmcpLatest["Char.Vitals"] : null;
+  if (!vitals || typeof vitals !== "object") {
+    return "No vitals available yet.";
+  }
+
+  const parts = [];
+  const addVital = (label, curRaw, maxRaw) => {
+    const cur = toFiniteNumber(curRaw);
+    if (!Number.isFinite(cur)) return;
+    const max = toFiniteNumber(maxRaw);
+    if (Number.isFinite(max) && max > 0) {
+      parts.push(`${label} ${cur} of ${max}.`);
+    } else {
+      parts.push(`${label} ${cur}.`);
+    }
+  };
+
+  addVital("Hit points", vitals.hp, vitals.maxhp ?? vitals.max_hp);
+  addVital("Mana", vitals.mana, vitals.maxmana ?? vitals.max_mana);
+  addVital("Move", vitals.mv ?? vitals.move, vitals.maxmv ?? vitals.maxmove ?? vitals.max_mv);
+
+  return parts.length > 0 ? parts.join(" ") : "No vitals available yet.";
+}
+
+/**
+ * Formats GMCP Room.Info into natural spoken prose while strictly honoring privacy masks.
+ *
+ * @param {Record<string, any>|null|undefined} gmcpLatest
+ * @param {string} [mask]
+ * @returns {string}
+ */
+export function formatRoomSpeech(gmcpLatest, mask = "none") {
+  if (mask === "blackout" || mask === "map") {
+    return "Location is currently masked.";
+  }
+  const room = gmcpLatest && typeof gmcpLatest === "object" ? gmcpLatest["Room.Info"] : null;
+  if (!room || typeof room !== "object") {
+    return "No room information available yet.";
+  }
+
+  const name = typeof room.name === "string" && room.name.trim() ? room.name.trim() : "Unknown room";
+  const zone = String(room.zone || room.area || "").trim();
+  const locationSentence = zone ? `${name}, in ${zone}.` : `${name}.`;
+
+  const rawExits = Array.isArray(room.exits)
+    ? room.exits
+    : room.exits && typeof room.exits === "object"
+      ? Object.keys(room.exits)
+      : [];
+  const exits = rawExits.map((ex) => String(ex).trim()).filter(Boolean);
+
+  if (exits.length > 0) {
+    return `${locationSentence} Exits: ${exits.join(", ")}.`;
+  }
+  return locationSentence;
+}
+
+/**
+ * Formats the latest AI agent decision trace entry into spoken prose while honoring blackout masking.
+ *
+ * @param {Array<Record<string, any>>|null|undefined} recentAgent
+ * @param {string} [mask]
+ * @param {string} [fallbackName]
+ * @returns {string}
+ */
+export function formatAgentSpeech(recentAgent, mask = "none", fallbackName = "Agent") {
+  if (mask === "blackout") {
+    return "Stream is currently blacked out.";
+  }
+  if (!Array.isArray(recentAgent) || recentAgent.length === 0) {
+    return "No AI decision trace available.";
+  }
+
+  const latest = recentAgent[recentAgent.length - 1];
+  if (!latest || typeof latest !== "object") {
+    return "No AI decision trace available.";
+  }
+
+  const actor = String(latest.agent || latest.actor || latest.name || fallbackName || "Agent").trim();
+  const choice = latest.choice != null ? String(latest.choice).trim() : "";
+  const note = latest.note != null ? String(latest.note).trim() : "";
+  const goal = latest.goal != null ? String(latest.goal).trim() : "";
+
+  const ensurePeriod = (s) => (/[.!?]$/.test(s) ? s : `${s}.`);
+  const parts = [];
+  if (choice) {
+    parts.push(`${actor} chose ${choice}.`);
+  }
+  if (note) {
+    parts.push(ensurePeriod(note));
+  } else if (!choice && goal) {
+    parts.push(`${actor} goal: ${ensurePeriod(goal)}`);
+  } else if (!choice) {
+    parts.push(`${actor} recorded a decision.`);
+  }
+
+  return parts.join(" ");
+}
+
+/**
  * Escapes HTML special characters.
  * @param {string} text
  * @returns {string}

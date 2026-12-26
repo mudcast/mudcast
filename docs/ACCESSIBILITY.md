@@ -1,0 +1,29 @@
+# Accessibility in MUDcast
+
+Text-based MUDs have one of the largest, most active blind and low-vision player communities in gaming — yet traditional video streaming (Twitch, YouTube) turns crisp text into flat, inaccessible pixels.
+
+Because **MUDcast** streams structured UTF-8 text alongside semantic GMCP state (`Char.Vitals`, `Room.Info`) and AI decision traces, accessibility is a **founding feature**, not an afterthought.
+
+## Design Principles
+
+1. **Real, selectable, screen-reader-accessible text:** Never render terminal output as `<canvas>` bitmaps when semantic text works. Every line in `@mudcast/player` is selectable, copyable, and navigable by assistive technology.
+2. **Controlled speech pacing (no speech-queue flooding):** Naively attaching `aria-live="polite"` to a fast-scrolling MUD combat log overwhelms NVDA, JAWS, and VoiceOver. `@mudcast/player` separates the scrollable `role="log"` from a controlled screen-reader announcer with explicit speech modes (`Off`, `Rooms & Highlights`, `All lines`) and **Pause & Catch-Up** buffering.
+3. **Spoken status on demand:** Structured GMCP state lets blind spectators query vitals, location, or AI decisions at any instant via keyboard shortcuts without scraping scrolling text.
+4. **First-class low-vision ergonomics:** WCAG AAA **High Contrast** theme (auto-detected via `prefers-contrast: more`), adjustable terminal font size (`12px–28px`), relaxed line-spacing toggle, `prefers-reduced-motion` support, and clear `:focus-visible` rings.
+5. **Accessible broadcasting:** **TinTin++** (widely favored by blind MUD players) is a first-class broadcaster target alongside Mudlet, `mudcast proxy`, and web clients.
+
+## Keyboard Shortcuts (`<mudcast-player>`)
+
+| Shortcut | Action |
+|---|---|
+| `Alt+P` | Pause / resume live stream (buffers unread lines for catch-up) |
+| `Alt+C` | Catch up and jump to live |
+| `Alt+V` | Announce current vitals (HP, Mana, Move) |
+| `Alt+R` | Announce current room, zone, and exits (respects `map` / `blackout` masking) |
+| `Alt+A` | Announce latest AI agent decision trace |
+| `Alt+L` | Move keyboard focus to the terminal log |
+| `Alt+/` | Open / close keyboard shortcuts reference dialog |
+
+## Community Testing & Collaboration
+
+Before freezing `MCSP v1`, we want real-world testing and co-design feedback from blind and low-vision MUD players using **NVDA**, **JAWS**, **VoiceOver**, and **Orca** across desktop and mobile. If you'd like to help test, report friction, or contribute accessibility improvements, open an issue in [`github.com/mudcast/mudcast`](https://github.com/mudcast/mudcast/issues).
