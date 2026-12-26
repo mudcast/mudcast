@@ -1,0 +1,19 @@
+.PHONY: test build vet fmt run-server run-demo
+
+build:
+	go build ./...
+	cd sdk/go && go build ./...
+
+vet:
+	go vet ./...
+	cd sdk/go && go vet ./...
+
+test:
+	go test -race ./...
+	cd sdk/go && go test -race ./...
+
+run-server:
+	go run ./cmd/mudcast-server
+
+run-demo:
+	go run ./cmd/mudcast-demo

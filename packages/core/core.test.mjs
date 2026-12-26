@@ -1,0 +1,426 @@
+import { describe, it } from "node:test";
+import assert from "node:assert/strict";
+
+import {
+  MAX_LINES,
+  MUDcastClient,
+  McastReplayer,
+  ansiToHtml,
+  buildWatchWsUrl,
+  formatCapabilities,
+  parseMcast,
+  safeHttpUrl,
+  sanitizeTerminalText,
+} from "./index.js";
+
+describe("sanitizeTerminalText", () => {
+  it("strips OSC 52 clipboard sequences terminated with BEL", () => {
+    const input = "before\x1b]52;c;SGVsbG8gd29ybGQ=\x07after";
+    assert.equal(sanitizeTerminalText(input), "beforeafter");
+  });
+
+  it("strips OSC title sequences terminated with ST (ESC \\)", () => {
+    const input = "hi\x1b]0;Evil Title\x1b\\ there";
+    assert.equal(sanitizeTerminalText(input), "hi there");
+  });
+
+  it("strips DCS, APC, and non-SGR CSI sequences while keeping SGR and whitespace", () => {
+    const input =
+      "\x1bP+q544e\x1b\\\x1b_app-cmd\x1b\\\x1b[2J\x1b[10;5H\x1b[1;31mHit!\x1b[0m\tline1\r\nline2";
+    assert.equal(sanitizeTerminalText(input), "\x1b[1;31mHit!\x1b[0m\tline1\r\nline2");
+  });
+
+  it("strips unterminated OSC sequences and embedded NUL collisions", () => {
+    const input = "safe\x00SGR0\x00\x1b[32mgreen\x1b[0m\x1b]52;c;QUJD";
+    assert.equal(sanitizeTerminalText(input), "safeSGR0\x1b[32mgreen\x1b[0m");
+  });
+});
+
+describe("ansiToHtml", () => {
+  it("HTML-escapes untrusted XSS payloads before rendering", () => {
+    const out = ansiToHtml(`<script>alert(1)</script><img src="x" onerror='y'> & stuff`);
+    assert.equal(out.includes("<script>"), false);
+    assert.equal(out.includes("<img"), false);
+    assert.ok(out.includes("&lt;script&gt;alert(1)&lt;/script&gt;"));
+    assert.ok(out.includes("&lt;img src=&quot;x&quot; onerror=&#39;y&#39;&gt; &amp; stuff"));
+  });
+
+  it("converts ANSI SGR bold and red color cleanly", () => {
+    const out = ansiToHtml("\x1b[1;31mHit!\x1b[0m");
+    assert.ok(out.startsWith("<span style="), `expected opening span, got: ${out}`);
+    assert.ok(out.includes("font-weight:700"));
+    assert.ok(out.includes("color:"));
+    assert.ok(out.includes(">Hit!</span>"));
+  });
+
+  it("handles XSS inside colored ANSI runs safely", () => {
+    const out = ansiToHtml("\x1b[31m<b>boom</b>\x1b[0m");
+    assert.ok(out.includes("&lt;b&gt;boom&lt;/b&gt;"));
+    assert.equal(out.includes("<b>"), false);
+  });
+
+  it("supports dim, italic, underline, bright, background, 256-color, and truecolor", () => {
+    const out = ansiToHtml(
+      "\x1b[2;3;4;93;44mFancy\x1b[0m \x1b[38;5;196mC256\x1b[0m \x1b[48;2;10;20;30mBG\x1b[0m"
+    );
+    assert.ok(out.includes("opacity:0.7"));
+    assert.ok(out.includes("font-style:italic"));
+    assert.ok(out.includes("text-decoration:underline"));
+    assert.ok(out.includes("background-color:"));
+    assert.ok(out.includes("rgb(255,0,0)"));
+    assert.ok(out.includes("rgb(10,20,30)"));
+  });
+
+  it("closes unclosed ANSI spans cleanly at end of chunk", () => {
+    const out = ansiToHtml("\x1b[1;32mOpen forever");
+    assert.ok(out.endsWith("Open forever</span>"));
+  });
+});
+
+describe("parseMcast", () => {
+  it("parses header line and [dt_ms, code, data, pane?] NDJSON tuples", () => {
+    const ndjson = [
+      JSON.stringify({
+        version: 1,
+        format: "mcast",
+        protocol: "mcsp/0.2",
+        mud: "darkpawns.org",
+        broadcaster: "pawn-harness",
+        broadcaster_type: "ai",
+        title: "Bread Quest",
+        capabilities: { verified_mud: true, privacy_mode: "structural", delay_enforced: false, profiles: ["basic"] },
+        term: { cols: 80, rows: 28 },
+      }),
+      "",
+      JSON.stringify([120, "o", "Hello Midgaard!\r\n"]),
+      JSON.stringify([250, "g", { pkg: "Room.Info", data: { name: "Market Square" } }, "hud"]),
+      JSON.stringify([50, "a", { step: 1, choice: "west", note: "Head to bakery" }]),
+    ].join("\r\n");
+
+    const { header, frames } = parseMcast(ndjson);
+    assert.equal(header.title, "Bread Quest");
+    assert.equal(header.broadcaster_type, "ai");
+    assert.equal(frames.length, 3);
+    assert.deepEqual(frames[0], { seq: 1, dt_ms: 120, code: "o", data: "Hello Midgaard!\r\n", pane: "main" });
+    assert.equal(frames[1].pane, "hud");
+    assert.equal(frames[1].code, "g");
+    assert.equal(frames[2].code, "a");
+    assert.equal(frames[2].data.choice, "west");
+  });
+
+  it("supports 5-tuple [seq, dt_ms, code, data, pane?] format", () => {
+    const ndjson = [
+      JSON.stringify({ version: 1, format: "mcast", title: "Test" }),
+      JSON.stringify([42, 100, "o", "Line\n", "main"]),
+    ].join("\n");
+
+    const { frames } = parseMcast(ndjson);
+    assert.deepEqual(frames[0], { seq: 42, dt_ms: 100, code: "o", data: "Line\n", pane: "main" });
+  });
+
+  it("throws on empty input or invalid header JSON", () => {
+    assert.throws(() => parseMcast("   \n  "), /empty/i);
+    assert.throws(() => parseMcast("not-json"), /header/i);
+  });
+});
+
+describe("safeHttpUrl, buildWatchWsUrl & formatCapabilities", () => {
+  it("accepts http/https URLs and rejects javascript:, data:, and protocol-relative URLs", () => {
+    assert.equal(safeHttpUrl("https://darkpawns.org/play"), "https://darkpawns.org/play");
+    assert.equal(safeHttpUrl("http://127.0.0.1:8787"), "http://127.0.0.1:8787/");
+    assert.equal(safeHttpUrl("javascript:alert(1)"), null);
+    assert.equal(safeHttpUrl("data:text/html,<script>alert(1)</script>"), null);
+    assert.equal(safeHttpUrl("//evil.example/phish"), null);
+    assert.equal(safeHttpUrl("/relative"), null);
+  });
+
+  it("converts http/https origins to ws/wss watch URLs and rejects disallowed schemes", () => {
+    assert.equal(buildWatchWsUrl("http://127.0.0.1:8787/", "pippin-bakery"), "ws://127.0.0.1:8787/v1/watch/pippin-bakery");
+    assert.equal(buildWatchWsUrl("https://mudcast.org", "a b"), "wss://mudcast.org/v1/watch/a%20b");
+    assert.throws(() => buildWatchWsUrl("javascript:alert(1)", "pippin"), /protocol/i);
+    assert.throws(() => buildWatchWsUrl("data:text/html,hi", "pippin"), /protocol/i);
+    assert.throws(() => buildWatchWsUrl("//evil.example", "pippin"), /invalid hub url/i);
+  });
+
+  it("formats composable capability pills accurately and prefers effectiveDelaySec", () => {
+    const pill = formatCapabilities({
+      broadcaster_type: "ai",
+      delay_sec: 90,
+      capabilities: { verified_mud: true, privacy_mode: "structural", delay_enforced: true },
+    });
+    assert.equal(pill.label, "✓ Verified MUD · AI Agent · Native capture · 90s delay");
+
+    const overridden = formatCapabilities(
+      { delay_sec: 10, capabilities: { verified_mud: false, privacy_mode: "none" } },
+      60
+    );
+    assert.equal(overridden.delaySec, 60);
+    assert.ok(overridden.label.includes("60s delay"));
+
+    const cleared = formatCapabilities(
+      { delay_sec: 90, capabilities: { verified_mud: false, privacy_mode: "none" } },
+      0
+    );
+    assert.equal(cleared.delaySec, 0);
+    assert.equal(cleared.label.includes("delay"), false);
+  });
+});
+
+describe("MUDcastClient", () => {
+  class MockWebSocket extends EventTarget {
+    static instances = [];
+    constructor(url) {
+      super();
+      this.url = url;
+      this.closed = false;
+      MockWebSocket.instances.push(this);
+    }
+    emitOpen() {
+      this.dispatchEvent(new Event("open"));
+    }
+    emitMessage(obj) {
+      this.dispatchEvent(new MessageEvent("message", { data: JSON.stringify(obj) }));
+    }
+    close() {
+      this.closed = true;
+      this.dispatchEvent(new Event("close"));
+    }
+  }
+
+  it("processes init, frame, viewers, mask, and exit envelopes cleanly", () => {
+    MockWebSocket.instances = [];
+    const client = new MUDcastClient("pippin", "https://hub.example", {
+      WebSocket: MockWebSocket,
+      reconnectBaseMs: 50,
+    });
+
+    const events = [];
+    for (const name of ["init", "output", "gmcp", "agent", "status", "viewers", "ended"]) {
+      client.addEventListener(name, (e) => events.push({ name, detail: e.detail }));
+    }
+
+    client.connect();
+    const ws = MockWebSocket.instances[0];
+    assert.equal(ws.url, "wss://hub.example/v1/watch/pippin");
+    ws.emitOpen();
+    assert.equal(client.connected, true);
+
+    ws.emitMessage({
+      type: "init",
+      init: {
+        meta: { stream_id: "pippin", title: "Bread Run", broadcaster_type: "ai" },
+        state: "live",
+        mask: "none",
+        last_seq: 1,
+        viewer_count: 3,
+        scrollback: ["Welcome!\n"],
+        gmcp_latest: { "Room.Info": { name: "Temple" } },
+        recent_agent: [{ step: 1, choice: "look" }],
+      },
+    });
+    assert.equal(client.viewerCount, 3);
+    assert.equal(client.gmcpLatest["Room.Info"].name, "Temple");
+
+    ws.emitMessage({ type: "frame", frame: { seq: 2, dt_ms: 10, code: "o", data: "Line 2\n" } });
+    ws.emitMessage({ type: "frame", frame: { seq: 3, dt_ms: 10, code: "g", data: { pkg: "Char.Vitals", data: { hp: 50 } } } });
+    ws.emitMessage({ type: "frame", frame: { seq: 4, dt_ms: 10, code: "a", data: { step: 2, choice: "south" } } });
+    ws.emitMessage({ type: "frame", frame: { seq: 5, dt_ms: 10, code: "s", data: { mask: "map" } } });
+    ws.emitMessage({ type: "viewers", viewer_count: 7 });
+    ws.emitMessage({ type: "frame", frame: { seq: 6, dt_ms: 10, code: "x", data: { reason: "stopped" } } });
+
+    assert.equal(client.lines.length, 2);
+    assert.equal(client.gmcpLatest["Char.Vitals"].hp, 50);
+    assert.equal(client.recentAgent.length, 2);
+    assert.equal(client.mask, "map");
+    assert.equal(client.viewerCount, 7);
+    assert.equal(client.state, "ended");
+    assert.ok(events.some((e) => e.name === "ended" && e.detail.reason === "stopped"));
+    assert.equal(MockWebSocket.instances.length, 1);
+  });
+
+  it("caps stored output lines at MAX_LINES", () => {
+    MockWebSocket.instances = [];
+    const client = new MUDcastClient("cap-test", "http://localhost:8787", { WebSocket: MockWebSocket });
+    client.connect();
+    const ws = MockWebSocket.instances[0];
+    ws.emitOpen();
+    for (let i = 0; i < MAX_LINES + 50; i++) {
+      ws.emitMessage({ type: "frame", frame: { seq: i + 1, dt_ms: 1, code: "o", data: `line ${i}\n` } });
+    }
+    assert.equal(client.lines.length, MAX_LINES);
+    assert.equal(client.lines[0], `line 50\n`);
+    client.disconnect();
+  });
+
+  it("deduplicates frames with seq <= lastSeq per pane, clears Room.Info on mask, and tracks effectiveDelaySec", () => {
+    MockWebSocket.instances = [];
+    const client = new MUDcastClient("dedup-test", "https://hub.example", { WebSocket: MockWebSocket });
+    const outputs = [];
+    client.addEventListener("output", (e) => outputs.push(e.detail.text));
+    client.connect();
+    const ws = MockWebSocket.instances[0];
+    ws.emitOpen();
+
+    ws.emitMessage({
+      type: "init",
+      init: {
+        meta: { stream_id: "dedup-test", delay_sec: 5 },
+        effective_delay_sec: 45,
+        state: "live",
+        mask: "none",
+        last_seq: 10,
+        scrollback: [],
+        gmcp_latest: { "Room.Info": { name: "Secret Vault" }, "Char.Vitals": { hp: 100 } },
+      },
+    });
+    assert.equal(client.effectiveDelaySec, 45);
+    assert.equal(client.lastSeqByPane.get("main"), 10);
+
+    // Duplicates on "main" are ignored; new seq on another pane is accepted.
+    ws.emitMessage({ type: "frame", frame: { seq: 9, dt_ms: 1, code: "o", data: "dup-9\n", pane: "main" } });
+    ws.emitMessage({ type: "frame", frame: { seq: 10, dt_ms: 1, code: "o", data: "dup-10\n" } });
+    ws.emitMessage({ type: "frame", frame: { seq: 11, dt_ms: 1, code: "o", data: "ok-11\n" } });
+    ws.emitMessage({ type: "frame", frame: { seq: 1, dt_ms: 1, code: "o", data: "hud-1\n", pane: "hud" } });
+    ws.emitMessage({ type: "frame", frame: { seq: 1, dt_ms: 1, code: "o", data: "hud-dup\n", pane: "hud" } });
+    assert.deepEqual(outputs, ["ok-11\n", "hud-1\n"]);
+
+    // Masking to "map" deletes stale Room.Info while preserving Char.Vitals.
+    ws.emitMessage({ type: "frame", frame: { seq: 12, dt_ms: 1, code: "s", data: { mask: "map", delay_sec: 60 } } });
+    assert.equal(client.mask, "map");
+    assert.equal("Room.Info" in client.gmcpLatest, false);
+    assert.equal(client.gmcpLatest["Char.Vitals"].hp, 100);
+    assert.equal(client.effectiveDelaySec, 60);
+    client.disconnect();
+  });
+
+  it("treats status state 'stopped' identically to 'ended' and does not reconnect", () => {
+    MockWebSocket.instances = [];
+    const client = new MUDcastClient("stop-test", "https://hub.example", {
+      WebSocket: MockWebSocket,
+      reconnectBaseMs: 10,
+    });
+    client.connect();
+    const ws = MockWebSocket.instances[0];
+    ws.emitOpen();
+    ws.emitMessage({ type: "frame", frame: { seq: 1, dt_ms: 1, code: "s", data: { state: "stopped" } } });
+    assert.equal(client.state, "ended");
+    assert.equal(client._ended, true);
+    ws.close();
+    assert.equal(client.state, "ended");
+    assert.equal(MockWebSocket.instances.length, 1);
+  });
+});
+
+describe("McastReplayer", () => {
+  it("rebuilds state accurately on seek and stops cleanly", () => {
+    const parsed = {
+      header: { title: "Demo", broadcaster_type: "ai" },
+      frames: [
+        { seq: 1, dt_ms: 10, code: "o", data: "First\n", pane: "main" },
+        { seq: 2, dt_ms: 20, code: "g", data: { pkg: "Char.Vitals", data: { hp: 80, maxhp: 100 } }, pane: "main" },
+        { seq: 3, dt_ms: 30, code: "a", data: { step: 1, choice: "east" }, pane: "main" },
+      ],
+    };
+
+    const replayer = new McastReplayer(parsed);
+    let initEvent = null;
+    replayer.addEventListener("init", (e) => {
+      initEvent = e.detail;
+    });
+
+    replayer.seek(2);
+    assert.equal(replayer.currentIndex, 2);
+    assert.equal(replayer.elapsedMs, 30);
+    assert.deepEqual(initEvent.scrollback, ["First\n"]);
+    assert.equal(initEvent.gmcp_latest["Char.Vitals"].hp, 80);
+    assert.equal(initEvent.recent_agent.length, 0);
+
+    replayer.seek(3);
+    assert.equal(initEvent.recent_agent[0].choice, "east");
+
+    replayer.stop();
+    assert.equal(replayer.currentIndex, 0);
+    assert.equal(replayer.lines.length, 0);
+  });
+
+  it("plays frames to completion and respects speed multiplier", async () => {
+    const parsed = {
+      header: { title: "Fast" },
+      frames: [
+        { seq: 1, dt_ms: 10, code: "o", data: "A\n", pane: "main" },
+        { seq: 2, dt_ms: 10, code: "o", data: "B\n", pane: "main" },
+      ],
+    };
+    const replayer = new McastReplayer(parsed);
+    const outputs = [];
+    replayer.addEventListener("output", (e) => outputs.push(e.detail.text));
+    replayer.setSpeed(4);
+
+    await new Promise((resolve) => {
+      replayer.addEventListener("ended", resolve, { once: true });
+      replayer.play();
+    });
+
+    assert.deepEqual(outputs, ["A\n", "B\n"]);
+    assert.equal(replayer.playing, false);
+  });
+
+  it("preserves header.play_url and enforces blackout and map masks", () => {
+    const parsed = {
+      header: { title: "Masked Replay", play_url: "https://darkpawns.org/play" },
+      frames: [
+        { seq: 1, dt_ms: 10, code: "o", data: "Before\n", pane: "main" },
+        { seq: 2, dt_ms: 10, code: "g", data: { pkg: "Room.Info", data: { name: "Town" } }, pane: "main" },
+        { seq: 3, dt_ms: 10, code: "s", data: { mask: "map" }, pane: "main" },
+        { seq: 4, dt_ms: 10, code: "g", data: { pkg: "Room.Info", data: { name: "Secret" } }, pane: "main" },
+        { seq: 5, dt_ms: 10, code: "g", data: { pkg: "Char.Vitals", data: { hp: 70 } }, pane: "main" },
+        { seq: 6, dt_ms: 10, code: "s", data: { mask: "blackout" }, pane: "main" },
+        { seq: 7, dt_ms: 10, code: "o", data: "Hidden\n", pane: "main" },
+        { seq: 8, dt_ms: 10, code: "g", data: { pkg: "Char.Vitals", data: { hp: 1 } }, pane: "main" },
+        { seq: 9, dt_ms: 10, code: "a", data: { step: 1, choice: "secret" }, pane: "main" },
+        { seq: 10, dt_ms: 10, code: "m", data: { label: "hidden marker" }, pane: "main" },
+        { seq: 11, dt_ms: 10, code: "s", data: { mask: "none" }, pane: "main" },
+        { seq: 12, dt_ms: 10, code: "o", data: "After\n", pane: "main" },
+      ],
+    };
+
+    const replayer = new McastReplayer(parsed);
+    assert.equal(replayer.meta.play_url, "https://darkpawns.org/play");
+
+    replayer.seek(3);
+    assert.equal("Room.Info" in replayer.gmcpLatest, false);
+
+    replayer.seek(5);
+    assert.equal("Room.Info" in replayer.gmcpLatest, false);
+    assert.equal(replayer.gmcpLatest["Char.Vitals"].hp, 70);
+
+    replayer.seek(10);
+    assert.deepEqual(replayer.lines, ["Before\n"]);
+    assert.equal(replayer.gmcpLatest["Char.Vitals"].hp, 70);
+    assert.equal(replayer.recentAgent.length, 0);
+
+    replayer.seek(12);
+    assert.deepEqual(replayer.lines, ["Before\n", "After\n"]);
+    assert.equal("Room.Info" in replayer.gmcpLatest, false);
+
+    // Also verify emitEvents=true path suppresses emitted events.
+    const live = new McastReplayer(parsed);
+    const seen = [];
+    for (const ev of ["output", "gmcp", "agent", "marker"]) {
+      live.addEventListener(ev, (e) => seen.push({ ev, detail: e.detail }));
+    }
+    for (const f of parsed.frames) {
+      live._applyFrame(f, true);
+    }
+    assert.deepEqual(
+      seen.filter((s) => s.ev === "output").map((s) => s.detail.text),
+      ["Before\n", "After\n"]
+    );
+    assert.deepEqual(
+      seen.filter((s) => s.ev === "gmcp").map((s) => `${s.detail.pkg}:${s.detail.data.hp ?? s.detail.data.name}`),
+      ["Room.Info:Town", "Char.Vitals:70"]
+    );
+    assert.equal(seen.filter((s) => s.ev === "agent").length, 0);
+    assert.equal(seen.filter((s) => s.ev === "marker").length, 0);
+  });
+});

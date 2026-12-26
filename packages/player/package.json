@@ -1,0 +1,14 @@
+{
+  "name": "@mudcast/player",
+  "version": "0.2.0",
+  "description": "Embeddable <mudcast-player> Web Component for live MCSP v0.2 streams and .mcast replays.",
+  "type": "module",
+  "license": "Apache-2.0",
+  "main": "./mudcast-player.js",
+  "exports": {
+    ".": "./mudcast-player.js"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

@@ -1,0 +1,468 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>MUDcast — Live ANSI Streaming for MUDs</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0b0d11;
+      --surface: #12151d;
+      --surface-hover: #181c26;
+      --border: #252b38;
+      --border-strong: #363f52;
+      --ink: #ece7dc;
+      --ink-muted: #939aa9;
+      --accent: #c43b33;
+      --accent-hover: #a62f28;
+      --accent-ink: #f7f2ea;
+      --live: #3fb950;
+      --radius: 3px;
+      --font-display: "DM Serif Display", "Iowan Old Style", Georgia, serif;
+      --font-body: "Source Serif 4", Charter, Georgia, serif;
+      --font-mono: "JetBrains Mono", "Fira Code", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    }
+
+    html[data-theme="paperback"] {
+      color-scheme: light;
+      --bg: #EFE7D6;
+      --surface: #E5DAC1;
+      --surface-hover: #DCD0B3;
+      --border: rgba(26, 22, 20, 0.22);
+      --border-strong: #0F0F0F;
+      --ink: #1A1614;
+      --ink-muted: #56504A;
+      --accent: #A8201A;
+      --accent-hover: #7A1812;
+      --accent-ink: #EFE7D6;
+      --live: #3A8A3A;
+      --radius: 0px;
+    }
+
+    *, *::before, *::after {
+      box-sizing: border-box;
+    }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      height: 100%;
+      background: var(--bg);
+      color: var(--ink);
+      font-family: var(--font-body);
+    }
+
+    .app {
+      display: flex;
+      flex-direction: column;
+      height: 100dvh;
+      min-height: 100vh;
+      padding: 0.75rem 1rem 0.9rem;
+      gap: 0.65rem;
+      max-width: 1520px;
+      margin: 0 auto;
+    }
+
+    /* ---- Header ---- */
+    .masthead {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.6rem 1rem;
+      padding-bottom: 0.55rem;
+      border-bottom: 1px solid var(--border-strong);
+    }
+
+    .brand {
+      display: flex;
+      align-items: baseline;
+      gap: 0.55rem;
+    }
+
+    .wordmark {
+      margin: 0;
+      font-family: var(--font-display);
+      font-size: 1.5rem;
+      font-weight: 400;
+      letter-spacing: 0.01em;
+      line-height: 1;
+    }
+
+    .protocol-tag {
+      font-family: var(--font-mono);
+      font-size: 0.66rem;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: var(--ink-muted);
+      padding: 0.14rem 0.4rem;
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+    }
+
+    .header-actions {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.5rem;
+    }
+
+    .btn {
+      font: inherit;
+      font-family: var(--font-mono);
+      font-size: 0.72rem;
+      letter-spacing: 0.04em;
+      padding: 0.34rem 0.7rem;
+      border: 1px solid var(--border-strong);
+      border-radius: var(--radius);
+      background: var(--surface);
+      color: var(--ink);
+      cursor: pointer;
+      white-space: nowrap;
+      transition: background 120ms ease;
+    }
+
+    .btn:hover {
+      background: var(--surface-hover);
+    }
+
+    .btn:focus-visible,
+    .stream-chip:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+    }
+
+    .btn-primary {
+      background: var(--accent);
+      color: var(--accent-ink);
+      border-color: var(--accent);
+    }
+
+    .btn-primary:hover {
+      background: var(--accent-hover);
+      border-color: var(--accent-hover);
+    }
+
+    .theme-group {
+      display: inline-flex;
+      border: 1px solid var(--border-strong);
+      border-radius: var(--radius);
+      overflow: hidden;
+    }
+
+    .theme-btn {
+      font: inherit;
+      font-family: var(--font-mono);
+      font-size: 0.7rem;
+      padding: 0.34rem 0.65rem;
+      border: none;
+      background: var(--surface);
+      color: var(--ink-muted);
+      cursor: pointer;
+    }
+
+    .theme-btn:first-child {
+      border-right: 1px solid var(--border-strong);
+    }
+
+    .theme-btn[aria-pressed="true"] {
+      background: var(--accent);
+      color: var(--accent-ink);
+      font-weight: 700;
+    }
+
+    /* ---- Watch -> Play Strip ---- */
+    .live-strip {
+      display: flex;
+      align-items: center;
+      gap: 0.6rem;
+      min-height: 2.35rem;
+      padding: 0.35rem 0.65rem;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      overflow-x: auto;
+    }
+
+    .strip-label {
+      font-family: var(--font-mono);
+      font-size: 0.66rem;
+      font-weight: 700;
+      letter-spacing: 0.1em;
+      text-transform: uppercase;
+      color: var(--ink-muted);
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+
+    .stream-list {
+      display: flex;
+      align-items: center;
+      gap: 0.45rem;
+      flex: 1 1 auto;
+      min-width: 0;
+    }
+
+    .stream-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.4rem;
+      padding: 0.24rem 0.6rem;
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      background: transparent;
+      color: var(--ink);
+      font-family: var(--font-mono);
+      font-size: 0.72rem;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: background 120ms ease, border-color 120ms ease;
+    }
+
+    .stream-chip:hover {
+      background: var(--surface-hover);
+    }
+
+    .stream-chip[aria-current="true"] {
+      border-color: var(--accent);
+      background: var(--surface-hover);
+    }
+
+    .chip-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--live);
+      flex-shrink: 0;
+    }
+
+    .chip-meta {
+      color: var(--ink-muted);
+      font-size: 0.68rem;
+    }
+
+    .strip-empty {
+      font-family: var(--font-mono);
+      font-size: 0.72rem;
+      color: var(--ink-muted);
+      white-space: nowrap;
+    }
+
+    /* ---- Main Player ---- */
+    .stage-main {
+      flex: 1 1 auto;
+      min-height: 0;
+      display: flex;
+      flex-direction: column;
+    }
+
+    mudcast-player {
+      flex: 1 1 auto;
+      min-height: 0;
+    }
+
+    .file-input-hidden {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+    }
+
+    @media (max-width: 780px) {
+      .app {
+        height: auto;
+        min-height: 100dvh;
+      }
+      mudcast-player {
+        min-height: 620px;
+      }
+    }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <header class="masthead">
+      <div class="brand">
+        <h1 class="wordmark">MUDcast</h1>
+        <span class="protocol-tag">MCSP v0.2</span>
+      </div>
+
+      <div class="header-actions">
+        <div class="theme-group" role="group" aria-label="Color theme">
+          <button type="button" class="theme-btn" data-theme-choice="dark" aria-pressed="true">Dark</button>
+          <button type="button" class="theme-btn" data-theme-choice="paperback" aria-pressed="false">Haunted Paperback</button>
+        </div>
+        <button type="button" class="btn btn-primary" id="load-replay-btn">Load .mcast Replay</button>
+        <input type="file" class="file-input-hidden" id="replay-file-input" accept=".mcast,.ndjson,.json,text/plain" />
+      </div>
+    </header>
+
+    <nav class="live-strip" aria-label="Live streams">
+      <span class="strip-label">Watch Live</span>
+      <div class="stream-list" id="stream-list">
+        <span class="strip-empty">Scanning hub for active broadcasts…</span>
+      </div>
+    </nav>
+
+    <main class="stage-main">
+      <mudcast-player id="player" theme="dark"></mudcast-player>
+    </main>
+  </div>
+
+  <script type="module">
+    import "/packages/player/mudcast-player.js";
+
+    const player = document.getElementById("player");
+    const streamList = document.getElementById("stream-list");
+    const loadReplayBtn = document.getElementById("load-replay-btn");
+    const replayFileInput = document.getElementById("replay-file-input");
+    const themeBtns = [...document.querySelectorAll("[data-theme-choice]")];
+
+    const STORAGE_THEME_KEY = "mudcast-theme";
+    let selectedStreamId = new URLSearchParams(window.location.search).get("stream") || "";
+    let replayActive = false;
+
+    function applyTheme(theme) {
+      const normalized = theme === "paperback" ? "paperback" : "dark";
+      document.documentElement.dataset.theme = normalized;
+      player.setAttribute("theme", normalized);
+      for (const btn of themeBtns) {
+        btn.setAttribute("aria-pressed", String(btn.dataset.themeChoice === normalized));
+      }
+      try {
+        localStorage.setItem(STORAGE_THEME_KEY, normalized);
+      } catch {
+        // Ignore storage errors in private contexts.
+      }
+    }
+
+    const savedTheme = (() => {
+      try {
+        return localStorage.getItem(STORAGE_THEME_KEY);
+      } catch {
+        return null;
+      }
+    })();
+    if (savedTheme === "paperback" || savedTheme === "dark") {
+      applyTheme(savedTheme);
+    }
+
+    for (const btn of themeBtns) {
+      btn.addEventListener("click", () => applyTheme(btn.dataset.themeChoice));
+    }
+
+    loadReplayBtn.addEventListener("click", () => replayFileInput.click());
+    replayFileInput.addEventListener("change", async (e) => {
+      const file = e.target.files?.[0];
+      if (!file) return;
+      try {
+        const text = await file.text();
+        replayActive = true;
+        selectedStreamId = "";
+        player.loadMcast(text);
+        renderStreamList(lastStreams);
+      } catch (err) {
+        console.error("Failed to load .mcast replay:", err);
+      } finally {
+        e.target.value = "";
+      }
+    });
+
+    player.addEventListener("mcast-loaded", () => {
+      replayActive = true;
+      selectedStreamId = "";
+      renderStreamList(lastStreams);
+    });
+
+    function selectStream(streamId) {
+      if (!streamId) return;
+      replayActive = false;
+      selectedStreamId = streamId;
+      const url = new URL(window.location.href);
+      url.searchParams.set("stream", streamId);
+      window.history.replaceState({}, "", url);
+      player.loadStream(streamId, window.location.origin);
+      renderStreamList(lastStreams);
+    }
+
+    let lastStreams = [];
+
+    function renderStreamList(streams) {
+      streamList.textContent = "";
+      if (!Array.isArray(streams) || streams.length === 0) {
+        const empty = document.createElement("span");
+        empty.className = "strip-empty";
+        empty.textContent = "No live broadcasts yet — start one with `go run ./cmd/mudcast-demo` or load a .mcast replay.";
+        streamList.appendChild(empty);
+        return;
+      }
+
+      for (const s of streams) {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "stream-chip";
+        if (!replayActive && s.stream_id === selectedStreamId) {
+          btn.setAttribute("aria-current", "true");
+        }
+
+        const dot = document.createElement("span");
+        dot.className = "chip-dot";
+        dot.setAttribute("aria-hidden", "true");
+        btn.appendChild(dot);
+
+        const who = s.character || s.broadcaster || s.stream_id;
+        const label = document.createElement("strong");
+        label.textContent = who;
+        btn.appendChild(label);
+
+        if (s.title) {
+          const title = document.createElement("span");
+          title.textContent = `— ${s.title}`;
+          btn.appendChild(title);
+        }
+
+        const kind = s.broadcaster_type === "ai" ? "AI Agent" : "Human";
+        const viewers = typeof s.viewer_count === "number" ? s.viewer_count : 0;
+        const meta = document.createElement("span");
+        meta.className = "chip-meta";
+        meta.textContent = `· ${kind} · ${viewers} watching`;
+        btn.appendChild(meta);
+
+        btn.addEventListener("click", () => selectStream(s.stream_id));
+        streamList.appendChild(btn);
+      }
+    }
+
+    async function pollStreams() {
+      try {
+        const resp = await fetch("/v1/streams", { cache: "no-store" });
+        if (!resp.ok) return;
+        const data = await resp.json();
+        const streams = Array.isArray(data) ? data : Array.isArray(data?.streams) ? data.streams : [];
+        lastStreams = streams;
+
+        if (!replayActive) {
+          if (selectedStreamId && !player.streamId) {
+            player.loadStream(selectedStreamId, window.location.origin);
+          } else if (!selectedStreamId && streams.length > 0) {
+            selectStream(streams[0].stream_id);
+            return;
+          }
+        }
+        renderStreamList(streams);
+      } catch {
+        // Keep current UI quiet during transient poll failures.
+      }
+    }
+
+    if (selectedStreamId) {
+      player.loadStream(selectedStreamId, window.location.origin);
+    }
+
+    pollStreams();
+    setInterval(pollStreams, 3000);
+  </script>
+</body>
+</html>
