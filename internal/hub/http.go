@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/url"
 	"path/filepath"
@@ -79,15 +80,66 @@ func isStrictSameOrigin(r *http.Request) bool {
 	if err != nil || u.Host == "" {
 		return false
 	}
-	return strings.EqualFold(u.Host, r.Host)
+	expectedScheme := "http"
+	if r.TLS != nil {
+		expectedScheme = "https"
+	}
+	return strings.EqualFold(u.Scheme, expectedScheme) && strings.EqualFold(u.Host, r.Host)
 }
 
-func requestBaseURL(r *http.Request) string {
+func (h *Hub) baseURLForRequest(r *http.Request) string {
+	if h.publicBaseURL != "" {
+		return h.publicBaseURL
+	}
 	scheme := "http"
-	if r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https") {
+	if r.TLS != nil {
 		scheme = "https"
 	}
 	return scheme + "://" + r.Host
+}
+
+func (h *Hub) allowPairingRate(r *http.Request) bool {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		host = r.RemoteAddr
+	}
+	if host == "" {
+		host = "unknown"
+	}
+	now := h.nowFn().UTC()
+
+	h.rateMu.Lock()
+	defer h.rateMu.Unlock()
+
+	const (
+		burst     = 10.0
+		refillPer = 20.0 / 60.0 // 20 requests/min
+	)
+	if len(h.rateBuckets) > 4096 {
+		for k, b := range h.rateBuckets {
+			if now.Sub(b.lastSeen) > 5*time.Minute {
+				delete(h.rateBuckets, k)
+			}
+		}
+	}
+	b, ok := h.rateBuckets[host]
+	if !ok {
+		b = &ipRateBucket{tokens: burst, lastSeen: now}
+		h.rateBuckets[host] = b
+	}
+	elapsed := now.Sub(b.lastSeen).Seconds()
+	if elapsed > 0 {
+		b.tokens += elapsed * refillPer
+		if b.tokens > burst {
+			b.tokens = burst
+		}
+		b.lastSeen = now
+	}
+	if b.tokens < 1.0 {
+		return false
+	}
+	b.tokens -= 1.0
+	return true
 }
 
 func extractBearerToken(r *http.Request) (string, bool) {
@@ -137,7 +189,16 @@ func (h *Hub) handleDeviceCode(w http.ResponseWriter, r *http.Request) {
 	}
 
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, http.StatusOK, h.pairing.Create(req, requestBaseURL(r)))
+	resp, err := h.pairing.Create(req, h.baseURLForRequest(r))
+	if err != nil {
+		if errors.Is(err, ErrTooManyPending) {
+			writeJSONError(w, http.StatusTooManyRequests, "too_many_pending", err.Error(), true)
+			return
+		}
+		writeJSONError(w, http.StatusInternalServerError, "pairing_failed", err.Error(), true)
+		return
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func (h *Hub) handleDeviceToken(w http.ResponseWriter, r *http.Request) {
@@ -172,6 +233,10 @@ func (h *Hub) handleDeviceToken(w http.ResponseWriter, r *http.Request) {
 
 func (h *Hub) handleDeviceLookup(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
+	if !h.allowPairingRate(r) {
+		writeJSONError(w, http.StatusTooManyRequests, "rate_limited", "too many lookup requests", true)
+		return
+	}
 	info, err := h.pairing.LookupByUserCode(r.URL.Query().Get("code"))
 	if err != nil {
 		switch {
@@ -181,6 +246,8 @@ func (h *Hub) handleDeviceLookup(w http.ResponseWriter, r *http.Request) {
 			writeJSONError(w, http.StatusGone, "expired_token", err.Error(), false)
 		case errors.Is(err, ErrPairingUsed):
 			writeJSONError(w, http.StatusConflict, "already_approved", err.Error(), false)
+		case errors.Is(err, ErrTooManyTokens):
+			writeJSONError(w, http.StatusTooManyRequests, "too_many_tokens", err.Error(), true)
 		default:
 			writeJSONError(w, http.StatusInternalServerError, "lookup_failed", err.Error(), true)
 		}
@@ -192,6 +259,10 @@ func (h *Hub) handleDeviceLookup(w http.ResponseWriter, r *http.Request) {
 func (h *Hub) handleDeviceApprove(w http.ResponseWriter, r *http.Request) {
 	if !isStrictSameOrigin(r) {
 		writeJSONError(w, http.StatusForbidden, "origin_forbidden", "same-origin approval required", false)
+		return
+	}
+	if !h.allowPairingRate(r) {
+		writeJSONError(w, http.StatusTooManyRequests, "rate_limited", "too many approval requests", true)
 		return
 	}
 
@@ -218,6 +289,8 @@ func (h *Hub) handleDeviceApprove(w http.ResponseWriter, r *http.Request) {
 			writeJSONError(w, http.StatusGone, "expired_token", err.Error(), false)
 		case errors.Is(err, ErrPairingUsed):
 			writeJSONError(w, http.StatusConflict, "already_approved", err.Error(), false)
+		case errors.Is(err, ErrTooManyTokens):
+			writeJSONError(w, http.StatusTooManyRequests, "too_many_tokens", err.Error(), true)
 		default:
 			writeJSONError(w, http.StatusInternalServerError, "approve_failed", err.Error(), true)
 		}
@@ -273,10 +346,20 @@ func (h *Hub) handleIngestWS(w http.ResponseWriter, r *http.Request) {
 	if grant != nil {
 		hello.Meta.Broadcaster = grant.Broadcaster
 		hello.Meta.StreamID = grant.StreamID
+		if grant.MUD != "" {
+			hello.Meta.MUD = grant.MUD
+		}
+		if grant.Character != "" {
+			hello.Meta.Character = grant.Character
+		}
 	}
 
-	welcome, err := h.RegisterStream(hello)
+	welcome, err := h.RegisterStreamAuth(hello, grant != nil)
 	if err != nil {
+		if errors.Is(err, ErrUnauthorized) {
+			_ = writeWSError(ctx, conn, "unauthorized", err.Error(), false)
+			return
+		}
 		_ = writeWSError(ctx, conn, "invalid_hello", err.Error(), false)
 		return
 	}
@@ -341,12 +424,20 @@ func (h *Hub) handleIngestBatch(w http.ResponseWriter, r *http.Request) {
 		if req.Hello != nil {
 			req.Hello.Meta.Broadcaster = grant.Broadcaster
 			req.Hello.Meta.StreamID = grant.StreamID
+			if grant.MUD != "" {
+				req.Hello.Meta.MUD = grant.MUD
+			}
+			if grant.Character != "" {
+				req.Hello.Meta.Character = grant.Character
+			}
 		}
 	}
 
-	ack, err := h.IngestBatch(req)
+	ack, err := h.IngestBatchAuth(req, grant != nil)
 	if err != nil {
 		switch {
+		case errors.Is(err, ErrUnauthorized):
+			writeJSONError(w, http.StatusUnauthorized, "unauthorized", err.Error(), false)
 		case errors.Is(err, ErrStreamNotFound):
 			writeJSONError(w, http.StatusNotFound, "stream_not_found", err.Error(), false)
 		case errors.Is(err, ErrFrameTooLarge):

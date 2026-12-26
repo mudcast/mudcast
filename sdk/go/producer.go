@@ -26,6 +26,8 @@ type Producer struct {
 	lastEmit   time.Time
 	closed     bool
 	readCancel context.CancelFunc
+	doneCh     chan struct{}
+	readErr    error
 }
 
 // DialWS connects to a MUDcast hub WebSocket ingest endpoint and completes the Hello/Welcome handshake.
@@ -117,17 +119,67 @@ func DialWSWithToken(ctx context.Context, ingestURL, bearerToken string, meta St
 		welcome:    reply.WelcomeMessage,
 		lastEmit:   time.Now(),
 		readCancel: readCancel,
+		doneCh:     make(chan struct{}),
 	}
 	go p.readLoop(readCtx)
+	go p.heartbeatLoop(readCtx)
 	return p, nil
 }
 
 func (p *Producer) readLoop(ctx context.Context) {
+	defer close(p.doneCh)
 	for {
 		if _, _, err := p.conn.Read(ctx); err != nil {
+			p.mu.Lock()
+			if !p.closed {
+				p.readErr = err
+			}
+			p.mu.Unlock()
 			return
 		}
 	}
+}
+
+func (p *Producer) heartbeatLoop(ctx context.Context) {
+	sec := p.welcome.HeartbeatSec
+	if sec <= 0 {
+		sec = 15
+	}
+	ticker := time.NewTicker(time.Duration(sec) * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-p.doneCh:
+			return
+		case <-ticker.C:
+			p.mu.Lock()
+			closed := p.closed
+			var err error
+			if !closed {
+				pingCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+				err = wsjson.Write(pingCtx, p.conn, IngestEnvelope{Type: "ping"})
+				cancel()
+			}
+			p.mu.Unlock()
+			if closed || err != nil {
+				return
+			}
+		}
+	}
+}
+
+// Done is closed when the producer's underlying WebSocket connection exits.
+func (p *Producer) Done() <-chan struct{} {
+	return p.doneCh
+}
+
+// Err returns the read error that ended the connection, if it did not close cleanly.
+func (p *Producer) Err() error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.readErr
 }
 
 // Welcome returns the handshake response from the hub.

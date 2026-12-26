@@ -32,7 +32,27 @@ var (
 	ErrPairingExpired     = errors.New("hub: pairing code expired")
 	ErrPairingUsed        = errors.New("hub: pairing code already approved")
 	ErrInvalidBroadcaster = errors.New("hub: broadcaster handle is required")
+	ErrTooManyPending     = errors.New("hub: too many pending pairing codes")
+	ErrTooManyTokens      = errors.New("hub: too many active ingest tokens")
 )
+
+func sanitizePairingText(s string, maxLen int) string {
+	s = strings.TrimSpace(s)
+	var b strings.Builder
+	b.Grow(len(s))
+	n := 0
+	for _, r := range s {
+		if r < 0x20 || r == 0x7f {
+			continue
+		}
+		if n >= maxLen {
+			break
+		}
+		b.WriteRune(r)
+		n++
+	}
+	return strings.TrimSpace(b.String())
+}
 
 // IngestGrant represents the authenticated identity bound to a minted Bearer ingest token.
 type IngestGrant struct {
@@ -96,16 +116,22 @@ func (s *PairingStore) now() time.Time {
 }
 
 // Create generates a new RFC 8628 device authorization entry, evicting expired codes and
-// enforcing the pending-code cap against DoS.
-func (s *PairingStore) Create(req mudcast.DeviceCodeRequest, baseURL string) mudcast.DeviceCodeResponse {
+// refusing new codes with ErrTooManyPending if the pending cap is reached.
+func (s *PairingStore) Create(req mudcast.DeviceCodeRequest, baseURL string) (mudcast.DeviceCodeResponse, error) {
+	req.MUD = sanitizePairingText(req.MUD, 128)
+	req.MUDName = sanitizePairingText(req.MUDName, 128)
+	req.Character = sanitizePairingText(req.Character, 64)
+	req.Title = sanitizePairingText(req.Title, 200)
+	req.BroadcasterType = sanitizePairingText(req.BroadcasterType, 16)
+
 	now := s.now()
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	s.evictExpiredDevicesLocked(now)
-	for len(s.byDevice) >= maxPendingDeviceCodes {
-		s.evictOldestDeviceLocked()
+	if len(s.byDevice) >= maxPendingDeviceCodes {
+		return mudcast.DeviceCodeResponse{}, ErrTooManyPending
 	}
 
 	deviceCode := randomHex(deviceCodeBytes)
@@ -140,7 +166,7 @@ func (s *PairingStore) Create(req mudcast.DeviceCodeRequest, baseURL string) mud
 		VerificationURIComplete: verificationURIComplete,
 		ExpiresIn:               int(deviceCodeTTL / time.Second),
 		Interval:                devicePollIntervalSec,
-	}
+	}, nil
 }
 
 // LookupByUserCode returns safe display details for a pending user code.
@@ -185,7 +211,7 @@ func (s *PairingStore) LookupByUserCode(userCode string) (DeviceLookupInfo, erro
 // Approve approves a pending user code exactly once and mints a Bearer ingest token bound
 // to (broadcaster, streamID, mud, character) with a 24-hour TTL.
 func (s *PairingStore) Approve(userCode, broadcaster string) (string, error) {
-	handle := strings.TrimSpace(broadcaster)
+	handle := sanitizePairingText(broadcaster, 64)
 	if handle == "" {
 		return "", ErrInvalidBroadcaster
 	}
@@ -212,8 +238,8 @@ func (s *PairingStore) Approve(userCode, broadcaster string) (string, error) {
 	}
 
 	s.evictExpiredTokensLocked(now)
-	for len(s.tokens) >= maxActiveIngestTokens {
-		s.evictOldestTokenLocked()
+	if len(s.tokens) >= maxActiveIngestTokens {
+		return "", ErrTooManyTokens
 	}
 
 	token := ingestTokenPrefix + randomHex(ingestTokenBytes)

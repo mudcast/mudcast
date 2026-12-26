@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"sort"
 	"strings"
 	"sync"
@@ -45,6 +46,7 @@ var (
 	ErrFrameTooLarge  = errors.New("hub: frame payload exceeds max frame bytes")
 	ErrInvalidHello   = errors.New("hub: invalid hello metadata")
 	ErrStaleSession   = errors.New("hub: stale or mismatched producer session")
+	ErrUnauthorized   = errors.New("hub: unauthorized to modify authenticated stream")
 )
 
 // Config configures a Hub instance.
@@ -55,6 +57,8 @@ type Config struct {
 	AllowDevVerified bool
 	// RequireAuth requires a valid Bearer ingest token on /v1/ingest and /v1/ingest/batch.
 	RequireAuth bool
+	// PublicBaseURL, when set, is used for verification_uri and WatchURL instead of request Host headers.
+	PublicBaseURL string
 	// WebDir is the static directory served at /.
 	WebDir string
 	// PackagesDir is the static directory served at /packages/.
@@ -104,6 +108,7 @@ type stream struct {
 
 	// Ingest-only state (never exposed directly to consumers).
 	activeSessionID  string
+	authBound        bool
 	ingestDelay      int
 	lastPublishAt    time.Time
 	pending          []pendingFrame
@@ -136,11 +141,19 @@ type Hub struct {
 	minDelaySec      int
 	AllowDevVerified bool
 	requireAuth      bool
+	publicBaseURL    string
 	webDir           string
 	packagesDir      string
 	pairing          *PairingStore
+	rateMu           sync.Mutex
+	rateBuckets      map[string]*ipRateBucket
 	streams          map[string]*stream
 	nextViewerID     uint64
+}
+
+type ipRateBucket struct {
+	tokens   float64
+	lastSeen time.Time
 }
 
 // New creates a new Hub with the provided configuration.
@@ -155,9 +168,11 @@ func New(cfg Config) *Hub {
 		minDelaySec:      minDelay,
 		AllowDevVerified: cfg.AllowDevVerified,
 		requireAuth:      cfg.RequireAuth,
+		publicBaseURL:    strings.TrimRight(strings.TrimSpace(cfg.PublicBaseURL), "/"),
 		webDir:           cfg.WebDir,
 		packagesDir:      cfg.PackagesDir,
 		pairing:          NewPairingStore(nowFn),
+		rateBuckets:      make(map[string]*ipRateBucket),
 		streams:          make(map[string]*stream),
 	}
 }
@@ -167,8 +182,14 @@ func (h *Hub) Pairing() *PairingStore {
 	return h.pairing
 }
 
-// RegisterStream creates or resumes a stream from a producer HelloMessage and returns the WelcomeMessage.
+// RegisterStream creates or resumes an unauthenticated stream from a producer HelloMessage.
 func (h *Hub) RegisterStream(hello mudcast.HelloMessage) (mudcast.WelcomeMessage, error) {
+	return h.RegisterStreamAuth(hello, false)
+}
+
+// RegisterStreamAuth creates or resumes a stream, marking it authBound when authenticated via Bearer token.
+// An unauthenticated caller may never clobber or resume an existing authBound stream.
+func (h *Hub) RegisterStreamAuth(hello mudcast.HelloMessage, authBound bool) (mudcast.WelcomeMessage, error) {
 	meta := normalizeMeta(hello.Meta, h.nowFn().UTC())
 	if meta.StreamID == "" {
 		return mudcast.WelcomeMessage{}, ErrInvalidHello
@@ -189,8 +210,12 @@ func (h *Hub) RegisterStream(hello mudcast.HelloMessage) (mudcast.WelcomeMessage
 
 	var welcomeDelay int
 	s, exists := h.streams[meta.StreamID]
+	if exists && s.authBound && !authBound {
+		return mudcast.WelcomeMessage{}, ErrUnauthorized
+	}
 	if !exists {
 		s = newStream(meta, effDelay, now)
+		s.authBound = authBound
 		h.streams[meta.StreamID] = s
 		welcomeDelay = s.ingestDelay
 	} else {
@@ -199,6 +224,9 @@ func (h *Hub) RegisterStream(hello mudcast.HelloMessage) (mudcast.WelcomeMessage
 			// Do not overwrite published meta/effectiveDelay/state at t_now; update ingest-only state
 			// and enqueue a delayed status frame so resumed state crosses t_pub in order.
 			s.activeSessionID = meta.SessionID
+			if authBound {
+				s.authBound = true
+			}
 			s.ingestDelay = effDelay
 			s.exitPending = false
 			if s.ingestDelay > 0 || len(s.pending) > 0 {
@@ -212,6 +240,7 @@ func (h *Hub) RegisterStream(hello mudcast.HelloMessage) (mudcast.WelcomeMessage
 			// New broadcast session on the same stream_id: keep connected viewers and resync them.
 			existingViewers := s.viewers
 			s = newStream(meta, effDelay, now)
+			s.authBound = authBound
 			s.viewers = existingViewers
 			h.streams[meta.StreamID] = s
 			snap := s.initSnapshotLocked(now)
@@ -220,13 +249,18 @@ func (h *Hub) RegisterStream(hello mudcast.HelloMessage) (mudcast.WelcomeMessage
 		}
 	}
 
+	watchURL := "/?stream=" + url.QueryEscape(meta.StreamID)
+	if h.publicBaseURL != "" {
+		watchURL = h.publicBaseURL + watchURL
+	}
+
 	return mudcast.WelcomeMessage{
 		Type:             "welcome",
 		Protocol:         mudcast.ProtocolVersion,
 		StreamID:         meta.StreamID,
 		SessionID:        meta.SessionID,
 		EffectiveDelay:   welcomeDelay,
-		WatchURL:         "/v1/watch/" + meta.StreamID,
+		WatchURL:         watchURL,
 		MaxFrameBytes:    mudcast.MaxFrameBytes,
 		HeartbeatSec:     15,
 		AcceptedProfiles: cloneStrings(meta.Capabilities.Profiles),
@@ -255,8 +289,13 @@ func (h *Hub) IngestFrame(streamID, sessionID string, f mudcast.Frame) (bool, bo
 	return accepted, dedup, nil
 }
 
-// IngestBatch atomically processes an idempotent HTTP batch request.
+// IngestBatch atomically processes an idempotent HTTP batch request (unauthenticated wrapper).
 func (h *Hub) IngestBatch(req mudcast.BatchRequest) (mudcast.BatchAck, error) {
+	return h.IngestBatchAuth(req, false)
+}
+
+// IngestBatchAuth atomically processes an idempotent HTTP batch request with authBound protection.
+func (h *Hub) IngestBatchAuth(req mudcast.BatchRequest, authBound bool) (mudcast.BatchAck, error) {
 	for _, f := range req.Frames {
 		if len(f.Data) > mudcast.MaxFrameBytes {
 			return mudcast.BatchAck{}, ErrFrameTooLarge
@@ -276,6 +315,9 @@ func (h *Hub) IngestBatch(req mudcast.BatchRequest) (mudcast.BatchAck, error) {
 
 	now := h.nowFn().UTC()
 	s, exists := h.streams[streamID]
+	if exists && s.authBound && !authBound {
+		return mudcast.BatchAck{}, ErrUnauthorized
+	}
 	if req.Hello != nil {
 		meta := req.Hello.Meta
 		if meta.StreamID == "" {
@@ -295,6 +337,7 @@ func (h *Hub) IngestBatch(req mudcast.BatchRequest) (mudcast.BatchAck, error) {
 
 		if !exists {
 			s = newStream(meta, effDelay, now)
+			s.authBound = authBound
 			h.streams[streamID] = s
 			exists = true
 		} else {
@@ -302,12 +345,16 @@ func (h *Hub) IngestBatch(req mudcast.BatchRequest) (mudcast.BatchAck, error) {
 			if !isResume {
 				existingViewers := s.viewers
 				s = newStream(meta, effDelay, now)
+				s.authBound = authBound
 				s.viewers = existingViewers
 				h.streams[streamID] = s
 				snap := s.initSnapshotLocked(now)
 				s.broadcastLocked(mudcast.WatchEnvelope{Type: "init", Init: &snap})
 			} else {
 				s.activeSessionID = meta.SessionID
+				if authBound {
+					s.authBound = true
+				}
 				s.ingestDelay = effDelay
 				s.exitPending = false
 				if s.ingestDelay > 0 || len(s.pending) > 0 {

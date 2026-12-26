@@ -19,6 +19,7 @@ func main() {
 	minDelay := flag.Int("min-delay", 0, "Hub minimum enforced delay floor in seconds")
 	devAllowVerified := flag.Bool("dev-allow-verified", false, "Allow producers to self-assert capabilities.verified_mud (dev only)")
 	requireAuth := flag.Bool("require-auth", false, "Require Bearer token authentication on ingest endpoints")
+	publicURL := flag.String("public-url", "", "Public base URL for verification_uri and WatchURL (e.g. https://mudcast.org)")
 	webDir := flag.String("web-dir", "web", "Directory served at /")
 	packagesDir := flag.String("packages-dir", "packages", "Directory served at /packages/")
 	flag.Parse()
@@ -27,6 +28,7 @@ func main() {
 		MinDelaySec:      *minDelay,
 		AllowDevVerified: *devAllowVerified,
 		RequireAuth:      *requireAuth,
+		PublicBaseURL:    *publicURL,
 		WebDir:           *webDir,
 		PackagesDir:      *packagesDir,
 	})

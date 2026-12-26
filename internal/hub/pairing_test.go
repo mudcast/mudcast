@@ -236,7 +236,10 @@ func TestDevicePairingExpirationAndCap(t *testing.T) {
 	store := NewPairingStore(clk.Now)
 
 	// Expiration test.
-	dc := store.Create(mudcast.DeviceCodeRequest{MUD: "darkpawns.org", Character: "Frodo"}, "http://127.0.0.1:8787")
+	dc, err := store.Create(mudcast.DeviceCodeRequest{MUD: "darkpawns.org", Character: "Frodo"}, "http://127.0.0.1:8787")
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
 	clk.Advance(301 * time.Second)
 
 	if _, err := store.LookupByUserCode(dc.UserCode); !errors.Is(err, ErrPairingExpired) {
@@ -244,7 +247,10 @@ func TestDevicePairingExpirationAndCap(t *testing.T) {
 	}
 
 	// Recreate and verify Poll returns expired_token.
-	dc2 := store.Create(mudcast.DeviceCodeRequest{MUD: "darkpawns.org", Character: "Sam"}, "http://127.0.0.1:8787")
+	dc2, err := store.Create(mudcast.DeviceCodeRequest{MUD: "darkpawns.org", Character: "Sam"}, "http://127.0.0.1:8787")
+	if err != nil {
+		t.Fatalf("Create dc2: %v", err)
+	}
 	clk.Advance(301 * time.Second)
 	pollResp, status := store.Poll(dc2.DeviceCode)
 	if status != http.StatusBadRequest || pollResp.Error != "expired_token" {
@@ -252,29 +258,34 @@ func TestDevicePairingExpirationAndCap(t *testing.T) {
 	}
 
 	// Approve on expired code returns ErrPairingExpired.
-	dc3 := store.Create(mudcast.DeviceCodeRequest{MUD: "darkpawns.org", Character: "Merry"}, "http://127.0.0.1:8787")
+	dc3, err := store.Create(mudcast.DeviceCodeRequest{MUD: "darkpawns.org", Character: "Merry"}, "http://127.0.0.1:8787")
+	if err != nil {
+		t.Fatalf("Create dc3: %v", err)
+	}
 	clk.Advance(301 * time.Second)
 	if _, err := store.Approve(dc3.UserCode, "zax"); !errors.Is(err, ErrPairingExpired) {
 		t.Fatalf("expected ErrPairingExpired on approve, got %v", err)
 	}
 
-	// Pending-code cap test (max 1024).
-	for i := 0; i < maxPendingDeviceCodes+50; i++ {
-		store.Create(mudcast.DeviceCodeRequest{MUD: "darkpawns.org"}, "http://127.0.0.1:8787")
+	// Pending-code cap test (max 1024 returns ErrTooManyPending instead of evicting live codes).
+	for i := 0; i < maxPendingDeviceCodes; i++ {
+		if _, err := store.Create(mudcast.DeviceCodeRequest{MUD: "darkpawns.org"}, "http://127.0.0.1:8787"); err != nil {
+			t.Fatalf("Create #%d unexpected error: %v", i, err)
+		}
 	}
-	store.mu.Lock()
-	deviceCount := len(store.byDevice)
-	userCount := len(store.byUser)
-	store.mu.Unlock()
-	if deviceCount > maxPendingDeviceCodes || userCount > maxPendingDeviceCodes {
-		t.Fatalf("store exceeded cap %d: byDevice=%d byUser=%d", maxPendingDeviceCodes, deviceCount, userCount)
+	if _, err := store.Create(mudcast.DeviceCodeRequest{MUD: "darkpawns.org"}, "http://127.0.0.1:8787"); !errors.Is(err, ErrTooManyPending) {
+		t.Fatalf("expected ErrTooManyPending at cap, got %v", err)
 	}
 
-	// Verify user code charset excludes ambiguous chars (0, 1, I, O).
+	// Advance clock past TTL so expired codes are purged, then verify unambiguous charset.
+	clk.Advance(301 * time.Second)
 	for i := 0; i < 100; i++ {
-		c := store.Create(mudcast.DeviceCodeRequest{}, "http://127.0.0.1:8787").UserCode
-		if strings.ContainsAny(c, "01IO") {
-			t.Fatalf("user code %q contains ambiguous character", c)
+		c, err := store.Create(mudcast.DeviceCodeRequest{}, "http://127.0.0.1:8787")
+		if err != nil {
+			t.Fatalf("Create charset #%d: %v", i, err)
+		}
+		if strings.ContainsAny(c.UserCode, "01IO") {
+			t.Fatalf("user code %q contains ambiguous character", c.UserCode)
 		}
 	}
 }
@@ -286,11 +297,14 @@ func TestBatchAuthEnforcementAndBinding(t *testing.T) {
 	defer srv.Close()
 
 	// Create and approve a device code so we have a valid Bearer token.
-	dc := h.Pairing().Create(mudcast.DeviceCodeRequest{
+	dc, err := h.Pairing().Create(mudcast.DeviceCodeRequest{
 		MUD:       "darkpawns.org",
 		Character: "Pippin",
 		Title:     "Batch test",
 	}, srv.URL)
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
 	streamID, err := h.Pairing().Approve(dc.UserCode, "zax")
 	if err != nil {
 		t.Fatalf("Approve: %v", err)

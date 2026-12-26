@@ -46,10 +46,24 @@ type DeviceTokenResponse struct {
 	ErrorDescription string `json:"error_description,omitempty"`
 }
 
+var defaultPairingHTTPClient = &http.Client{
+	CheckRedirect: func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	},
+}
+
+func truncateErrSnippet(raw []byte) string {
+	s := strings.TrimSpace(string(raw))
+	if len(s) > 160 {
+		return s[:160] + "..."
+	}
+	return s
+}
+
 // RequestDeviceCode starts an RFC 8628 device pairing flow against hubBaseURL.
 func RequestDeviceCode(ctx context.Context, client *http.Client, hubBaseURL string, req DeviceCodeRequest) (*DeviceCodeResponse, error) {
 	if client == nil {
-		client = http.DefaultClient
+		client = defaultPairingHTTPClient
 	}
 	base := strings.TrimRight(strings.TrimSpace(hubBaseURL), "/")
 	if base == "" {
@@ -75,7 +89,7 @@ func RequestDeviceCode(ctx context.Context, client *http.Client, hubBaseURL stri
 
 	if resp.StatusCode != http.StatusOK {
 		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return nil, fmt.Errorf("mudcast: device code status %d: %s", resp.StatusCode, strings.TrimSpace(string(msg)))
+		return nil, fmt.Errorf("mudcast: device code status %d: %s", resp.StatusCode, truncateErrSnippet(msg))
 	}
 
 	var out DeviceCodeResponse
@@ -91,7 +105,7 @@ func RequestDeviceCode(ctx context.Context, client *http.Client, hubBaseURL stri
 // can inspect resp.Error and poll cleanly.
 func PollDeviceToken(ctx context.Context, client *http.Client, hubBaseURL, deviceCode string) (*DeviceTokenResponse, error) {
 	if client == nil {
-		client = http.DefaultClient
+		client = defaultPairingHTTPClient
 	}
 	base := strings.TrimRight(strings.TrimSpace(hubBaseURL), "/")
 	if base == "" {
@@ -136,9 +150,9 @@ func PollDeviceToken(ctx context.Context, client *http.Client, hubBaseURL, devic
 		if err := json.Unmarshal(raw, &out); err == nil && out.Error != "" {
 			return &out, nil
 		}
-		return nil, fmt.Errorf("mudcast: device token status 400: %s", strings.TrimSpace(string(raw)))
+		return nil, fmt.Errorf("mudcast: device token status 400: %s", truncateErrSnippet(raw))
 
 	default:
-		return nil, fmt.Errorf("mudcast: device token status %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+		return nil, fmt.Errorf("mudcast: device token status %d: %s", resp.StatusCode, truncateErrSnippet(raw))
 	}
 }
