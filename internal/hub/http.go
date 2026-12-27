@@ -39,8 +39,11 @@ func (h *Hub) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/muds/verify", h.handleVerifyMUD)
 	mux.HandleFunc("GET /v1/clips", h.handleListClips)
 	mux.HandleFunc("GET /v1/clips/{id}/card.svg", h.handleGetClipCardSVG)
+	mux.HandleFunc("GET /v1/clips/{id}/card.png", h.handleGetClipCardPNG)
 	mux.HandleFunc("GET /v1/clips/{file}", h.handleGetClipMcast)
 	mux.HandleFunc("GET /clip/{id}", h.handleClipPage)
+	mux.HandleFunc("GET /live/{handle}", h.handleLiveHandle)
+	mux.HandleFunc("GET /m/{slug}", h.handleMudSlug)
 	mux.HandleFunc("POST /v1/device/code", h.handleDeviceCode)
 	mux.HandleFunc("POST /v1/device/token", h.handleDeviceToken)
 	mux.HandleFunc("GET /v1/device/lookup", h.handleDeviceLookup)
@@ -59,6 +62,13 @@ func (h *Hub) Handler() http.Handler {
 	}
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if (r.Method == http.MethodGet || r.Method == http.MethodHead) && strings.HasPrefix(r.URL.Path, "/@") {
+			handle := r.URL.Path[2:]
+			if handle != "" && !strings.Contains(handle, "/") {
+				h.redirectLiveHandle(w, r, handle)
+				return
+			}
+		}
 		if isPublicCORSRequest(r) {
 			w.Header().Set("Access-Control-Allow-Origin", "*")
 			w.Header().Set("Access-Control-Allow-Methods", "GET, OPTIONS")
@@ -610,6 +620,35 @@ func (h *Hub) handleWatchWS(w http.ResponseWriter, r *http.Request) {
 
 func (h *Hub) handleStreams(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, h.Streams())
+}
+
+func (h *Hub) handleLiveHandle(w http.ResponseWriter, r *http.Request) {
+	h.redirectLiveHandle(w, r, r.PathValue("handle"))
+}
+
+func (h *Hub) redirectLiveHandle(w http.ResponseWriter, r *http.Request, handle string) {
+	handle = strings.TrimSpace(handle)
+	if handle != "" {
+		for _, s := range h.Streams() {
+			if s.State != "live" {
+				continue
+			}
+			if strings.EqualFold(s.Broadcaster, handle) || strings.EqualFold(s.Character, handle) {
+				http.Redirect(w, r, "/?stream="+url.QueryEscape(s.StreamID), http.StatusFound)
+				return
+			}
+		}
+	}
+	http.Redirect(w, r, "/", http.StatusFound)
+}
+
+func (h *Hub) handleMudSlug(w http.ResponseWriter, r *http.Request) {
+	slug := strings.TrimSpace(r.PathValue("slug"))
+	if slug == "" {
+		http.Redirect(w, r, "/", http.StatusFound)
+		return
+	}
+	http.Redirect(w, r, "/?mud="+url.QueryEscape(slug), http.StatusFound)
 }
 
 func (h *Hub) handleClipMcast(w http.ResponseWriter, r *http.Request) {

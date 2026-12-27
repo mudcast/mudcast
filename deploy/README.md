@@ -46,6 +46,17 @@ sudo systemctl reload caddy
 
 Persistent directory data (`directory.json`) and saved `.mcast` clips live in `/var/lib/mudcast` (managed automatically by systemd `StateDirectory=mudcast`).
 
+### Resource Isolation & Cloudflare Tunnel / Proxy
+
+`deploy/mudcast-server.service` runs under systemd cgroup v2 resource limits (`MemoryMax=512M`, `CPUQuota=50%`, `Nice=10`) so a burst of viewers or clip renders cannot starve co-located MUD servers on the same VPS.
+
+When placing `mudcast-server` behind **Cloudflare Tunnel (`cloudflared`)** or a **Cloudflare proxied (orange-cloud) DNS record**:
+
+1. Keep `mudcast-server` bound to loopback (`-addr 127.0.0.1:8787`) and point `cloudflared` (or Caddy) at `http://127.0.0.1:8787`.
+2. Ensure WebSockets are enabled in your Cloudflare zone (enabled by default) and that `X-Forwarded-Proto: https` is forwarded so OAuth cookies and redirect URIs resolve to `https://`.
+3. Set `-public-url https://your-domain.example` so `/clip/{id}` OpenGraph PNG cards (`/v1/clips/{id}/card.png`) and RFC 8628 device pairing URLs always advertise your public HTTPS origin.
+4. Optionally configure outbound `stream.live` and `clip.created` webhooks (fired strictly at `t_pub`) via `-webhooks-file /etc/mudcast/webhooks.json` or `MUDCAST_DISCORD_WEBHOOK_URL` (plus optional `MUDCAST_DISCORD_LIVE_URL_TEMPLATE`) in `/etc/mudcast/mudcast.env`.
+
 ---
 
 ## 2. Container Deployment (Docker / OCI)

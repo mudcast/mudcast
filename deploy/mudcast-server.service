@@ -26,6 +26,11 @@ RestartSec=5s
 TimeoutStopSec=15s
 LimitNOFILE=65536
 
+# Resource isolation (cgroup v2)
+MemoryMax=512M
+CPUQuota=50%
+Nice=10
+
 # Hardening
 NoNewPrivileges=yes
 ProtectSystem=strict

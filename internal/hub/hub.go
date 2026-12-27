@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/url"
 	"sort"
 	"strings"
@@ -78,6 +79,10 @@ type Config struct {
 	Directory directory.Store
 	// ClipsDir is the filesystem directory where saved .mcast clips are stored.
 	ClipsDir string
+	// Webhooks configures outbound HTTP webhooks for stream.live and clip.created events.
+	Webhooks []WebhookConfig
+	// WebhookHTTPClient overrides the HTTP client used for webhook delivery (defaults to a 5s timeout client).
+	WebhookHTTPClient *http.Client
 	// Now returns the current clock time. Defaults to time.Now when nil.
 	Now func() time.Time
 }
@@ -146,6 +151,7 @@ type stream struct {
 	recentAgent       []mudcast.AgentTracePayload
 	publishedFrames   []mudcast.Frame
 	publishedBytes    int
+	liveWebhookSent   bool
 
 	viewers map[uint64]*Viewer
 }
@@ -171,6 +177,7 @@ type Hub struct {
 	auth             *auth.Manager
 	directory        directory.Store
 	clipsDir         string
+	webhooks         *webhookDispatcher
 	pairing          *PairingStore
 	rateMu           sync.Mutex
 	rateBuckets      map[string]*ipRateBucket
@@ -209,6 +216,7 @@ func New(cfg Config) *Hub {
 		auth:             cfg.Auth,
 		directory:        cfg.Directory,
 		clipsDir:         cfg.ClipsDir,
+		webhooks:         newWebhookDispatcher(cfg.Webhooks, cfg.WebhookHTTPClient),
 		pairing:          NewPairingStore(nowFn),
 		rateBuckets:      make(map[string]*ipRateBucket),
 		streams:          make(map[string]*stream),
@@ -491,11 +499,25 @@ func (h *Hub) MarkProducerDisconnected(streamID, sessionID string) {
 func (h *Hub) Flush(now time.Time) {
 	now = now.UTC()
 
-	h.mu.Lock()
-	defer h.mu.Unlock()
+	var liveEvents []mudcast.StreamSummary
+	var publicBaseURL string
 
+	h.mu.Lock()
+	publicBaseURL = h.publicBaseURL
 	for _, s := range h.streams {
 		s.flushLocked(now, max(h.minDelaySec, s.minDelaySec))
+		if h.webhooks != nil && !s.liveWebhookSent && s.state == "live" && s.mask != mudcast.MaskBlackout {
+			delayElapsed := s.effectiveDelay == 0 || !now.Before(s.meta.StartedAt.Add(time.Duration(s.effectiveDelay)*time.Second))
+			if delayElapsed || len(s.publishedFrames) > 0 {
+				s.liveWebhookSent = true
+				liveEvents = append(liveEvents, s.summaryLocked())
+			}
+		}
+	}
+	h.mu.Unlock()
+
+	for _, ev := range liveEvents {
+		h.webhooks.EmitStreamLive(ev, publicBaseURL, now)
 	}
 }
 
@@ -601,31 +623,7 @@ func (h *Hub) Streams() []mudcast.StreamSummary {
 
 	out := make([]mudcast.StreamSummary, 0, len(h.streams))
 	for _, s := range h.streams {
-		roomName := s.roomName
-		zoneName := s.zoneName
-		if s.mask == mudcast.MaskMap || s.mask == mudcast.MaskBlackout {
-			roomName = ""
-			zoneName = ""
-		}
-		out = append(out, mudcast.StreamSummary{
-			StreamID:        s.meta.StreamID,
-			Slug:            s.meta.Slug,
-			Title:           s.meta.Title,
-			MUD:             s.meta.MUD,
-			MUDName:         s.meta.MUDName,
-			PlayURL:         s.meta.PlayURL,
-			Broadcaster:     s.meta.Broadcaster,
-			BroadcasterType: s.meta.BroadcasterType,
-			Character:       s.meta.Character,
-			Agent:           cloneAgentMeta(s.meta.Agent),
-			Capabilities:    cloneCapabilities(s.meta.Capabilities),
-			EffectiveDelay:  s.effectiveDelay,
-			State:           s.state,
-			ViewerCount:     len(s.viewers),
-			RoomName:        roomName,
-			ZoneName:        zoneName,
-			StartedAt:       s.meta.StartedAt,
-		})
+		out = append(out, s.summaryLocked())
 	}
 
 	sort.Slice(out, func(i, j int) bool {
@@ -635,6 +633,34 @@ func (h *Hub) Streams() []mudcast.StreamSummary {
 		return out[i].StreamID < out[j].StreamID
 	})
 	return out
+}
+
+func (s *stream) summaryLocked() mudcast.StreamSummary {
+	roomName := s.roomName
+	zoneName := s.zoneName
+	if s.mask == mudcast.MaskMap || s.mask == mudcast.MaskBlackout {
+		roomName = ""
+		zoneName = ""
+	}
+	return mudcast.StreamSummary{
+		StreamID:        s.meta.StreamID,
+		Slug:            s.meta.Slug,
+		Title:           s.meta.Title,
+		MUD:             s.meta.MUD,
+		MUDName:         s.meta.MUDName,
+		PlayURL:         s.meta.PlayURL,
+		Broadcaster:     s.meta.Broadcaster,
+		BroadcasterType: s.meta.BroadcasterType,
+		Character:       s.meta.Character,
+		Agent:           cloneAgentMeta(s.meta.Agent),
+		Capabilities:    cloneCapabilities(s.meta.Capabilities),
+		EffectiveDelay:  s.effectiveDelay,
+		State:           s.state,
+		ViewerCount:     len(s.viewers),
+		RoomName:        roomName,
+		ZoneName:        zoneName,
+		StartedAt:       s.meta.StartedAt,
+	}
 }
 
 // ExportClip returns the .mcast header and published (<= t_pub) frames for streamID.

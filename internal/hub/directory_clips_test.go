@@ -262,7 +262,7 @@ func TestShareableClipsOGPageSVGCardAndSecurity(t *testing.T) {
 		t.Fatalf("SVG card missing escaped text or AI badge:\n%s", svg)
 	}
 
-	// 6. GET /clip/{id} serves OG HTML with absolute card.svg URL and escaped title.
+	// 6. GET /clip/{id} serves OG HTML with absolute card.png URL and escaped title.
 	pageResp, err := srv.Client().Get(srv.URL + created.ClipURL)
 	if err != nil {
 		t.Fatalf("GET /clip/{id}: %v", err)
@@ -276,7 +276,7 @@ func TestShareableClipsOGPageSVGCardAndSecurity(t *testing.T) {
 	if strings.Contains(page, "<script>x</script>") {
 		t.Fatalf("clip HTML page contained unescaped <script> tag")
 	}
-	wantOGImage := `content="https://mudcast.org/v1/clips/` + created.ClipID + `/card.svg"`
+	wantOGImage := `content="https://mudcast.org/v1/clips/` + created.ClipID + `/card.png"`
 	if !strings.Contains(page, wantOGImage) {
 		t.Fatalf("clip HTML missing expected og:image %s", wantOGImage)
 	}

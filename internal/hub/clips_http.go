@@ -145,12 +145,24 @@ func (h *Hub) handleCreateClip(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if h.webhooks != nil {
+		baseURL := h.baseURLForRequest(r)
+		h.webhooks.EmitClipCreated(
+			rec,
+			header.MUDName,
+			baseURL+"/clip/"+clipID,
+			baseURL+"/v1/clips/"+clipID+"/card.png",
+			rec.CreatedAt,
+		)
+	}
+
 	writeJSON(w, http.StatusCreated, map[string]any{
-		"clip_id":   clipID,
-		"clip_url":  "/clip/" + clipID,
-		"mcast_url": "/v1/clips/" + clipID + ".mcast",
-		"card_url":  "/v1/clips/" + clipID + "/card.svg",
-		"record":    rec,
+		"clip_id":      clipID,
+		"clip_url":     "/clip/" + clipID,
+		"mcast_url":    "/v1/clips/" + clipID + ".mcast",
+		"card_url":     "/v1/clips/" + clipID + "/card.svg",
+		"card_png_url": "/v1/clips/" + clipID + "/card.png",
+		"record":       rec,
 	})
 }
 
@@ -253,7 +265,7 @@ func (h *Hub) handleClipPage(w http.ResponseWriter, r *http.Request) {
 
 	baseURL := h.baseURLForRequest(r)
 	clipURL := baseURL + "/clip/" + id
-	cardURL := baseURL + "/v1/clips/" + id + "/card.svg"
+	cardURL := baseURL + "/v1/clips/" + id + "/card.png"
 	mcastURL := "/v1/clips/" + id + ".mcast"
 
 	page := fmt.Sprintf(`<!doctype html>

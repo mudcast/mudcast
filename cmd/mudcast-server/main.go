@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"flag"
 	"log"
@@ -29,6 +30,7 @@ func main() {
 	packagesDir := flag.String("packages-dir", "packages", "Directory served at /packages/")
 	dataDir := flag.String("data-dir", "data", "Directory for persistent directory store and saved clips")
 	msspInterval := flag.Duration("mssp-interval", 15*time.Minute, "Interval for background Telnet MSSP crawling (0 disables)")
+	webhooksFile := flag.String("webhooks-file", "", "Optional JSON file containing an array of outbound webhook configs")
 	flag.Parse()
 
 	dirStore, err := directory.OpenFileStore(filepath.Join(*dataDir, "directory.json"))
@@ -49,6 +51,11 @@ func main() {
 		log.Fatalf("configure oauth: %v", err)
 	}
 
+	webhooks, err := loadWebhooks(*webhooksFile)
+	if err != nil {
+		log.Fatalf("load webhooks: %v", err)
+	}
+
 	h := hub.New(hub.Config{
 		MinDelaySec:      *minDelay,
 		AllowDevVerified: *devAllowVerified,
@@ -59,6 +66,7 @@ func main() {
 		Auth:             authMgr,
 		Directory:        dirStore,
 		ClipsDir:         clipsDir,
+		Webhooks:         webhooks,
 	})
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -96,8 +104,8 @@ func main() {
 			providers = authMgr.EnabledProviders()
 		}
 		log.Printf(
-			"mudcast-server listening on http://%s (min-delay=%ds require-auth=%v oauth=%v data=%s mssp=%s)",
-			*addr, *minDelay, *requireAuth, providers, *dataDir, *msspInterval,
+			"mudcast-server listening on http://%s (min-delay=%ds require-auth=%v oauth=%v webhooks=%d data=%s mssp=%s)",
+			*addr, *minDelay, *requireAuth, providers, len(webhooks), *dataDir, *msspInterval,
 		)
 		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			errCh <- err
@@ -118,6 +126,27 @@ func main() {
 			log.Printf("graceful shutdown error: %v", err)
 		}
 	}
+}
+
+func loadWebhooks(filePath string) ([]hub.WebhookConfig, error) {
+	var out []hub.WebhookConfig
+	if p := strings.TrimSpace(filePath); p != "" {
+		raw, err := os.ReadFile(p)
+		if err != nil {
+			return nil, err
+		}
+		if err := json.Unmarshal(raw, &out); err != nil {
+			return nil, err
+		}
+	}
+	if discordURL := strings.TrimSpace(os.Getenv("MUDCAST_DISCORD_WEBHOOK_URL")); discordURL != "" {
+		out = append(out, hub.WebhookConfig{
+			URL:             discordURL,
+			Format:          "discord",
+			LiveURLTemplate: strings.TrimSpace(os.Getenv("MUDCAST_DISCORD_LIVE_URL_TEMPLATE")),
+		})
+	}
+	return out, nil
 }
 
 func buildAuthManager(baseURL string) (*auth.Manager, error) {
