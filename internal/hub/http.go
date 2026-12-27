@@ -35,6 +35,7 @@ func (h *Hub) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/streams/{id}/clip.mcast", h.handleClipMcast)
 	mux.HandleFunc("POST /v1/streams/{id}/clips", h.handleCreateClip)
 	mux.HandleFunc("GET /v1/muds", h.handleListMUDs)
+	mux.HandleFunc("GET /v1/muds/{slug}/badge.svg", h.handleMUDBadgeSVG)
 	mux.HandleFunc("POST /v1/muds/verify", h.handleVerifyMUD)
 	mux.HandleFunc("GET /v1/clips", h.handleListClips)
 	mux.HandleFunc("GET /v1/clips/{id}/card.svg", h.handleGetClipCardSVG)
@@ -85,7 +86,7 @@ func isPublicCORSRequest(r *http.Request) bool {
 		return true
 	case strings.HasPrefix(p, "/packages/"):
 		return true
-	case p == "/v1/muds":
+	case p == "/v1/muds" || (strings.HasPrefix(p, "/v1/muds/") && strings.HasSuffix(p, "/badge.svg")):
 		return true
 	case p == "/v1/clips" || strings.HasPrefix(p, "/v1/clips/"):
 		return true
