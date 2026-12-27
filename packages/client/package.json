@@ -1,0 +1,23 @@
+{
+  "name": "@mudcast/client",
+  "version": "0.2.0",
+  "description": "Zero-dependency broadcaster SDK for custom MUD clients (MCSP v0.2).",
+  "type": "module",
+  "license": "Apache-2.0",
+  "private": true,
+  "main": "./index.js",
+  "types": "./index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "default": "./index.js"
+    }
+  },
+  "files": ["index.js", "index.d.ts", "example.mjs", "README.md"],
+  "scripts": {
+    "test": "node --test ./client.test.mjs ./hub.test.mjs"
+  },
+  "engines": {
+    "node": ">=20.3"
+  }
+}

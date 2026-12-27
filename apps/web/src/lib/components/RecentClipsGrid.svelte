@@ -61,13 +61,13 @@
           type="button"
           class="clip-thumb-btn"
           onclick={() => onPlayClip(clip.clip_id)}
-          aria-label={`Play clip ${clip.title || clip.clip_id}`}
         >
-          <div class="clip-thumb" aria-hidden="true">
+          <span class="sr-only">Play clip:</span>
+          <div class="clip-thumb">
             <div class="thumb-code">
               <span class="t-cyan">{mudLabel}</span>
               <span class="t-muted">&gt; {clip.title || "Saved ANSI highlight"}</span>
-              <span class="t-green">HP: 100%  MP: 100%  MV: 100%</span>
+              <span class="t-green">Open .mcast ANSI replay</span>
             </div>
             <span class="duration-badge tabular">{formatClipDuration(clip.duration_ms)}</span>
           </div>
@@ -127,7 +127,7 @@
     margin: 0;
     padding: 0;
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 260px), 1fr));
     gap: 1rem;
   }
 

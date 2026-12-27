@@ -11,3 +11,5 @@ data/
 .DS_Store
 .impeccable/mocks/
 .impeccable/config.local.json
+!/apps/web/public/sample.mcast
+.astro/

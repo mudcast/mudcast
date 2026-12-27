@@ -8,6 +8,7 @@ import (
 	"flag"
 	"log"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -29,9 +30,21 @@ func main() {
 	webDir := flag.String("web-dir", "web", "Directory served at /")
 	packagesDir := flag.String("packages-dir", "packages", "Directory served at /packages/")
 	dataDir := flag.String("data-dir", "data", "Directory for persistent directory store and saved clips")
-	msspInterval := flag.Duration("mssp-interval", 15*time.Minute, "Interval for background Telnet MSSP crawling (0 disables)")
+	msspInterval := flag.Duration("mssp-interval", 0, "Interval for background Telnet MSSP crawling (0 disables)")
 	webhooksFile := flag.String("webhooks-file", "", "Optional JSON file containing an array of outbound webhook configs")
+	maxStreams := flag.Int("max-streams", 12, "Maximum number of resident streams, including retained histories")
+	production := flag.Bool("production", false, "Require HTTPS origin, trusted proxy, authenticated pairing and durable session secret")
+	trustedProxy := flag.String("trusted-proxy", "", "Single trusted reverse proxy IP supplying client address and HTTPS scheme")
+	readOnly := flag.Bool("read-only", false, "Prelaunch hold: close public writes (ingest, clip creation, MUD verification, device pairing) with 503 while reads, health and revocation keep serving")
+	clipSaves := flag.Bool("clip-saves", true, "Allow public clip saves (POST /v1/streams/{id}/clips); false refuses new saves with 403 clips_disabled while existing clips and all reads keep serving")
 	flag.Parse()
+	if *maxStreams < 1 || *minDelay < 0 || *minDelay > 86400 {
+		log.Fatal("max-streams must be positive and min-delay between 0 and 86400 seconds")
+	}
+	edge, err := configureEdge(*production, *trustedProxy, *publicURL, *requireAuth, *devAllowVerified)
+	if err != nil {
+		log.Fatal(err)
+	}
 
 	dirStore, err := directory.OpenFileStore(filepath.Join(*dataDir, "directory.json"))
 	if err != nil {
@@ -46,11 +59,14 @@ func main() {
 	if baseURL == "" {
 		baseURL = "http://" + *addr
 	}
-	authMgr, err := buildAuthManager(baseURL)
+	authMgr, err := buildAuthManager(baseURL, filepath.Join(*dataDir, "revoked-sessions.json"))
 	if err != nil {
 		log.Fatalf("configure oauth: %v", err)
 	}
 
+	if *production && authMgr == nil {
+		log.Fatal("production requires a configured OAuth provider")
+	}
 	webhooks, err := loadWebhooks(*webhooksFile)
 	if err != nil {
 		log.Fatalf("load webhooks: %v", err)
@@ -58,6 +74,7 @@ func main() {
 
 	h := hub.New(hub.Config{
 		MinDelaySec:      *minDelay,
+		MaxStreams:       *maxStreams,
 		AllowDevVerified: *devAllowVerified,
 		RequireAuth:      *requireAuth,
 		PublicBaseURL:    *publicURL,
@@ -69,8 +86,15 @@ func main() {
 		Webhooks:         webhooks,
 	})
 
+	counters := &serverCounters{}
+
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	if *production {
+		if err := operatorServer(ctx, *dataDir, h, counters, *readOnly, *clipSaves); err != nil {
+			log.Fatal(err)
+		}
+	}
 
 	// Advance the single publication timeline every 100ms.
 	go func() {
@@ -86,16 +110,30 @@ func main() {
 		}
 	}()
 
+	go func() {
+		ticker := time.NewTicker(time.Hour)
+		defer ticker.Stop()
+		h.SweepClips()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				h.SweepClips()
+			}
+		}
+	}()
 	// Periodically crawl Telnet MSSP metadata for listed MUDs.
 	if *msspInterval > 0 {
 		go runMSSPCrawler(ctx, dirStore, *msspInterval)
 	}
 
-	srv := &http.Server{
-		Addr:              *addr,
-		Handler:           h.Handler(),
-		ReadHeaderTimeout: 10 * time.Second,
-	}
+	// Handler order (outermost first): edge (health, proxy identity,
+	// security headers) → read-only hold (503 on all public writes) →
+	// clip-save gate (403 clips_disabled on POST clips only) → logout
+	// revocation → hub. The broader hold therefore wins when both switches
+	// are set, and the clip gate only ever sees requests the hold let pass.
+	srv := newHTTPServer(*addr, edge.wrap(wrapReadOnly(wrapClipSaves(revokeOnLogout(authMgr, h.Handler()), *clipSaves, counters), *readOnly)))
 
 	errCh := make(chan error, 1)
 	go func() {
@@ -104,8 +142,8 @@ func main() {
 			providers = authMgr.EnabledProviders()
 		}
 		log.Printf(
-			"mudcast-server listening on http://%s (min-delay=%ds require-auth=%v oauth=%v webhooks=%d data=%s mssp=%s)",
-			*addr, *minDelay, *requireAuth, providers, len(webhooks), *dataDir, *msspInterval,
+			"mudcast-server listening on http://%s (min-delay=%ds require-auth=%v read-only=%v clip-saves=%v oauth=%v webhooks=%d data=%s mssp=%s)",
+			*addr, *minDelay, *requireAuth, *readOnly, *clipSaves, providers, len(webhooks), *dataDir, *msspInterval,
 		)
 		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			errCh <- err
@@ -128,6 +166,20 @@ func main() {
 	}
 }
 
+// newHTTPServer deliberately leaves ReadTimeout unset: it applies to the
+// whole request and can't exempt hijacked WebSocket connections. The edge
+// wrapper sets the per-request read deadline instead (zero for upgrades).
+// ReadHeaderTimeout still bounds slow header dribble before the edge runs.
+func newHTTPServer(addr string, handler http.Handler) *http.Server {
+	return &http.Server{
+		Addr:              addr,
+		Handler:           handler,
+		IdleTimeout:       60 * time.Second,
+		MaxHeaderBytes:    32 << 10,
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+}
+
 func loadWebhooks(filePath string) ([]hub.WebhookConfig, error) {
 	var out []hub.WebhookConfig
 	if p := strings.TrimSpace(filePath); p != "" {
@@ -146,10 +198,26 @@ func loadWebhooks(filePath string) ([]hub.WebhookConfig, error) {
 			LiveURLTemplate: strings.TrimSpace(os.Getenv("MUDCAST_DISCORD_LIVE_URL_TEMPLATE")),
 		})
 	}
-	return out, nil
+	return usableWebhooks(out), nil
 }
 
-func buildAuthManager(baseURL string) (*auth.Manager, error) {
+// usableWebhooks drops URLs the hub would reject. The hub logs a rejected URL
+// verbatim, and webhook URLs carry their credential in the path, so filter them
+// here and report only the position. Keep the rules in step with the hub's.
+func usableWebhooks(in []hub.WebhookConfig) []hub.WebhookConfig {
+	var out []hub.WebhookConfig
+	for i, cfg := range in {
+		u, err := url.Parse(strings.TrimSpace(cfg.URL))
+		if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
+			log.Printf("webhooks: ignoring entry %d: not an absolute http(s) URL (value withheld)", i+1)
+			continue
+		}
+		out = append(out, cfg)
+	}
+	return out
+}
+
+func buildAuthManager(baseURL, revocationFile string) (*auth.Manager, error) {
 	providers := make(map[string]auth.ProviderConfig)
 	if id, sec := strings.TrimSpace(os.Getenv("MUDCAST_GOOGLE_CLIENT_ID")), strings.TrimSpace(os.Getenv("MUDCAST_GOOGLE_CLIENT_SECRET")); id != "" && sec != "" {
 		providers[auth.ProviderGoogle] = auth.ProviderConfig{
@@ -177,6 +245,9 @@ func buildAuthManager(baseURL string) (*auth.Manager, error) {
 	}
 
 	secret := []byte(os.Getenv("MUDCAST_SESSION_SECRET"))
+	if string(secret) == exampleSecret {
+		return nil, errors.New("replace the example session secret before enabling OAuth")
+	}
 	if len(secret) < 16 {
 		log.Printf("warning: MUDCAST_SESSION_SECRET not set (or <16 bytes); generating ephemeral random session secret")
 		secret = make([]byte, 32)
@@ -186,9 +257,10 @@ func buildAuthManager(baseURL string) (*auth.Manager, error) {
 	}
 
 	return auth.NewManager(auth.Config{
-		SessionSecret: secret,
-		SecureCookies: strings.HasPrefix(baseURL, "https://"),
-		Providers:     providers,
+		RevocationFile: revocationFile,
+		SessionSecret:  secret,
+		SecureCookies:  strings.HasPrefix(baseURL, "https://"),
+		Providers:      providers,
 	})
 }
 
@@ -217,28 +289,16 @@ func crawlMSSPOnce(ctx context.Context, store directory.Store) {
 		if ctx.Err() != nil {
 			return
 		}
-		addr := strings.TrimSpace(m.Telnet)
-		if addr == "" {
-			addr = strings.TrimSpace(m.TelnetTLS)
-		}
-		if addr == "" {
+		addr, crawl := directory.CrawlAddr(m)
+		if !crawl {
 			continue
 		}
 		mssp, err := directory.FetchMSSP(ctx, addr)
 		if err != nil {
 			continue
 		}
-		cur, ok, err := store.GetMUD(m.Slug)
-		if err != nil || !ok {
-			cur = m
-		}
-		now := time.Now().UTC()
-		cur.MSSP = mssp
-		cur.PlayersOnline = directory.ParseMSSPPlayers(mssp)
-		cur.LastCrawled = now
-		cur.UpdatedAt = now
-		if err := store.UpsertMUD(cur); err != nil {
-			log.Printf("mssp crawler: upsert %s: %v", cur.Slug, err)
+		if _, _, err := store.UpdateMSSP(m.Slug, mssp, time.Now().UTC()); err != nil {
+			log.Printf("mssp crawler: update %s: %v", m.Slug, err)
 		}
 	}
 }

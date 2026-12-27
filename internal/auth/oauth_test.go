@@ -61,7 +61,7 @@ func TestOAuthFlow_AllProviders(t *testing.T) {
 			provider:        ProviderGoogle,
 			userInfoJSON:    `{"sub":"google-123","name":"Zach Dev","email":"zach@example.com","picture":"https://example.com/z.png"}`,
 			wantSubject:     "google-123",
-			wantHandle:      "zach",
+			wantHandle:      (&Manager{secret: testSecret()}).googleHandle("google-123"), // not from name or email
 			wantDisplayName: "Zach Dev",
 			wantAvatarURL:   "https://example.com/z.png",
 		},

@@ -21,6 +21,7 @@
       --live: #3fb950;
       --live-text: #6ad97a;
       --ai: #d4a259;
+      --focus: #ffd166;
       --radius: 3px;
       --font-display: "DM Serif Display", "Iowan Old Style", Georgia, serif;
       --font-body: "Source Serif 4", Charter, Georgia, serif;
@@ -43,6 +44,7 @@
       --live: #3A8A3A;
       --live-text: #225C22;
       --ai: #7A1812;
+      --focus: #14110F;
       --radius: 0px;
     }
 
@@ -62,6 +64,7 @@
       --live: #00FF00;
       --live-text: #00FF00;
       --ai: #00FFFF;
+      --focus: #FFFF00;
       --radius: 0px;
     }
 
@@ -101,16 +104,21 @@
     .skip-link:focus,
     .skip-link:focus-visible {
       top: 0.5rem;
-      outline: 3px solid var(--accent);
+      outline: 3px solid var(--focus, var(--accent));
       outline-offset: 2px;
     }
 
-    :is(a, button, input):focus-visible {
-      outline: 2px solid var(--accent);
+    :is(a, button, input, select, [tabindex="-1"]):focus-visible {
+      outline: 3px solid var(--focus, var(--accent));
       outline-offset: 2px;
     }
 
-    html[data-theme="high-contrast"] :is(a, button, input):focus-visible {
+    :is(main, [tabindex="-1"]):focus {
+      outline: 3px solid var(--focus, var(--accent));
+      outline-offset: 2px;
+    }
+
+    html[data-theme="high-contrast"] :is(a, button, input, select, [tabindex="-1"]):focus-visible {
       outline: 3px solid #FFFF00;
       outline-offset: 2px;
     }
@@ -118,6 +126,8 @@
     @media (prefers-reduced-motion: reduce) {
       *, *::before, *::after {
         transition: none !important;
+        animation: none !important;
+        scroll-behavior: auto !important;
       }
     }
 
@@ -462,7 +472,7 @@
 
     .card-grid {
       display: grid;
-      grid-template-columns: repeat(auto-fill, minmax(290px, 1fr));
+      grid-template-columns: repeat(auto-fill, minmax(min(290px, 100%), 1fr));
       gap: 0.5rem;
       margin: 0;
       padding: 0;
@@ -637,12 +647,73 @@
         min-height: 580px;
       }
     }
+
+    @media (max-width: 520px) {
+      .app {
+        padding: 0.55rem 0.5rem 0.75rem;
+      }
+      .masthead {
+        flex-direction: column;
+        align-items: stretch;
+      }
+      .header-actions {
+        width: 100%;
+      }
+      .theme-group {
+        flex: 1 1 100%;
+      }
+      .theme-btn {
+        flex: 1 1 auto;
+      }
+      .btn,
+      .theme-btn,
+      .tab-btn,
+      .filter-btn {
+        min-block-size: 44px;
+      }
+      .directory-bar {
+        flex-wrap: wrap;
+        padding-block: 0.25rem;
+      }
+      .tablist {
+        flex: 1 1 100%;
+      }
+      .panel-inner {
+        padding: 0.5rem;
+      }
+      .verify-form {
+        flex-direction: column;
+        align-items: stretch;
+      }
+      .verify-label {
+        white-space: normal;
+      }
+      .verify-input {
+        width: 100%;
+        min-width: 0;
+        min-block-size: 44px;
+      }
+      .signin-popover:popover-open {
+        inset: 0.5rem 0.5rem auto 0.5rem;
+        min-width: 0;
+      }
+    }
+
+    @media (pointer: coarse) {
+      .btn,
+      .btn-sm,
+      .theme-btn,
+      .tab-btn,
+      .filter-btn {
+        min-block-size: 44px;
+      }
+    }
   </style>
 </head>
 <body>
   <div class="skip-links">
     <a class="skip-link" id="skip-to-terminal" href="#main-content">Skip to live terminal</a>
-    <a class="skip-link" href="#directory-tabs">Skip to directory</a>
+    <a class="skip-link" id="skip-to-directory" href="#directory-tabs">Skip to directory</a>
   </div>
 
   <div class="sr-only" id="hub-live-status" aria-live="polite" aria-atomic="true"></div>
@@ -661,28 +732,29 @@
           <button type="button" class="theme-btn" data-theme-choice="high-contrast" aria-pressed="false">High Contrast</button>
         </div>
         <button type="button" class="btn" id="load-replay-btn">Load .mcast</button>
-        <input type="file" class="file-input-hidden" id="replay-file-input" accept=".mcast,.ndjson,.json,text/plain" />
+        <label class="sr-only" for="replay-file-input">Load .mcast replay file</label>
+        <input type="file" class="file-input-hidden" id="replay-file-input" tabindex="-1" accept=".mcast,.ndjson,.json,text/plain" />
         <div class="auth-controls" id="auth-controls"></div>
       </div>
     </header>
 
     <section class="directory" id="directory" data-collapsed="false" aria-label="MUDcast Directory">
       <div class="directory-bar">
-        <div class="tablist" id="directory-tabs" role="tablist" aria-label="Directory views">
-          <button type="button" class="tab-btn" id="tab-live" role="tab" aria-selected="true" tabindex="0" data-tab="live">
+        <div class="tablist" id="directory-tabs" role="tablist" aria-label="Directory views" tabindex="-1">
+          <button type="button" class="tab-btn" id="tab-live" role="tab" aria-selected="true" aria-controls="panel-live" tabindex="0" data-tab="live">
             <span>Live Now</span>
             <span class="tab-count" id="count-live">0</span>
           </button>
-          <button type="button" class="tab-btn" id="tab-clips" role="tab" aria-selected="false" tabindex="-1" data-tab="clips">
+          <button type="button" class="tab-btn" id="tab-clips" role="tab" aria-selected="false" aria-controls="panel-clips" tabindex="-1" data-tab="clips">
             <span>Clips</span>
             <span class="tab-count" id="count-clips">0</span>
           </button>
-          <button type="button" class="tab-btn" id="tab-muds" role="tab" aria-selected="false" tabindex="-1" data-tab="muds">
+          <button type="button" class="tab-btn" id="tab-muds" role="tab" aria-selected="false" aria-controls="panel-muds" tabindex="-1" data-tab="muds">
             <span>Supports MUDcast</span>
             <span class="tab-count" id="count-muds">0</span>
           </button>
         </div>
-        <button type="button" class="btn btn-sm" id="toggle-directory-btn" aria-expanded="true">Hide Directory</button>
+        <button type="button" class="btn btn-sm" id="toggle-directory-btn" aria-expanded="true" aria-controls="directory-body">Hide Directory</button>
       </div>
 
       <div class="directory-body" id="directory-body">
@@ -694,7 +766,7 @@
                 <button type="button" class="filter-btn" data-stream-filter="human" aria-pressed="false">Human</button>
                 <button type="button" class="filter-btn" data-stream-filter="ai" aria-pressed="false">AI</button>
               </div>
-              <span class="empty-note" id="live-summary">Scanning hub for active broadcasts…</span>
+              <span class="empty-note" id="live-summary" tabindex="-1">Scanning hub for active broadcasts…</span>
             </div>
             <ul class="card-grid" id="stream-list" role="list"></ul>
           </div>
@@ -703,7 +775,7 @@
         <div id="panel-clips" role="tabpanel" aria-labelledby="tab-clips" hidden="until-found">
           <div class="panel-inner">
             <div class="panel-toolbar">
-              <span class="empty-note" id="clips-summary">Loading saved clips…</span>
+              <span class="empty-note" id="clips-summary" tabindex="-1">Loading saved clips…</span>
               <button type="button" class="btn btn-sm" id="refresh-clips-btn">Refresh</button>
             </div>
             <ul class="card-grid" id="clips-list" role="list"></ul>
@@ -722,8 +794,10 @@
                 placeholder="darkpawns.org"
                 autocomplete="off"
                 spellcheck="false"
+                aria-describedby="verify-hint"
                 required
               />
+              <span class="sr-only" id="verify-hint">Enter a MUD domain, for example darkpawns.org. Verification checks its /.well-known/mudcast.json file.</span>
               <button type="submit" class="btn btn-sm btn-primary" id="verify-mud-btn">Verify Domain</button>
               <span class="verify-status" id="verify-status" role="status" aria-live="polite"></span>
             </form>
@@ -756,6 +830,7 @@
     const replayFileInput = document.getElementById("replay-file-input");
     const themeBtns = [...document.querySelectorAll("[data-theme-choice]")];
     const skipToTerminal = document.getElementById("skip-to-terminal");
+    const skipToDirectory = document.getElementById("skip-to-directory");
 
     const directoryEl = document.getElementById("directory");
     const toggleDirectoryBtn = document.getElementById("toggle-directory-btn");
@@ -794,12 +869,76 @@
     let lastStreams = [];
     let lastClips = [];
     let lastMuds = [];
+    let streamsSignature = "";
+    let clipsSignature = "";
+    let mudsSignature = "";
+    let streamsPollFailed = false;
+    let clipsFetchFailed = false;
+    let mudsFetchFailed = false;
+    let authFetchFailed = false;
+    let pollStreamsInFlight = false;
+    const STREAM_POLL_MS = 30000;
+    // Only a bare landing page may auto-join, and only until the visitor picks something.
+    let autoJoinEnabled = !["stream", "clip", "mud", "sample"].some((k) => initialParams.has(k));
 
     function announceStatus(msg) {
       hubLiveStatus.textContent = "";
       setTimeout(() => {
         hubLiveStatus.textContent = msg;
       }, 20);
+    }
+
+    // Preserve keyboard focus across polling re-renders: remember the
+    // data-focus-key of the focused control before its list is rebuilt
+    // and restore focus to the new control carrying the same key.
+    function captureKeyedFocus(container) {
+      const active = document.activeElement;
+      if (!active || !container || (active !== container && !container.contains(active))) {
+        return null;
+      }
+      const keyed = active.dataset?.focusKey
+        ? active
+        : (typeof active.closest === "function" ? active.closest("[data-focus-key]") : null);
+      return { key: keyed?.dataset?.focusKey || "" };
+    }
+
+    function restoreKeyedFocus(container, captured, fallbackEl = null) {
+      if (!captured || !container) return false;
+      if (captured.key) {
+        const next = [...container.querySelectorAll("[data-focus-key]")]
+          .find((el) => el.dataset.focusKey === captured.key);
+        if (next) {
+          next.focus({ preventScroll: true });
+          return true;
+        }
+      }
+      const fallback = fallbackEl || container.querySelector("a[href], button:not([disabled])");
+      if (fallback && typeof fallback.focus === "function") {
+        fallback.focus({ preventScroll: true });
+        return true;
+      }
+      return false;
+    }
+
+    const FETCH_TIMEOUT_MS = 8000;
+
+    function fetchWithTimeout(url, options = {}, timeoutMs = FETCH_TIMEOUT_MS) {
+      if (typeof AbortController === "undefined") {
+        return fetch(url, options);
+      }
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), timeoutMs);
+      const request = fetch(url, { ...options, signal: options.signal || controller.signal });
+      // The timer stays armed after headers arrive so a stalled body is aborted too
+      // (aborting an already-consumed response is a no-op).
+      return Promise.resolve(request).catch((err) => {
+        clearTimeout(timer);
+        throw err;
+      });
+    }
+
+    function isTimeoutError(err) {
+      return err?.name === "AbortError" || err?.name === "TimeoutError";
     }
 
     function providerLabel(provider) {
@@ -866,11 +1005,28 @@
       });
     }
 
+    if (skipToDirectory) {
+      skipToDirectory.addEventListener("click", (e) => {
+        e.preventDefault();
+        if (directoryEl.dataset.collapsed === "true") {
+          setDirectoryCollapsed(false);
+        }
+        const activeTabBtn = tabBtns.find((btn) => btn.dataset.tab === activeTab) || tabBtns[0];
+        (activeTabBtn || document.getElementById("directory-tabs"))?.focus();
+      });
+    }
+
     // ---- Directory Collapse & Accessible Tabs ----
     function setDirectoryCollapsed(collapsed) {
       directoryEl.dataset.collapsed = String(Boolean(collapsed));
       toggleDirectoryBtn.setAttribute("aria-expanded", String(!collapsed));
       toggleDirectoryBtn.textContent = collapsed ? "Show Directory" : "Hide Directory";
+      if (collapsed) {
+        const body = document.getElementById("directory-body");
+        if (body && document.activeElement && body.contains(document.activeElement)) {
+          toggleDirectoryBtn.focus({ preventScroll: true });
+        }
+      }
     }
 
     toggleDirectoryBtn.addEventListener("click", () => {
@@ -881,6 +1037,8 @@
     function selectTab(tabName, { focusTab = false, expand = true } = {}) {
       if (!tabPanels[tabName]) return;
       activeTab = tabName;
+      // Browsing Clips or MUDs is a choice too: a new stream must not start under it.
+      if (tabName !== "live") autoJoinEnabled = false;
       if (expand && directoryEl.dataset.collapsed === "true") {
         setDirectoryCollapsed(false);
       }
@@ -940,6 +1098,7 @@
     }
 
     function renderAuthControls(data) {
+      const capturedFocus = captureKeyedFocus(authControls);
       authControls.textContent = "";
       const authenticated = Boolean(data?.authenticated && data?.user);
       const providers = Array.isArray(data?.providers) ? data.providers.filter((p) => typeof p === "string" && p) : [];
@@ -967,22 +1126,29 @@
         pairLink.className = "btn";
         pairLink.href = "/pair";
         pairLink.textContent = "Pair";
+        pairLink.dataset.focusKey = "auth:pair";
         authControls.appendChild(pairLink);
 
         const signOutBtn = document.createElement("button");
         signOutBtn.type = "button";
         signOutBtn.className = "btn";
         signOutBtn.textContent = "Sign out";
+        signOutBtn.dataset.focusKey = "auth:signout";
         signOutBtn.addEventListener("click", async () => {
+          const hadFocus = document.activeElement === signOutBtn;
           signOutBtn.disabled = true;
           try {
-            await fetch("/auth/logout", { method: "POST" });
+            await fetchWithTimeout("/auth/logout", { method: "POST" });
           } catch {
             // Refresh auth status regardless.
           }
           await fetchAuthMe();
+          if (hadFocus) {
+            authControls.querySelector("a[href], button:not([disabled])")?.focus();
+          }
         });
         authControls.appendChild(signOutBtn);
+        restoreKeyedFocus(authControls, capturedFocus);
         return;
       }
 
@@ -992,13 +1158,21 @@
         trigger.type = "button";
         trigger.className = "btn btn-primary";
         trigger.textContent = "Sign in";
+        trigger.dataset.focusKey = "auth:signin-trigger";
         trigger.setAttribute("popovertarget", popId);
+        trigger.setAttribute("aria-haspopup", "dialog");
+        trigger.setAttribute("aria-expanded", "false");
         authControls.appendChild(trigger);
 
         const pop = document.createElement("div");
         pop.id = popId;
         pop.className = "signin-popover";
         pop.setAttribute("popover", "auto");
+        pop.setAttribute("role", "dialog");
+        pop.setAttribute("aria-label", "Sign in to MUDcast");
+        pop.addEventListener("toggle", (event) => {
+          trigger.setAttribute("aria-expanded", String(event.newState === "open"));
+        });
 
         const title = document.createElement("p");
         title.className = "signin-popover-title";
@@ -1018,7 +1192,9 @@
         pairLink.className = "btn";
         pairLink.href = "/pair";
         pairLink.textContent = "Pair";
+        pairLink.dataset.focusKey = "auth:pair";
         authControls.appendChild(pairLink);
+        restoreKeyedFocus(authControls, capturedFocus);
         return;
       }
 
@@ -1027,21 +1203,29 @@
         pairLink.className = "btn";
         pairLink.href = "/pair";
         pairLink.textContent = "Pair Broadcaster";
+        pairLink.dataset.focusKey = "auth:pair";
         authControls.appendChild(pairLink);
       }
+      restoreKeyedFocus(authControls, capturedFocus);
     }
 
     async function fetchAuthMe() {
       try {
-        const resp = await fetch("/auth/me", { cache: "no-store" });
+        const resp = await fetchWithTimeout("/auth/me", { cache: "no-store" });
         if (!resp.ok) {
-          renderAuthControls({ authenticated: false, providers: [], dev_fallback: true });
-          return;
+          throw new Error(`Auth check failed (${resp.status})`);
         }
         const data = await resp.json();
+        authFetchFailed = false;
         renderAuthControls(data);
-      } catch {
+      } catch (err) {
         renderAuthControls({ authenticated: false, providers: [], dev_fallback: true });
+        if (!authFetchFailed) {
+          authFetchFailed = true;
+          announceStatus(isTimeoutError(err)
+            ? "Sign-in status check timed out."
+            : "Couldn't check sign-in status.");
+        }
       }
     }
 
@@ -1051,21 +1235,24 @@
       const file = e.target.files?.[0];
       if (!file) return;
       try {
+        autoJoinEnabled = false;
         const text = await file.text();
+        clipLoadSequence++;
+        player.loadReplay(text);
         replayActive = true;
         selectedStreamId = "";
         selectedClipId = "";
-        player.loadReplay(text);
         renderStreamList(lastStreams);
         renderClipsList(lastClips);
       } catch (err) {
-        announceStatus(`Failed to load replay: ${err.message}`);
+        announceStatus(`Failed to load replay: ${err?.message || err}`);
       } finally {
         e.target.value = "";
       }
     });
 
     player.addEventListener("mcast-loaded", () => {
+      autoJoinEnabled = false;
       replayActive = true;
       selectedStreamId = "";
       renderStreamList(lastStreams);
@@ -1088,6 +1275,8 @@
 
     function selectStream(streamId) {
       if (!streamId) return;
+      autoJoinEnabled = false;
+      clipLoadSequence++;
       replayActive = false;
       selectedStreamId = streamId;
       selectedClipId = "";
@@ -1104,6 +1293,13 @@
       const all = Array.isArray(streams) ? streams : [];
       countEls.live.textContent = String(all.length);
 
+      const signature = JSON.stringify({ all, streamFilter, selectedStreamId, replayActive });
+      if (signature === streamsSignature) {
+        return;
+      }
+      streamsSignature = signature;
+      const capturedFocus = captureKeyedFocus(streamList);
+
       const filtered = all.filter((s) => {
         if (streamFilter === "ai") return s.broadcaster_type === "ai";
         if (streamFilter === "human") return s.broadcaster_type !== "ai";
@@ -1113,6 +1309,7 @@
       streamList.textContent = "";
       if (all.length === 0) {
         liveSummary.textContent = "No live broadcasts yet — start one with `mudcast proxy` or load a .mcast replay.";
+        restoreKeyedFocus(streamList, capturedFocus, liveSummary);
         return;
       }
 
@@ -1128,6 +1325,7 @@
         p.textContent = `No ${streamFilter === "ai" ? "AI" : "human"} broadcasts live right now.`;
         li.appendChild(p);
         streamList.appendChild(li);
+        restoreKeyedFocus(streamList, capturedFocus, liveSummary);
         return;
       }
 
@@ -1203,6 +1401,8 @@
         watchBtn.type = "button";
         watchBtn.className = isCurrent ? "btn btn-sm btn-primary" : "btn btn-sm";
         watchBtn.textContent = isCurrent ? "Watching" : "Watch";
+        watchBtn.dataset.focusKey = `stream:${s.stream_id}:watch`;
+        if (isCurrent) watchBtn.setAttribute("aria-current", "true");
         watchBtn.setAttribute("aria-label", `${isCurrent ? "Watching" : "Watch"} ${who}`);
         watchBtn.addEventListener("click", () => selectStream(s.stream_id));
         actions.appendChild(watchBtn);
@@ -1215,47 +1415,77 @@
           playLink.target = "_blank";
           playLink.rel = "noopener noreferrer";
           playLink.textContent = "Watch → Play";
-          playLink.setAttribute("aria-label", `Play ${mudLabel}`);
+          playLink.dataset.focusKey = `stream:${s.stream_id}:play`;
+          playLink.setAttribute("aria-label", `Play ${mudLabel} (opens in a new tab)`);
           actions.appendChild(playLink);
         }
 
         li.appendChild(actions);
         streamList.appendChild(li);
       }
+      restoreKeyedFocus(streamList, capturedFocus, liveSummary);
     }
 
     async function pollStreams() {
+      if (pollStreamsInFlight) return;
+      pollStreamsInFlight = true;
       try {
-        const resp = await fetch("/v1/streams", { cache: "no-store" });
-        if (!resp.ok) return;
+        const resp = await fetchWithTimeout("/v1/streams", { cache: "no-store" });
+        if (!resp.ok) {
+          throw new Error(`Streams poll failed (${resp.status})`);
+        }
         const data = await resp.json();
-        const streams = Array.isArray(data) ? data : Array.isArray(data?.streams) ? data.streams : [];
+        // Retained ended streams are not live: do not list or auto-join them.
+        const streams = (Array.isArray(data) ? data : Array.isArray(data?.streams) ? data.streams : [])
+          .filter((s) => s.state !== "ended" && s.state !== "stopped");
         lastStreams = streams;
+
+        if (streamsPollFailed) {
+          streamsPollFailed = false;
+          streamsSignature = "";
+          announceStatus("Live broadcast list refreshed.");
+        }
 
         if (!replayActive) {
           if (selectedStreamId && !player.streamId) {
             player.loadStream(selectedStreamId, window.location.origin);
-          } else if (!selectedStreamId && !selectedClipId && streams.length > 0) {
+          } else if (autoJoinEnabled && !selectedStreamId && !selectedClipId && streams.length > 0) {
             selectStream(streams[0].stream_id);
             return;
           }
         }
         renderStreamList(streams);
-      } catch {
-        // Keep current UI quiet during transient poll failures.
+      } catch (err) {
+        if (!streamsPollFailed) {
+          streamsPollFailed = true;
+          liveSummary.textContent = isTimeoutError(err)
+            ? "Live broadcast refresh timed out. Retrying automatically…"
+            : "Couldn't refresh live broadcasts. Retrying automatically…";
+          announceStatus(isTimeoutError(err)
+            ? "Live broadcast refresh timed out. Retrying automatically."
+            : "Couldn't refresh the list of live broadcasts. Retrying automatically.");
+        }
+      } finally {
+        pollStreamsInFlight = false;
       }
     }
 
     // ---- Clips Tab ----
+    let clipLoadSequence = 0;
+
     async function loadClipById(clipId) {
       if (!clipId) return;
+      autoJoinEnabled = false;
+      const sequence = ++clipLoadSequence;
       try {
-        const resp = await fetch(`/v1/clips/${encodeURIComponent(clipId)}.mcast`, { cache: "no-store" });
+        const resp = await fetchWithTimeout(`/v1/clips/${encodeURIComponent(clipId)}.mcast`, { cache: "no-store" });
         if (!resp.ok) {
           announceStatus("Could not load clip.");
           return;
         }
         const text = await resp.text();
+        // A newer watch, clip, or file choice wins over a slow response.
+        if (sequence !== clipLoadSequence) return;
         replayActive = true;
         selectedStreamId = "";
         selectedClipId = clipId;
@@ -1267,18 +1497,26 @@
         renderStreamList(lastStreams);
         renderClipsList(lastClips);
         announceStatus("Clip loaded in player.");
-      } catch {
-        announceStatus("Network error loading clip.");
+      } catch (err) {
+        announceStatus(isTimeoutError(err) ? "Clip load timed out." : "Network error loading clip.");
       }
     }
 
     function renderClipsList(clips) {
       const list = Array.isArray(clips) ? clips : [];
       countEls.clips.textContent = String(list.length);
+
+      const signature = JSON.stringify({ list, selectedClipId, replayActive });
+      if (signature === clipsSignature) {
+        return;
+      }
+      clipsSignature = signature;
+      const capturedFocus = captureKeyedFocus(clipsList);
       clipsList.textContent = "";
 
       if (list.length === 0) {
         clipsSummary.textContent = "No saved clips yet. Click Save Clip while watching a live stream.";
+        restoreKeyedFocus(clipsList, capturedFocus, clipsSummary);
         return;
       }
 
@@ -1336,6 +1574,8 @@
         playBtn.type = "button";
         playBtn.className = isCurrent ? "btn btn-sm btn-primary" : "btn btn-sm";
         playBtn.textContent = isCurrent ? "Playing Clip" : "Play Clip";
+        playBtn.dataset.focusKey = `clip:${c.clip_id}:play`;
+        if (isCurrent) playBtn.setAttribute("aria-current", "true");
         playBtn.setAttribute("aria-label", `Play clip ${c.title || c.clip_id}`);
         playBtn.addEventListener("click", () => loadClipById(c.clip_id));
         actions.appendChild(playBtn);
@@ -1344,6 +1584,7 @@
         shareBtn.type = "button";
         shareBtn.className = "btn btn-sm";
         shareBtn.textContent = "Share";
+        shareBtn.dataset.focusKey = `clip:${c.clip_id}:share`;
         shareBtn.setAttribute("aria-label", `Copy share link for ${c.title || c.clip_id}`);
         shareBtn.addEventListener("click", async () => {
           const shareUrl = `${window.location.origin}/clip/${encodeURIComponent(c.clip_id)}`;
@@ -1363,18 +1604,35 @@
         li.appendChild(actions);
         clipsList.appendChild(li);
       }
+      restoreKeyedFocus(clipsList, capturedFocus, clipsSummary);
     }
 
     async function fetchClips() {
       try {
-        const resp = await fetch("/v1/clips", { cache: "no-store" });
-        if (!resp.ok) return;
+        const resp = await fetchWithTimeout("/v1/clips", { cache: "no-store" });
+        if (!resp.ok) {
+          throw new Error(`Clips fetch failed (${resp.status})`);
+        }
         const data = await resp.json();
         const clips = Array.isArray(data) ? data : Array.isArray(data?.clips) ? data.clips : [];
         lastClips = clips;
+        if (clipsFetchFailed) {
+          clipsFetchFailed = false;
+          clipsSignature = "";
+        }
         renderClipsList(clips);
-      } catch {
-        // Keep current UI quiet on transient failures.
+      } catch (err) {
+        if (!clipsFetchFailed) {
+          clipsFetchFailed = true;
+          clipsSummary.textContent = isTimeoutError(err)
+            ? "Clip list load timed out. Use Refresh to try again."
+            : "Couldn't load clips. Use Refresh to try again.";
+          if (activeTab === "clips") {
+            announceStatus(isTimeoutError(err)
+              ? "Clip list load timed out."
+              : "Couldn't load clips.");
+          }
+        }
       }
     }
 
@@ -1384,6 +1642,13 @@
     function renderMudsList(muds) {
       const list = Array.isArray(muds) ? muds : [];
       countEls.muds.textContent = String(list.length);
+
+      const signature = JSON.stringify(list);
+      if (signature === mudsSignature) {
+        return;
+      }
+      mudsSignature = signature;
+      const capturedFocus = captureKeyedFocus(mudsList);
       mudsList.textContent = "";
 
       if (list.length === 0) {
@@ -1393,12 +1658,14 @@
         p.textContent = "No MUDs registered yet. Verify a domain with /.well-known/mudcast.json above.";
         li.appendChild(p);
         mudsList.appendChild(li);
+        restoreKeyedFocus(mudsList, capturedFocus, verifyDomainInput);
         return;
       }
 
       for (const m of list) {
         const li = document.createElement("li");
         li.className = "dir-card";
+        const mudId = m.domain || m.slug || m.name || "mud";
 
         const titleEl = document.createElement("span");
         titleEl.className = "card-title";
@@ -1451,7 +1718,8 @@
           playLink.target = "_blank";
           playLink.rel = "noopener noreferrer";
           playLink.textContent = "Play";
-          playLink.setAttribute("aria-label", `Play ${m.name || m.domain}`);
+          playLink.dataset.focusKey = `mud:${mudId}:play`;
+          playLink.setAttribute("aria-label", `Play ${m.name || m.domain} (opens in a new tab)`);
           actions.appendChild(playLink);
         }
 
@@ -1463,7 +1731,8 @@
           liveLink.target = "_blank";
           liveLink.rel = "noopener noreferrer";
           liveLink.textContent = "Watch Live";
-          liveLink.setAttribute("aria-label", `Watch live streams for ${m.name || m.domain}`);
+          liveLink.dataset.focusKey = `mud:${mudId}:live`;
+          liveLink.setAttribute("aria-label", `Watch live streams for ${m.name || m.domain} (opens in a new tab)`);
           actions.appendChild(liveLink);
         }
 
@@ -1473,20 +1742,50 @@
 
         mudsList.appendChild(li);
       }
+      restoreKeyedFocus(mudsList, capturedFocus, verifyDomainInput);
     }
 
     async function fetchMuds() {
       try {
-        const resp = await fetch("/v1/muds", { cache: "no-store" });
-        if (!resp.ok) return;
+        const resp = await fetchWithTimeout("/v1/muds", { cache: "no-store" });
+        if (!resp.ok) {
+          throw new Error(`MUDs fetch failed (${resp.status})`);
+        }
         const data = await resp.json();
         const muds = Array.isArray(data) ? data : Array.isArray(data?.muds) ? data.muds : [];
         lastMuds = muds;
+        if (mudsFetchFailed) {
+          mudsFetchFailed = false;
+          mudsSignature = "";
+        }
         renderMudsList(muds);
-      } catch {
-        // Keep current UI quiet on transient failures.
+      } catch (err) {
+        if (!mudsFetchFailed) {
+          mudsFetchFailed = true;
+          mudsSignature = "__failed__";
+          const capturedFocus = captureKeyedFocus(mudsList);
+          mudsList.textContent = "";
+          const li = document.createElement("li");
+          const p = document.createElement("p");
+          p.className = "empty-note";
+          p.textContent = isTimeoutError(err)
+            ? "MUD list load timed out. Select this tab again to retry."
+            : "Couldn't load MUDs. Select this tab again to retry.";
+          li.appendChild(p);
+          mudsList.appendChild(li);
+          restoreKeyedFocus(mudsList, capturedFocus, verifyDomainInput);
+          if (activeTab === "muds") {
+            announceStatus(isTimeoutError(err)
+              ? "MUD list load timed out."
+              : "Couldn't load MUDs.");
+          }
+        }
       }
     }
+
+    verifyDomainInput.addEventListener("input", () => {
+      verifyDomainInput.removeAttribute("aria-invalid");
+    });
 
     verifyMudForm.addEventListener("submit", async (e) => {
       e.preventDefault();
@@ -1495,14 +1794,16 @@
       if (!domain) {
         verifyStatus.dataset.error = "true";
         verifyStatus.textContent = "Enter a MUD domain (e.g. darkpawns.org).";
+        verifyDomainInput.setAttribute("aria-invalid", "true");
         verifyDomainInput.focus();
         return;
       }
+      verifyDomainInput.removeAttribute("aria-invalid");
 
       verifyMudBtn.disabled = true;
       verifyStatus.textContent = "Verifying /.well-known/mudcast.json…";
       try {
-        const resp = await fetch("/v1/muds/verify", {
+        const resp = await fetchWithTimeout("/v1/muds/verify", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ domain }),
@@ -1511,16 +1812,21 @@
         if (!resp.ok) {
           verifyStatus.dataset.error = "true";
           verifyStatus.textContent = data.message || "Domain verification failed.";
+          verifyDomainInput.setAttribute("aria-invalid", "true");
           return;
         }
         verifyStatus.dataset.error = "false";
+        verifyDomainInput.removeAttribute("aria-invalid");
         verifyStatus.textContent = `Verified ${data.name || data.domain || domain}!`;
         verifyDomainInput.value = "";
         announceStatus(`Verified ${data.name || data.domain || domain}.`);
         await fetchMuds();
-      } catch {
+      } catch (err) {
         verifyStatus.dataset.error = "true";
-        verifyStatus.textContent = "Network error while verifying domain.";
+        verifyStatus.textContent = isTimeoutError(err)
+          ? "Domain verification timed out. Try again."
+          : "Network error while verifying domain.";
+        verifyDomainInput.setAttribute("aria-invalid", "true");
       } finally {
         verifyMudBtn.disabled = false;
       }
@@ -1537,7 +1843,12 @@
     pollStreams();
     fetchClips();
     fetchMuds();
-    setInterval(pollStreams, 5000);
+    setInterval(() => {
+      if (!document.hidden) pollStreams();
+    }, STREAM_POLL_MS);
+    document.addEventListener("visibilitychange", () => {
+      if (!document.hidden) pollStreams();
+    });
   </script>
 </body>
 </html>

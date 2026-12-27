@@ -16,14 +16,17 @@
   --ink: #f8fafc;
   --ink-muted: #94a3b8;
   --accent: #3b82f6;
-  --accent-hover: #2563eb;
+  --accent-hover: #60a5fa;
+  --accent-action: #2563eb;
+  --accent-action-hover: #1d4ed8;
   --accent-ink: #ffffff;
   --live: #ef4444;
-  --verified: #10b981;
-  --verified-bg: rgba(16, 185, 129, 0.14);
-  --verified-border: rgba(16, 185, 129, 0.42);
-  --ai: #f59e0b;
-  --ai-bg: rgba(245, 158, 11, 0.14);
+  --danger: #f87171;
+  --verified: #34d399;
+  --verified-bg: rgba(52, 211, 153, 0.12);
+  --verified-border: rgba(52, 211, 153, 0.5);
+  --ai: #fbbf24;
+  --ai-bg: rgba(251, 191, 36, 0.12);
   --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.35);
   --shadow-md: 0 10px 28px rgba(0, 0, 0, 0.45);
   --radius-sm: 6px;
@@ -60,13 +63,16 @@ html[data-theme="light"] {
   --ink-muted: #475569;
   --accent: #2563eb;
   --accent-hover: #1d4ed8;
+  --accent-action: #2563eb;
+  --accent-action-hover: #1d4ed8;
   --accent-ink: #ffffff;
   --live: #dc2626;
-  --verified: #059669;
-  --verified-bg: rgba(5, 150, 105, 0.1);
-  --verified-border: rgba(5, 150, 105, 0.38);
-  --ai: #b45309;
-  --ai-bg: rgba(180, 83, 9, 0.1);
+  --danger: #b91c1c;
+  --verified: #047857;
+  --verified-bg: rgba(4, 120, 87, 0.08);
+  --verified-border: rgba(4, 120, 87, 0.45);
+  --ai: #92400e;
+  --ai-bg: rgba(146, 64, 14, 0.08);
   --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.06);
   --shadow-md: 0 10px 28px rgba(15, 23, 42, 0.12);
 }
@@ -84,8 +90,11 @@ html[data-theme="high-contrast"] {
   --ink-muted: #e5e5e5;
   --accent: #ffff00;
   --accent-hover: #00ffff;
+  --accent-action: #ffff00;
+  --accent-action-hover: #00ffff;
   --accent-ink: #000000;
-  --live: #ff4d4d;
+  --live: #ff6b6b;
+  --danger: #ff6b6b;
   --verified: #00ff88;
   --verified-bg: #001f12;
   --verified-border: #00ff88;
@@ -111,26 +120,18 @@ mudcast-player {
   --mc-ink: var(--ink);
   --mc-ink-muted: var(--ink-muted);
   --mc-accent: var(--accent);
-  --mc-accent-hover: var(--accent-hover);
+  --mc-accent-hover: var(--accent-action-hover);
   --mc-accent-ink: var(--accent-ink);
   --mc-live: var(--live);
   --mc-live-text: var(--verified);
+  --mc-ai: var(--ai);
+  --mc-ai-bg: var(--ai-bg);
   --mc-term-bg: var(--terminal-bg);
   --mc-term-ink: #e2e8f0;
   --mc-term-dim: #94a3b8;
   --mc-radius: 0px;
 }
 
-html[data-theme="light"] mudcast-player {
-  --mc-bg: #0f172a;
-  --mc-surface: #1e293b;
-  --mc-surface-alt: #263348;
-  --mc-border: #334155;
-  --mc-border-strong: #475569;
-  --mc-ink: #f8fafc;
-  --mc-ink-muted: #94a3b8;
-  --mc-term-bg: #080d18;
-}
 
 /* Base Reset */
 *,
@@ -150,6 +151,16 @@ body {
   font-size: 15px;
   line-height: 1.5;
   -webkit-font-smoothing: antialiased;
+}
+
+::selection {
+  background: var(--accent-action);
+  color: var(--accent-ink);
+}
+
+* {
+  scrollbar-color: var(--border-strong) var(--bg);
+  scrollbar-width: thin;
 }
 
 .tabular {
@@ -180,10 +191,13 @@ body {
 
 .skip-link {
   position: absolute;
+  display: inline-flex;
+  align-items: center;
+  min-block-size: 44px;
   inset-block-start: -100vh;
   inset-inline-start: 1rem;
   padding: 0.5rem 0.9rem;
-  background: var(--accent);
+  background: var(--accent-action);
   color: var(--accent-ink);
   border: 2px solid var(--border-strong);
   border-radius: var(--radius-sm);
@@ -247,7 +261,6 @@ html[data-theme="high-contrast"] :is(a, button, input, select, textarea, [tabind
   text-decoration: none;
   cursor: pointer;
   white-space: nowrap;
-  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
 }
 
 .btn:hover:not(:disabled) {
@@ -261,15 +274,15 @@ html[data-theme="high-contrast"] :is(a, button, input, select, textarea, [tabind
 }
 
 .btn-primary {
-  background: var(--accent);
-  border-color: var(--accent);
+  background: var(--accent-action);
+  border-color: var(--accent-action);
   color: var(--accent-ink);
   font-weight: 600;
 }
 
 .btn-primary:hover:not(:disabled) {
-  background: var(--accent-hover);
-  border-color: var(--accent-hover);
+  background: var(--accent-action-hover);
+  border-color: var(--accent-action-hover);
   color: var(--accent-ink);
 }
 
@@ -277,6 +290,19 @@ html[data-theme="high-contrast"] :is(a, button, input, select, textarea, [tabind
   padding: 0.35rem 0.7rem;
   min-block-size: 30px;
   font-size: 0.8rem;
+}
+
+@media (pointer: coarse), (max-width: 640px) {
+  .btn,
+  .btn-sm {
+    min-block-size: 44px;
+  }
+
+  input,
+  select,
+  textarea {
+    min-block-size: 44px;
+  }
 }
 
 .pill {

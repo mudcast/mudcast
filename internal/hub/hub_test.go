@@ -145,22 +145,12 @@ func TestSinglePublicationTimeline(t *testing.T) {
 	}
 
 	streams := h.Streams()
-	if len(streams) != 1 {
-		t.Fatalf("expected 1 stream, got %d", len(streams))
+	if len(streams) != 0 || snap.Meta.Character != "" || snap.Meta.Agent != nil || snap.Meta.Title != "" {
+		t.Fatalf("unpublished identity leaked: %+v %+v", streams, snap.Meta)
 	}
-	if streams[0].RoomName != "" || streams[0].ZoneName != "" {
-		t.Fatalf("directory leaked room/zone before t_pub: room=%q zone=%q", streams[0].RoomName, streams[0].ZoneName)
-	}
-	if streams[0].EffectiveDelay != 30 {
-		t.Fatalf("expected stream summary effective delay 30, got %d", streams[0].EffectiveDelay)
-	}
-
 	_, clipFrames, err := h.ExportClip("delayed")
-	if err != nil {
-		t.Fatalf("ExportClip: %v", err)
-	}
-	if len(clipFrames) != 0 {
-		t.Fatalf("clip leaked %d frames before t_pub", len(clipFrames))
+	if err != ErrStreamNotFound || len(clipFrames) != 0 {
+		t.Fatalf("unpublished clip visible: %v %d", err, len(clipFrames))
 	}
 
 	// Advance 1s more (t=30s): all 3 frames cross t_pub together.
@@ -184,6 +174,9 @@ func TestSinglePublicationTimeline(t *testing.T) {
 	}
 
 	streams = h.Streams()
+	if len(streams) != 1 || streams[0].EffectiveDelay != 30 {
+		t.Fatalf("publication boundary: %+v", streams)
+	}
 	if streams[0].RoomName != "Secret Hideout" || streams[0].ZoneName != "Shadow Valley" {
 		t.Fatalf("unexpected directory room/zone after t_pub: %+v", streams[0])
 	}
@@ -234,6 +227,14 @@ func TestPanicPurgeWipesUnpublishedRing(t *testing.T) {
 	})
 	h.Flush(clk.Advance(61 * time.Second))
 
+	select {
+	case env := <-viewer.C():
+		if env.Type != "init" || env.Init == nil || env.Init.Meta.Character == "" {
+			t.Fatalf("missing public identity at deadline: %+v", env)
+		}
+	default:
+		t.Fatal("no publication init")
+	}
 	select {
 	case env := <-viewer.C():
 		if env.Type != "frame" || env.Frame.Code != mudcast.CodeOutput {
@@ -809,7 +810,8 @@ func TestDelayIncreaseNoLeak(t *testing.T) {
 	})
 
 	// At t=1s, producer increases delay to 30s -> ingestDelay immediately becomes 30s,
-	// while consumer-visible effectiveDelay stays 10s until the status frame crosses t_pub (t=31s).
+	// and everything still queued, including frame 1, is held to the new horizon. The stream is not public yet,
+	// so its publication start and reported delay move too.
 	clk.Advance(1 * time.Second)
 	_, _, _ = h.IngestFrame("dyn-delay", "sess-dyn-delay", mudcast.Frame{
 		Seq:  2,
@@ -822,20 +824,17 @@ func TestDelayIncreaseNoLeak(t *testing.T) {
 		Data: mustJSON(t, "secret-after-increase\n"),
 	})
 
-	// At t=10s, frame 1 publishes, effectiveDelay is STILL 10, frame 3 is STILL hidden!
+	// At t=10s (the old deadline) frame 1 is younger than the new delay and stays hidden.
 	h.Flush(clk.Advance(9 * time.Second))
 	snap, _ := h.Snapshot("dyn-delay")
-	if snap.EffectiveDelay != 10 {
-		t.Fatalf("expected consumer effective_delay_sec=10 before status publishes, got %d", snap.EffectiveDelay)
-	}
-	if len(snap.Scrollback) != 1 || snap.Scrollback[0] != "before\n" {
-		t.Fatalf("unexpected scrollback at t=10s: %#v", snap.Scrollback)
+	if snap.EffectiveDelay != 30 || snap.State != StateStarting || len(snap.Scrollback) != 0 {
+		t.Fatalf("queued frame leaked under the old delay: %+v", snap)
 	}
 
-	// At t=30s, frame 3 MUST still be hidden (scheduled for t=31s).
+	// At t=30s frame 1 publishes; frame 3 MUST still be hidden (scheduled for t=31s).
 	h.Flush(clk.Advance(20 * time.Second))
 	snap, _ = h.Snapshot("dyn-delay")
-	if snap.LastSeq != 1 {
+	if snap.LastSeq != 1 || len(snap.Scrollback) != 1 || snap.Scrollback[0] != "before\n" {
 		t.Fatalf("frame leaked early at t=30s: last_seq=%d scrollback=%#v", snap.LastSeq, snap.Scrollback)
 	}
 
@@ -1089,6 +1088,8 @@ func TestDelayedDisconnectAndResumeNoImmediateMutation(t *testing.T) {
 	m.Title = "Original Title"
 	_, _ = h.RegisterStream(mudcast.HelloMessage{Type: "hello", Protocol: mudcast.ProtocolVersion, Meta: m})
 
+	// Establish a published session before exercising delayed disconnect.
+	h.Flush(clk.Advance(30 * time.Second))
 	h.MarkProducerDisconnected("del-conn", "sess-del-conn")
 	snap, _ := h.Snapshot("del-conn")
 	if snap.State != "live" {
@@ -1113,15 +1114,15 @@ func TestDelayedDisconnectAndResumeNoImmediateMutation(t *testing.T) {
 		t.Fatalf("resume overwrote published state at t_now: title=%q delay=%d", snap.Meta.Title, snap.EffectiveDelay)
 	}
 
-	// At t+30s, the queued reconnecting status crosses t_pub.
-	h.Flush(clk.Advance(30 * time.Second))
+	// The increase to 60s also holds the already-queued reconnecting status: nothing changes until t+60s.
+	h.Flush(clk.Advance(60*time.Second - time.Millisecond))
 	snap, _ = h.Snapshot("del-conn")
-	if snap.State != "reconnecting" {
-		t.Fatalf("expected state=reconnecting at t+30s, got %q", snap.State)
+	if snap.State != "live" || snap.EffectiveDelay != 30 {
+		t.Fatalf("queued status published under the old delay: state=%q delay=%d", snap.State, snap.EffectiveDelay)
 	}
 
-	// At t+60s, the resumed live status (with delay=60) crosses t_pub.
-	h.Flush(clk.Advance(30 * time.Second))
+	// At t+60s, reconnecting and then the resumed live status (with delay=60) cross t_pub in order.
+	h.Flush(clk.Advance(time.Millisecond))
 	snap, _ = h.Snapshot("del-conn")
 	if snap.State != "live" || snap.EffectiveDelay != 60 {
 		t.Fatalf("expected state=live and delay=60 at t+60s, got state=%q delay=%d", snap.State, snap.EffectiveDelay)

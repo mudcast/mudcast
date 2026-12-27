@@ -294,7 +294,7 @@
 
   .form-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr));
     gap: 0.85rem;
   }
 
@@ -345,6 +345,8 @@
     display: flex;
     flex-direction: column;
     gap: 0.15rem;
+    min-block-size: 44px;
+    justify-content: center;
     padding: 0.7rem 0.85rem;
     border: 1px solid var(--border);
     border-radius: var(--radius-sm);
@@ -388,7 +390,7 @@
 
   .preview-swatches {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr));
     gap: 0.75rem;
   }
 
@@ -433,6 +435,7 @@
 
   .snippet-head {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
     gap: 0.5rem;
@@ -477,6 +480,12 @@
   @media (max-width: 960px) {
     .devkit-grid {
       grid-template-columns: 1fr;
+    }
+  }
+
+  @media (pointer: coarse) {
+    .text-input {
+      min-block-size: 44px;
     }
   }
 </style>

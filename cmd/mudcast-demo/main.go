@@ -22,11 +22,19 @@ type demoStep struct {
 	marker string
 }
 
+// minimalAgentTrace strips opt-in detail, leaving the minimal step+choice form.
+func minimalAgentTrace(tr mudcast.AgentTracePayload) mudcast.AgentTracePayload {
+	tr.Candidates, tr.Goal, tr.Note = nil, "", ""
+	return tr
+}
+
 func main() {
 	ingestURL := flag.String("ingest", "ws://127.0.0.1:8787/v1/ingest", "MUDcast WebSocket ingest URL")
 	streamID := flag.String("stream", "pippin-bakery", "Stream ID")
 	delaySec := flag.Int("delay", 0, "Stream delay in seconds (set e.g. 5 to test delayed publication timeline)")
 	loop := flag.Bool("loop", true, "Loop the Pippin adventure continuously")
+	// Rich traces (candidates/goal/note) are opt-in; the default minimal form is step+choice only.
+	richAgent := flag.Bool("rich-agent", false, "Include opt-in agent candidates/goal/note in trace frames")
 	flag.Parse()
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -36,21 +44,20 @@ func main() {
 		StreamID:        *streamID,
 		Slug:            "pippin",
 		Title:           "Pippin attempts to buy bread (again)",
-		MUD:             "darkpawns.org",
-		MUDName:         "Dark Pawns",
-		PlayURL:         "https://darkpawns.org/play",
-		Broadcaster:     "pawn-harness",
+		MUD:             "bakery.example",
+		MUDName:         "The Lantern District (scripted demo)",
+		Broadcaster:     "scripted-demo",
 		BroadcasterType: mudcast.BroadcasterAI,
 		Character:       "Pippin",
 		Agent: &mudcast.AgentMeta{
 			Name:    "Pippin",
-			Model:   "pawn-0.7 (Qwen2.5-1.5B + LoRA)",
-			Harness: "pawn-harness",
+			Model:   "scripted",
+			Harness: mudcast.AgentHarnessScriptedDemo,
 			Goal:    "Buy a loaf of bread at the Midgaard Bakery and return to the Temple Square",
 		},
 		Capabilities: mudcast.Capabilities{
-			VerifiedMUD:   true,
-			PrivacyMode:   mudcast.PrivacyStructural,
+			VerifiedMUD:   false,
+			PrivacyMode:   "none",
 			DelayEnforced: *delaySec > 0,
 			Profiles:      []string{mudcast.ProfileBasic},
 		},
@@ -61,7 +68,7 @@ func main() {
 		Term: mudcast.TermConfig{
 			Cols:           80,
 			Rows:           28,
-			SourceEncoding: "latin1",
+			SourceEncoding: "utf-8", // script lines are Go string literals
 		},
 		DelaySec: *delaySec,
 	}
@@ -78,12 +85,12 @@ func main() {
 
 	w := prod.Welcome()
 	log.Printf("connected to MUDcast hub! stream=%s session=%s effective_delay=%ds", w.StreamID, w.SessionID, w.EffectiveDelay)
-	log.Printf("watch at http://127.0.0.1:8787/?stream=%s", w.StreamID)
+	log.Printf("watch at %s", w.WatchURL)
 
 	script := []demoStep{
 		{
-			delay: 1200 * time.Millisecond,
-			room:  map[string]any{"num": 3001, "name": "The Temple of Midgaard", "zone": "Midgaard", "exits": []string{"south", "up"}},
+			delay:  1200 * time.Millisecond,
+			room:   map[string]any{"num": 3001, "name": "The Temple of Midgaard", "zone": "Midgaard", "exits": []string{"south", "up"}},
 			vitals: map[string]any{"hp": 120, "maxhp": 120, "mana": 85, "maxmana": 100, "mv": 94, "maxmv": 100},
 			agent: &mudcast.AgentTracePayload{
 				Step:       1,
@@ -103,8 +110,8 @@ func main() {
 			},
 		},
 		{
-			delay: 2200 * time.Millisecond,
-			room:  map[string]any{"num": 3005, "name": "The Temple Square", "zone": "Midgaard", "exits": []string{"north", "east", "south", "west"}},
+			delay:  2200 * time.Millisecond,
+			room:   map[string]any{"num": 3005, "name": "The Temple Square", "zone": "Midgaard", "exits": []string{"north", "east", "south", "west"}},
 			vitals: map[string]any{"hp": 120, "maxhp": 120, "mana": 85, "maxmana": 100, "mv": 92, "maxmv": 100},
 			agent: &mudcast.AgentTracePayload{
 				Step:       2,
@@ -123,8 +130,8 @@ func main() {
 			},
 		},
 		{
-			delay: 2400 * time.Millisecond,
-			room:  map[string]any{"num": 3014, "name": "Market Square", "zone": "Midgaard", "exits": []string{"north", "east", "south", "west"}},
+			delay:  2400 * time.Millisecond,
+			room:   map[string]any{"num": 3014, "name": "Market Square", "zone": "Midgaard", "exits": []string{"north", "east", "south", "west"}},
 			vitals: map[string]any{"hp": 120, "maxhp": 120, "mana": 88, "maxmana": 100, "mv": 90, "maxmv": 100},
 			agent: &mudcast.AgentTracePayload{
 				Step:       3,
@@ -143,8 +150,8 @@ func main() {
 			},
 		},
 		{
-			delay: 2200 * time.Millisecond,
-			room:  map[string]any{"num": 3009, "name": "The Bakery", "zone": "Midgaard", "exits": []string{"south"}},
+			delay:  2200 * time.Millisecond,
+			room:   map[string]any{"num": 3009, "name": "The Bakery", "zone": "Midgaard", "exits": []string{"south"}},
 			vitals: map[string]any{"hp": 120, "maxhp": 120, "mana": 90, "maxmana": 100, "mv": 88, "maxmv": 100},
 			agent: &mudcast.AgentTracePayload{
 				Step:       4,
@@ -169,8 +176,8 @@ func main() {
 			},
 		},
 		{
-			delay: 2500 * time.Millisecond,
-			room:  map[string]any{"num": 3009, "name": "The Bakery", "zone": "Midgaard", "exits": []string{"south"}},
+			delay:  2500 * time.Millisecond,
+			room:   map[string]any{"num": 3009, "name": "The Bakery", "zone": "Midgaard", "exits": []string{"south"}},
 			vitals: map[string]any{"hp": 120, "maxhp": 120, "mana": 92, "maxmana": 100, "mv": 88, "maxmv": 100},
 			agent: &mudcast.AgentTracePayload{
 				Step:       5,
@@ -185,8 +192,8 @@ func main() {
 			},
 		},
 		{
-			delay: 2500 * time.Millisecond,
-			room:  map[string]any{"num": 3022, "name": "A Dark Alley", "zone": "Midgaard", "exits": []string{"north", "east"}},
+			delay:  2500 * time.Millisecond,
+			room:   map[string]any{"num": 3022, "name": "A Dark Alley", "zone": "Midgaard", "exits": []string{"north", "east"}},
 			vitals: map[string]any{"hp": 96, "maxhp": 120, "mana": 92, "maxmana": 100, "mv": 84, "maxmv": 100},
 			agent: &mudcast.AgentTracePayload{
 				Step:       6,
@@ -207,8 +214,8 @@ func main() {
 			},
 		},
 		{
-			delay: 2400 * time.Millisecond,
-			room:  map[string]any{"num": 3009, "name": "The Bakery", "zone": "Midgaard", "exits": []string{"south"}},
+			delay:  2400 * time.Millisecond,
+			room:   map[string]any{"num": 3009, "name": "The Bakery", "zone": "Midgaard", "exits": []string{"south"}},
 			vitals: map[string]any{"hp": 108, "maxhp": 120, "mana": 96, "maxmana": 100, "mv": 82, "maxmv": 100},
 			agent: &mudcast.AgentTracePayload{
 				Step:       7,
@@ -236,21 +243,28 @@ func main() {
 			case <-time.After(step.delay):
 			}
 
+			// Return instead of exiting so the deferred Close still sends the exit frame.
 			if step.room != nil {
 				if err := prod.EmitGMCP(ctx, "Room.Info", step.room, ""); err != nil {
-					log.Fatalf("emit Room.Info: %v", err)
+					log.Printf("emit Room.Info: %v", err)
+					return
 				}
 			}
 			if step.vitals != nil {
 				if err := prod.EmitGMCP(ctx, "Char.Vitals", step.vitals, ""); err != nil {
-					log.Fatalf("emit Char.Vitals: %v", err)
+					log.Printf("emit Char.Vitals: %v", err)
+					return
 				}
 			}
 			if step.agent != nil {
 				tr := *step.agent
 				tr.Step = (cycle-1)*len(script) + step.agent.Step
+				if !*richAgent {
+					tr = minimalAgentTrace(tr)
+				}
 				if err := prod.EmitAgentTrace(ctx, tr, ""); err != nil {
-					log.Fatalf("emit agent trace: %v", err)
+					log.Printf("emit agent trace: %v", err)
+					return
 				}
 			}
 			if step.marker != "" {
@@ -258,7 +272,8 @@ func main() {
 			}
 			for _, line := range step.lines {
 				if err := prod.EmitOutput(ctx, []byte(line), ""); err != nil {
-					log.Fatalf("emit output: %v", err)
+					log.Printf("emit output: %v", err)
+					return
 				}
 			}
 		}

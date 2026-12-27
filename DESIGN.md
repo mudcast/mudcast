@@ -60,7 +60,7 @@ Designed as an authentic daylight & anti-halation accessibility mode (no harsh g
 
 - **UI / Display:** Clean geometric/humanist sans (`Inter`, `system-ui`, `-apple-system`, `Segoe UI`, sans-serif) with `font-variant-numeric: tabular-nums` for viewer counts, delays, and timestamps.
 - **Terminal / Code / Badges:** Crisp monospace (`JetBrains Mono`, `Fira Code`, `ui-monospace`, `SFMono-Regular`, `Menlo`, `Consolas`, monospace).
-- **Wordmark:** Custom 24×24 SVG terminal-prompt icon (`>_` inside a rounded frame) + bold `MUDcast` wordmark (never Unicode emoji).
+- **Wordmark:** Canonical `28×26` SVG icon ([`assets/logo.svg`](assets/logo.svg)) — a rounded terminal frame with `>_` inside and **two concentric RSS/cast broadcast waves** radiating from the top-right corner (`viewBox="0 0 28 26"`, `stroke="#3b82f6"` / `currentColor`) + bold `MUDcast` wordmark (never Unicode emoji, never omit the broadcast waves).
 
 ## Layout & Accessibility Floor
 

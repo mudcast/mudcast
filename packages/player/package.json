@@ -8,6 +8,9 @@
   "exports": {
     ".": "./mudcast-player.js"
   },
+  "dependencies": {
+    "@mudcast/core": "0.2.0"
+  },
   "engines": {
     "node": ">=20"
   }

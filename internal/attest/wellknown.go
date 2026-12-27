@@ -30,6 +30,9 @@ const (
 	// DefaultMaxSkew is the default allowed clock skew when verifying attestations.
 	DefaultMaxSkew = 5 * time.Minute
 
+	// MaxMinDelaySec bounds published delay floors so duration arithmetic cannot overflow.
+	MaxMinDelaySec = 24 * 60 * 60
+
 	attestationDomainSeparator = "mudcast-attestation/1\n"
 )
 
@@ -55,8 +58,9 @@ type ConnectInfo struct {
 
 // PolicyInfo describes server-side streaming policy advertised by the MUD.
 type PolicyInfo struct {
-	MinDelaySec        int  `json:"min_delay_sec,omitempty"`
-	AllowClientStreams bool `json:"allow_client_streams"`
+	StopStreams        []string `json:"stop_streams,omitempty"`
+	MinDelaySec        int      `json:"min_delay_sec,omitempty"`
+	AllowClientStreams bool     `json:"allow_client_streams"`
 }
 
 // SigningKey is a single public key published in /.well-known/mudcast.json.
@@ -100,6 +104,8 @@ func (d *WellKnownDoc) FindSigningKey(kid string) (ed25519.PublicKey, error) {
 }
 
 // FetchWellKnown fetches and validates https://<domain>/.well-known/mudcast.json.
+// A nil client only connects to public addresses; a non-nil client is an
+// explicit caller policy and is used as configured.
 func FetchWellKnown(ctx context.Context, client *http.Client, domain string) (*WellKnownDoc, error) {
 	host := strings.TrimSpace(domain)
 	if host == "" || strings.ContainsAny(host, "/\\?# \t\r\n@") {
@@ -152,7 +158,8 @@ func FetchWellKnownURL(ctx context.Context, client *http.Client, rawURL string) 
 		return nil, ErrResponseTooLarge
 	}
 
-	var doc WellKnownDoc
+	// Client streams are allowed unless the MUD explicitly disallows them.
+	doc := WellKnownDoc{Policy: PolicyInfo{AllowClientStreams: true}}
 	if err := json.Unmarshal(body, &doc); err != nil {
 		return nil, fmt.Errorf("attest: decode json: %w", err)
 	}
@@ -161,6 +168,14 @@ func FetchWellKnownURL(ctx context.Context, client *http.Client, rawURL string) 
 	}
 	if doc.Policy.MinDelaySec < 0 {
 		return nil, fmt.Errorf("attest: negative min_delay_sec: %d", doc.Policy.MinDelaySec)
+	}
+	if doc.Policy.MinDelaySec > MaxMinDelaySec {
+		return nil, fmt.Errorf("attest: min_delay_sec %d exceeds %d", doc.Policy.MinDelaySec, MaxMinDelaySec)
+	}
+	for _, link := range []*string{&doc.PlayURL, &doc.LiveURL, &doc.Connect.MudletPackage} {
+		if u, err := url.Parse(*link); err != nil || u.Host == "" || (u.Scheme != "https" && u.Scheme != "http") {
+			*link = ""
+		}
 	}
 	return &doc, nil
 }
@@ -171,6 +186,7 @@ func cloneClientNoCrossHostRedirect(base *http.Client, initial *url.URL) *http.C
 		c = *base
 	} else {
 		c.Timeout = 10 * time.Second
+		c.Transport = publicTransport
 	}
 	origCheck := c.CheckRedirect
 	initialHost := initial.Hostname()

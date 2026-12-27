@@ -1,0 +1,83 @@
+{
+  "protocol": "mcsp/0.2",
+  "clock": {"start": "2026-12-27T00:00:00Z", "unit": "ms", "note": "t_ms is virtual milliseconds since start; steps must be non-decreasing in t_ms"},
+  "scenarios": [
+    {
+      "name": "non-ascii-split-reads", "transport": "websocket", "effective_delay_sec": 0,
+      "steps": [
+        {"t_ms": 0, "frame": {"seq": 1, "dt_ms": 0, "code": "o", "pane": "main", "data": "Caf"}},
+        {"t_ms": 10, "frame": {"seq": 2, "dt_ms": 10, "code": "o", "pane": "main", "data": "é square\n"}}
+      ],
+      "expected": {"scrollback": "Café square\n"}
+    },
+    {
+      "name": "sequence-gaps", "transport": "batch", "effective_delay_sec": 10,
+      "steps": [
+        {"t_ms": 0, "frame": {"seq": 1, "dt_ms": 0, "code": "o", "pane": "main", "data": "one\n"}},
+        {"t_ms": 10, "frame": {"seq": 2, "dt_ms": 10, "code": "o", "pane": "main", "data": "two\n"}},
+        {"t_ms": 20, "frame": {"seq": 4, "dt_ms": 10, "code": "o", "pane": "main", "data": "four\n"}},
+        {"t_ms": 20, "frame": {"seq": 1, "dt_ms": 0, "code": "o", "pane": "hud", "data": "hud\n"}}
+      ],
+      "expected": {"gaps": [{"pane": "main", "missing": [3]}], "highest_seq_by_pane": {"main": 4, "hud": 1}}
+    },
+    {
+      "name": "reconnect-resume", "transport": "websocket", "effective_delay_sec": 10,
+      "steps": [
+        {"t_ms": 0, "hello": {"type": "hello", "protocol": "mcsp/0.2", "resume_from_seq": 2}},
+        {"t_ms": 5, "welcome": {"type": "welcome", "protocol": "mcsp/0.2", "last_seq": 2, "effective_delay_sec": 10}},
+        {"t_ms": 10, "frame": {"seq": 3, "dt_ms": 5, "code": "o", "pane": "main", "data": "back\n"}}
+      ],
+      "expected": {"next_seq": 3}
+    },
+    {
+      "name": "delay-change", "transport": "websocket", "effective_delay_sec": 10,
+      "steps": [
+        {"t_ms": 0, "frame": {"seq": 1, "dt_ms": 0, "code": "o", "pane": "main", "data": "early\n"}},
+        {"t_ms": 1000, "frame": {"seq": 2, "dt_ms": 1000, "code": "s", "pane": "main", "data": {"delay_sec": 0}}},
+        {"t_ms": 2000, "frame": {"seq": 3, "dt_ms": 1000, "code": "o", "pane": "main", "data": "later\n"}}
+      ],
+      "expected": {"requested_delay_sec": 0, "effective_delay_sec": 10, "note": "explicit delay_sec 0 is present on the wire; the hub minimum wins, so seq1 (t_ms 0) publishes at virtual t_ms 10000"}
+    },
+    {
+      "name": "masked-room-info", "transport": "watch", "effective_delay_sec": 10,
+      "steps": [
+        {"t_ms": 0, "init": {"mask": "map", "state": "live", "scrollback": ["You amble along.\n"], "gmcp_latest": {"Char.Vitals": {"hp": 9}}, "recent_agent": []}}
+      ],
+      "expected": {"mask": "map", "room_info_present": false}
+    },
+    {
+      "name": "panic", "transport": "websocket", "effective_delay_sec": 10,
+      "steps": [
+        {"t_ms": 0, "frame": {"seq": 7, "dt_ms": 0, "code": "p", "pane": "main", "data": {"reason": "test"}}},
+        {"t_ms": 10, "ack": {"type": "ack", "code": "p", "seq": 7}},
+        {"t_ms": 20, "init": {"mask": "blackout", "state": "live", "scrollback": [], "gmcp_latest": {}, "recent_agent": []}}
+      ],
+      "expected": {"ack_seq": 7, "mask": "blackout"}
+    },
+    {
+      "name": "blackout-recovery", "transport": "watch", "effective_delay_sec": 10,
+      "steps": [
+        {"t_ms": 0, "frame": {"seq": 5, "dt_ms": 0, "code": "s", "pane": "main", "data": {"mask": "blackout"}}},
+        {"t_ms": 10, "frame": {"seq": 6, "dt_ms": 10, "code": "s", "pane": "main", "data": {"mask": "none"}}},
+        {"t_ms": 20, "frame": {"seq": 7, "dt_ms": 10, "code": "g", "pane": "main", "data": {"pkg": "Room.Info", "data": {"name": "New Room", "zone": "Midgaard"}}}},
+        {"t_ms": 30, "init": {"mask": "none", "state": "live", "scrollback": [], "gmcp_latest": {"Room.Info": {"name": "New Room", "zone": "Midgaard"}}, "recent_agent": []}}
+      ],
+      "expected": {"room_name": "New Room", "note": "only the post-recovery Room.Info appears; pre-blackout room state is not resurrected"}
+    },
+    {
+      "name": "clip-refusal", "transport": "http", "effective_delay_sec": 10,
+      "steps": [
+        {"t_ms": 0, "request": {"method": "POST", "path": "/v1/streams/market/clip.mcast", "retention_allow_clips": false}}
+      ],
+      "expected": {"status": 403, "code": "clips_disabled"}
+    },
+    {
+      "name": "end", "transport": "websocket", "effective_delay_sec": 10,
+      "steps": [
+        {"t_ms": 0, "frame": {"seq": 8, "dt_ms": 0, "code": "x", "pane": "main", "data": {"reason": "stopped"}}},
+        {"t_ms": 10, "init": {"mask": "none", "state": "ended", "scrollback": [], "gmcp_latest": {}, "recent_agent": []}}
+      ],
+      "expected": {"state": "ended", "reason": "stopped"}
+    }
+  ]
+}

@@ -4,6 +4,10 @@ This report records live end-to-end streaming validation of `mudcast proxy`, `mu
 
 Every platform below was streamed live through `mudcast proxy --delay 2` into a local `mudcast-server`, paired via RFC 8628 (`##live` + `POST /v1/device/approve`), verified on `GET /v1/streams` and `GET /v1/watch/{id}` (WebSocket), and exported as `.mcast` clips and `card.svg` social cards.
 
+These are undated observed runs, not re-verified for the current release candidate. They do not cover the Mudlet GUI or any npm or binary distribution.
+
+**Evidence status:** no run dates, revision hashes, or retained artefacts are recorded in this repository, so the "Pass" rows and timings below cannot be reproduced or checked locally. Do not cite them as current verification, and do not use them for broad outreach until each row is re-run (local or self-hosted hub, synthetic production) and re-recorded with a date and revision — or removed. See [`LAUNCH.md`](LAUNCH.md).
+
 ## Server Platforms Tested
 
 | Platform | Engine / Stack | Encoding | Live Stream (`o` frames) | Raw `0xFF` IAC Leaks | Mask / Blackout / Panic (`s`) | Clip + `card.svg` | `directory.FetchMSSP` |

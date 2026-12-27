@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,6 +15,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -77,6 +79,9 @@ type Config struct {
 	HTTPClient    *http.Client
 	Providers     map[string]ProviderConfig
 	Now           func() time.Time
+	// RevocationFile persists logged-out sessions. Empty keeps them in memory
+	// only, so they become valid again after a restart.
+	RevocationFile string
 }
 
 // Manager handles OAuth2 PKCE login flows and HMAC-SHA256 signed session cookies.
@@ -89,6 +94,10 @@ type Manager struct {
 	httpClient    *http.Client
 	providers     map[string]ProviderConfig
 	now           func() time.Time
+
+	revocationFile string
+	mu             sync.Mutex
+	revoked        map[string]int64 // revocationKey -> session expiry
 }
 
 type oauthStatePayload struct {
@@ -99,6 +108,7 @@ type oauthStatePayload struct {
 }
 
 type sessionPayload struct {
+	ID   string       `json:"jti,omitempty"`
 	User UserIdentity `json:"u"`
 	Iat  int64        `json:"iat"`
 	Exp  int64        `json:"exp"`
@@ -122,6 +132,10 @@ func NewManager(cfg Config) (*Manager, error) {
 	if client == nil {
 		client = &http.Client{Timeout: 10 * time.Second}
 	}
+	// Never follow redirects: a 307/308 would resend the client secret. Copy so
+	// the caller's client is not modified.
+	noRedirect := *client
+	noRedirect.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	nowFn := cfg.Now
 	if nowFn == nil {
 		nowFn = time.Now
@@ -139,16 +153,23 @@ func NewManager(cfg Config) (*Manager, error) {
 		providers[key] = applyProviderDefaults(key, raw)
 	}
 
-	return &Manager{
+	m := &Manager{
+		revocationFile: cfg.RevocationFile,
+		revoked:        map[string]int64{},
+
 		secret:        secretCopy,
 		sessionTTL:    sessionTTL,
 		stateTTL:      stateTTL,
 		secureCookies: cfg.SecureCookies,
 		cookieDomain:  cfg.CookieDomain,
-		httpClient:    client,
+		httpClient:    &noRedirect,
 		providers:     providers,
 		now:           nowFn,
-	}, nil
+	}
+	if err := m.loadRevocations(); err != nil {
+		return nil, err
+	}
+	return m, nil
 }
 
 func applyProviderDefaults(name string, cfg ProviderConfig) ProviderConfig {
@@ -164,7 +185,7 @@ func applyProviderDefaults(name string, cfg ProviderConfig) ProviderConfig {
 			cfg.UserInfoURL = "https://openidconnect.googleapis.com/v1/userinfo"
 		}
 		if len(cfg.Scopes) == 0 {
-			cfg.Scopes = []string{"openid", "profile", "email"}
+			cfg.Scopes = []string{"openid", "profile"}
 		}
 	case ProviderDiscord:
 		if cfg.AuthURL == "" {
@@ -318,8 +339,14 @@ func (m *Manager) IssueSessionCookie(id UserIdentity, isHTTPS bool) (*http.Cooki
 	if id.Provider == "" || id.Subject == "" {
 		return nil, errors.New("auth: identity requires provider and subject")
 	}
+	sessionID, err := randomBase64URL(16)
+	if err != nil {
+		return nil, fmt.Errorf("auth: generate session id: %w", err)
+	}
+	id.AvatarURL = sanitizeAvatarURL(id.AvatarURL)
 	now := m.now()
 	payload := sessionPayload{
+		ID:   sessionID,
 		User: id,
 		Iat:  now.Unix(),
 		Exp:  now.Add(m.sessionTTL).Unix(),
@@ -353,13 +380,19 @@ func (m *Manager) VerifySession(r *http.Request) (*UserIdentity, bool) {
 	if err := m.verifyJSON(c.Value, &payload); err != nil {
 		return nil, false
 	}
-	if m.now().Unix() >= payload.Exp {
+	if m.now().Unix() >= payload.Exp || m.isRevoked(c.Value) {
 		return nil, false
 	}
 	if payload.User.Provider == "" || payload.User.Subject == "" {
 		return nil, false
 	}
 	user := payload.User
+	user.AvatarURL = sanitizeAvatarURL(user.AvatarURL)
+	// Sessions issued by earlier releases carry an email- or name-derived
+	// Google handle, so never trust the cookie's copy.
+	if user.Provider == ProviderGoogle {
+		m.applyGoogleHandle(&user)
+	}
 	return &user, true
 }
 
@@ -473,24 +506,19 @@ func (m *Manager) fetchUserIdentity(ctx context.Context, provider string, p Prov
 		var u struct {
 			Sub     string `json:"sub"`
 			Name    string `json:"name"`
-			Email   string `json:"email"`
 			Picture string `json:"picture"`
 		}
 		if err := json.Unmarshal(body, &u); err != nil || u.Sub == "" {
 			return nil, fmt.Errorf("%w: invalid google profile", ErrUserInfoFetch)
 		}
-		handle := handleFromEmailOrName(u.Email, u.Name, u.Sub)
-		display := u.Name
-		if display == "" {
-			display = handle
-		}
-		return &UserIdentity{
+		id := &UserIdentity{
 			Provider:    ProviderGoogle,
 			Subject:     u.Sub,
-			Handle:      handle,
-			DisplayName: display,
-			AvatarURL:   u.Picture,
-		}, nil
+			DisplayName: strings.TrimSpace(u.Name),
+			AvatarURL:   sanitizeAvatarURL(u.Picture),
+		}
+		m.applyGoogleHandle(id)
+		return id, nil
 
 	case ProviderDiscord:
 		var u struct {
@@ -499,7 +527,7 @@ func (m *Manager) fetchUserIdentity(ctx context.Context, provider string, p Prov
 			GlobalName string `json:"global_name"`
 			Avatar     string `json:"avatar"`
 		}
-		if err := json.Unmarshal(body, &u); err != nil || u.ID == "" {
+		if err := json.Unmarshal(body, &u); err != nil || u.ID == "" || strings.TrimSpace(u.Username) == "" {
 			return nil, fmt.Errorf("%w: invalid discord profile", ErrUserInfoFetch)
 		}
 		display := u.GlobalName
@@ -507,7 +535,7 @@ func (m *Manager) fetchUserIdentity(ctx context.Context, provider string, p Prov
 			display = u.Username
 		}
 		var avatarURL string
-		if u.Avatar != "" {
+		if isPathToken(u.ID) && isPathToken(u.Avatar) {
 			avatarURL = fmt.Sprintf("https://cdn.discordapp.com/avatars/%s/%s.png", u.ID, u.Avatar)
 		}
 		return &UserIdentity{
@@ -537,7 +565,7 @@ func (m *Manager) fetchUserIdentity(ctx context.Context, provider string, p Prov
 			Subject:     strconv.FormatInt(u.ID, 10),
 			Handle:      u.Login,
 			DisplayName: display,
-			AvatarURL:   u.AvatarURL,
+			AvatarURL:   sanitizeAvatarURL(u.AvatarURL),
 		}, nil
 
 	default:
@@ -598,12 +626,22 @@ func randomBase64URL(n int) (string, error) {
 	return base64.RawURLEncoding.EncodeToString(b), nil
 }
 
-func handleFromEmailOrName(email, name, fallback string) string {
-	if at := strings.IndexByte(email, '@'); at > 0 {
-		return email[:at]
+// applyGoogleHandle sets the public broadcaster name to a stable pseudonym. A
+// Google profile name may be a real full name, so it is never published; it is
+// only shown back to the signed-in user, and dropped if it looks like an address.
+func (m *Manager) applyGoogleHandle(u *UserIdentity) {
+	u.Handle = m.googleHandle(u.Subject)
+	if u.DisplayName == "" || strings.Contains(u.DisplayName, "@") {
+		u.DisplayName = u.Handle
 	}
-	if trimmed := strings.TrimSpace(name); trimmed != "" {
-		return strings.ToLower(strings.ReplaceAll(trimmed, " ", "_"))
-	}
-	return fallback
+}
+
+// googleHandle is HMAC-SHA256(session secret, domain || subject), truncated to
+// 96 bits. The NUL separator cannot occur in the base64url input that computeMAC
+// signs, so a handle can never double as a token signature. Rotating the secret
+// changes every Google handle.
+func (m *Manager) googleHandle(subject string) string {
+	mac := hmac.New(sha256.New, m.secret)
+	_, _ = mac.Write([]byte("mudcast/google-handle/v1\x00" + subject))
+	return "google_" + hex.EncodeToString(mac.Sum(nil)[:12])
 }

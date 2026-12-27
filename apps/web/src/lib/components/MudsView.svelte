@@ -1,14 +1,18 @@
 <script lang="ts">
   import type { MudInfo } from "../types";
-  import { safeHttpUrl } from "../utils";
+  import { privacyModeLabel, safeHttpUrl } from "../utils";
 
   interface Props {
     muds: MudInfo[];
+    loading: boolean;
+    error: string;
+    lastUpdated?: Date | null;
     onRefreshMuds: () => Promise<void>;
+    onWatchMud: (slug: string) => void;
     onAnnounce: (msg: string) => void;
   }
 
-  let { muds, onRefreshMuds, onAnnounce }: Props = $props();
+  let { muds, loading, error, lastUpdated = null, onRefreshMuds, onWatchMud, onAnnounce }: Props = $props();
 
   let domainInput = $state("");
   let verifying = $state(false);
@@ -18,7 +22,6 @@
     muds.map((mud) => ({
       mud,
       playHref: safeHttpUrl(mud.play_url),
-      liveHref: safeHttpUrl(mud.live_url),
       badgeSlug: mud.slug || mud.domain || "",
     }))
   );
@@ -77,10 +80,23 @@
     <div>
       <h1 id="muds-heading" class="view-title">MUD Directory</h1>
       <p class="view-subtitle">
-        MUDs supporting MUDcast with cryptographic <code class="mono">/.well-known/mudcast.json</code> verification and live MSSP player counts.
+        MUDs listed on this hub. “Verified” marks a checked <code class="mono">/.well-known/mudcast.json</code>; player counts appear when the MUD reports them over MSSP.
+        {#if lastUpdated}
+          <span class="last-updated">Last refreshed <time datetime={lastUpdated.toISOString()}>{lastUpdated.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</time></span>
+        {/if}
       </p>
     </div>
+    <button type="button" class="btn" disabled={loading} onclick={onRefreshMuds}>
+      {loading ? "Refreshing…" : "Refresh"}
+    </button>
   </div>
+
+  {#if error}
+    <div class="request-error" role="alert">
+      <span>{error} {muds.length > 0 ? "Showing the last successful directory." : ""}</span>
+      <button type="button" class="btn btn-sm" onclick={onRefreshMuds}>Retry</button>
+    </div>
+  {/if}
 
   <form class="verify-card" onsubmit={handleVerify} novalidate>
     <div class="verify-copy">
@@ -121,12 +137,18 @@
   {#if mudItems.length === 0}
     <div class="muds-empty">
       <p class="empty-msg">
-        No MUDs registered yet. Verify a domain with <code class="mono">/.well-known/mudcast.json</code> above to list your game.
+        {#if loading}
+          Loading the MUD directory…
+        {:else if !error}
+          No MUDs registered yet. Verify a domain with <code class="mono">/.well-known/mudcast.json</code> above to list your game.
+        {:else}
+          The directory could not be loaded. Retry above to check again.
+        {/if}
       </p>
     </div>
   {:else}
     <ul class="muds-grid">
-      {#each mudItems as { mud, playHref, liveHref, badgeSlug } (mud.slug || mud.domain || mud.name)}
+      {#each mudItems as { mud, playHref, badgeSlug } (mud.slug || mud.domain || mud.name)}
         <li class="mud-card">
           <div class="mud-head">
             <div class="mud-title-col">
@@ -166,6 +188,24 @@
             {#if typeof mud.min_delay_sec === "number" && mud.min_delay_sec > 0}
               <span class="pill tabular">{mud.min_delay_sec}s min delay</span>
             {/if}
+            {#if privacyModeLabel(mud.privacy_mode)}
+              <span class="pill">{privacyModeLabel(mud.privacy_mode)}</span>
+            {/if}
+            {#if mud.delay_enforced === true}
+              <span class="pill">Hub-enforced delay</span>
+            {/if}
+            {#if mud.policy_checked_at}
+              <span class="pill">
+                Policy checked
+                <time datetime={mud.policy_checked_at}>
+                  {new Date(mud.policy_checked_at).toLocaleDateString(undefined, {
+                    month: "short",
+                    day: "numeric",
+                    year: "numeric",
+                  })}
+                </time>
+              </span>
+            {/if}
           </div>
 
           {#if badgeSlug}
@@ -179,7 +219,7 @@
             </div>
           {/if}
 
-          {#if playHref || liveHref}
+          {#if playHref || badgeSlug}
             <div class="mud-actions">
               {#if playHref}
                 <a
@@ -192,16 +232,15 @@
                   Play
                 </a>
               {/if}
-              {#if liveHref}
-                <a
+              {#if badgeSlug}
+                <button
+                  type="button"
                   class="btn btn-sm"
-                  href={liveHref}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  aria-label={`Watch live streams for ${mud.name || mud.domain}`}
+                  onclick={() => onWatchMud(badgeSlug)}
+                  aria-label={`Watch live streams for ${mud.name || mud.domain || badgeSlug}`}
                 >
                   Watch Live
-                </a>
+                </button>
               {/if}
             </div>
           {/if}
@@ -219,6 +258,11 @@
   }
 
   .view-header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: 0.75rem;
     padding-bottom: 1rem;
     border-bottom: 1px solid var(--border);
   }
@@ -235,6 +279,25 @@
     margin: 0.3rem 0 0;
     font-size: 0.9rem;
     color: var(--ink-muted);
+  }
+
+  .last-updated {
+    display: block;
+    margin-top: 0.2rem;
+    font-size: 0.78rem;
+  }
+
+  .request-error {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.65rem;
+    padding: 0.75rem;
+    border: 1px solid var(--danger);
+    border-radius: var(--radius-sm);
+    color: var(--danger);
+    font-size: 0.84rem;
   }
 
   .verify-card {
@@ -287,7 +350,7 @@
   }
 
   .verify-status.is-error {
-    color: var(--live);
+    color: var(--danger);
   }
 
   .muds-grid {
@@ -295,7 +358,7 @@
     margin: 0;
     padding: 0;
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(310px, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 310px), 1fr));
     gap: 1rem;
   }
 
@@ -375,5 +438,11 @@
     margin: 0;
     font-size: 0.88rem;
     color: var(--ink-muted);
+  }
+
+  @media (pointer: coarse) {
+    .text-input {
+      min-block-size: 44px;
+    }
   }
 </style>

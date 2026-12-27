@@ -1,0 +1,91 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  REQUIRE_INTEGRATED: "1"
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  go:
+    name: Go (hub + SDK)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: |
+            go.sum
+            sdk/go/go.sum
+      - run: make build
+      - run: make vet
+      - run: make test
+
+  packages:
+    name: JS packages and staging tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      # Browser tests self-skip without a browser; fail instead of passing silently.
+      REQUIRE_BROWSER: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      # Without these the Mudlet and TinTin++ tests skip silently.
+      - name: Install integration test tools
+        run: sudo apt-get update && sudo apt-get install -y redis-server tintin++
+      # Headless Chromium for packages/player/browser.test.mjs and the
+      # packaged-player browser smoke; discovery looks in ~/.cache/ms-playwright.
+      - name: Install headless Chromium for browser tests
+        run: npx --yes playwright@1.49.1 install --with-deps chromium
+      - run: make test-node
+      - run: make check-packages
+      - run: make check-scripts
+
+  site:
+    name: Static site, binary, route smoke
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    needs: [go, packages]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Svelte app type check
+        run: make web-check
+      - name: Build static site (fails on broken docs links)
+        run: make site
+      - name: Build hub binary
+        run: make server
+      - name: Route smoke with production flags
+        run: make smoke
+      # After smoke: rebuilding the site would wipe dist/web/downloads. Nothing is uploaded.
+      - name: Build and verify player downloads
+        run: make cli downloads verify-downloads
+
+  image:
+    name: Container image (build only)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    needs: [go]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build image
+        run: docker build -t mudcast/mudcast:ci .

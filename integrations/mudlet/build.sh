@@ -17,7 +17,7 @@ if [[ ! -f "$CONFIG_LUA" ]]; then
 fi
 
 # Generate MudletPackage XML from src/mudcast.lua and validate well-formedness.
-python3 - "$LUA_SRC" "$XML_OUT" <<'PY'
+python3 -I - "$LUA_SRC" "$XML_OUT" <<'PY'
 import sys
 import xml.etree.ElementTree as ET
 from xml.sax.saxutils import escape
@@ -82,7 +82,7 @@ xml_doc = f"""<?xml version="1.0" encoding="UTF-8"?>
 \t\t\t\t<script>mudcast.command(matches[2])</script>
 \t\t\t\t<command></command>
 \t\t\t\t<packageName></packageName>
-\t\t\t\t<regex>^(?:mc|mudcast)(?:\\s+(.*\\S))?\\s*$</regex>
+\t\t\t\t<regex>(?i)^(?:mc|mudcast)(?:\\s+(.*\\S))?\\s*$</regex>
 \t\t\t</Alias>
 \t\t</AliasGroup>
 \t</AliasPackage>
@@ -115,10 +115,20 @@ with open(xml_path, "w", encoding="utf-8", newline="\n") as f:
 ET.parse(xml_path)
 PY
 
-rm -f "$PKG_OUT"
-(
-  cd "$DIR"
-  zip -q -X mudcast.mpackage config.lua mudcast.xml
-)
+# Deterministic archive: fixed order, timestamps and modes, no compression
+# (stored entries do not depend on the local zlib version).
+python3 -I - "$CONFIG_LUA" "$XML_OUT" "$PKG_OUT" <<'PY'
+import sys
+import zipfile
+
+config, xml, out = sys.argv[1:4]
+with zipfile.ZipFile(out, "w") as z:
+    for name, path in (("config.lua", config), ("mudcast.xml", xml)):
+        item = zipfile.ZipInfo(name, date_time=(2020, 1, 1, 0, 0, 0))
+        item.create_system = 3
+        item.external_attr = 0o100644 << 16
+        with open(path, "rb") as f:
+            z.writestr(item, f.read())
+PY
 
 echo "Built $PKG_OUT ($(wc -c < "$PKG_OUT") bytes)"

@@ -48,8 +48,8 @@ func TestMUDBadgeSVG(t *testing.T) {
 	if ct := resp.Header.Get("Content-Type"); !strings.Contains(ct, "image/svg+xml") {
 		t.Fatalf("Content-Type = %q, want image/svg+xml", ct)
 	}
-	if cors := resp.Header.Get("Access-Control-Allow-Origin"); cors != "*" {
-		t.Fatalf("CORS = %q, want *", cors)
+	if cors := resp.Header.Get("Access-Control-Allow-Origin"); cors != "" {
+		t.Fatalf("unexpected wildcard CORS: %q", cors)
 	}
 	rawBody, err := io.ReadAll(resp.Body)
 	if err != nil {

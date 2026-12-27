@@ -1,0 +1,67 @@
+name: cli
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cli-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Cross-compile and pack
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node --test packages/cli/test/launcher.test.mjs scripts/build-cli.test.mjs
+      - run: node scripts/build-cli.mjs
+      - name: Rebuild and require identical checksums
+        run: |
+          cp dist/cli/SHA256SUMS "$RUNNER_TEMP/SHA256SUMS"
+          node scripts/build-cli.mjs
+          diff "$RUNNER_TEMP/SHA256SUMS" dist/cli/SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mudcast-cli
+          path: dist/cli/
+          if-no-files-found: error
+
+  install:
+    name: Offline global install (${{ matrix.os }})
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - ubuntu-latest
+          - ubuntu-24.04-arm
+          - macos-latest
+          - macos-15-intel
+          - windows-latest
+          - windows-11-arm
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      # No setup-go: the check itself fails if Go is on its restricted PATH.
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@v4
+        with:
+          name: mudcast-cli
+          path: dist/cli
+      - run: node --test packages/cli/test/launcher.test.mjs
+      - run: node --test scripts/build-cli-install-check.mjs

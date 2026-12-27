@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"html"
 	"io"
+	"log"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -18,6 +20,8 @@ import (
 	"github.com/mudcast/mudcast/internal/directory"
 	mudcast "github.com/mudcast/mudcast/sdk/go"
 )
+
+var errClipBlackout = errors.New("hub: clips withdrawn during blackout")
 
 const (
 	defaultClipsLimit = 50
@@ -48,18 +52,88 @@ func (h *Hub) handleListClips(w http.ResponseWriter, r *http.Request) {
 
 	list, err := h.directory.ListClips(mud, limit)
 	if err != nil {
-		writeJSONError(w, http.StatusInternalServerError, "clips_error", err.Error(), true)
+		writeClipInternalError(w, "clips_error", err)
 		return
 	}
-	if list == nil {
-		list = []directory.ClipRecord{}
+	live := make([]directory.ClipRecord, 0, len(list))
+	ttl := currentClipLimits().ttl
+	for _, rec := range list {
+		if h.clipRecordExpired(rec, ttl) {
+			continue
+		}
+		rec.FilePath = ""
+		live = append(live, rec)
 	}
-	writeJSON(w, http.StatusOK, list)
+	writeJSON(w, http.StatusOK, live)
+}
+
+// writeClipInternalError logs the detail locally; OS errors carry server
+// filesystem paths that must not reach public clients.
+func writeClipInternalError(w http.ResponseWriter, code string, err error) {
+	log.Printf("clips: %s: %v", code, err)
+	writeJSONError(w, http.StatusInternalServerError, code, "internal clip error", true)
+}
+
+// streamBlackedOut reports whether the stream is currently under blackout, and
+// its directory slug for webhook filtering.
+func (h *Hub) streamBlackedOut(streamID string) (bool, string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	s, ok := h.streams[streamID]
+	if !ok {
+		return false, ""
+	}
+	return s.mask == mudcast.MaskBlackout, s.meta.Slug
+}
+
+// streamForClip returns the broadcast currently registered as streamID.
+func (h *Hub) streamForClip(streamID string) *stream {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.streams[streamID]
+}
+
+// clipWithdrawn reports why a clip taken from origin may no longer be saved or
+// announced, or nil. A broadcast that ended normally stays permitted after it is
+// evicted; one stopped or replaced while still running does not.
+func (h *Hub) clipWithdrawn(streamID string, origin *stream) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if origin == nil {
+		return ErrStreamNotFound
+	}
+	if !origin.meta.Retention.AllowClips {
+		return ErrClipsDisabled
+	}
+	if origin.mask == mudcast.MaskBlackout {
+		return errClipBlackout
+	}
+	if h.streams[streamID] != origin && origin.state != StateEnded {
+		return ErrStreamNotFound
+	}
+	return nil
+}
+
+// webhookBaseURL returns the base URL safe to announce to third parties. The
+// request Host header is client-controlled, so without a configured public URL
+// only loopback hosts are trusted and links are otherwise relative.
+func (h *Hub) webhookBaseURL(r *http.Request) string {
+	if h.publicBaseURL != "" {
+		return h.publicBaseURL
+	}
+	host := r.Host
+	if name, _, err := net.SplitHostPort(host); err == nil {
+		host = name
+	}
+	if ip := net.ParseIP(host); strings.EqualFold(host, "localhost") || (ip != nil && ip.IsLoopback()) {
+		return h.baseURLForRequest(r)
+	}
+	return ""
 }
 
 func (h *Hub) handleCreateClip(w http.ResponseWriter, r *http.Request) {
-	if !h.allowPairingRate(r) {
-		writeJSONError(w, http.StatusTooManyRequests, "rate_limited", "too many clip requests", true)
+	if ok, retry := h.allowPairingRateRetry(r); !ok {
+		writeRateLimitedError(w, "rate_limited", "too many clip requests", retry)
 		return
 	}
 	if h.directory == nil || h.clipsDir == "" {
@@ -84,7 +158,22 @@ func (h *Hub) handleCreateClip(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	header, frames, err := h.ExportClip(streamID)
+	if !isSameOriginOrEmpty(r) {
+		writeJSONError(w, 403, "origin_forbidden", "cross-origin clip write rejected", false)
+		return
+	}
+	h.clipWriteMu.Lock()
+	defer h.clipWriteMu.Unlock()
+	origin := h.streamForClip(streamID) // captured before export to detect stop/replace
+	header, frames, trimmed, err := h.exportWindow(streamID)
+	// Checked after export: a panic landing in between must still refuse the save.
+	// exportWindow has already hidden unknown/not-yet-public streams.
+	if err == nil {
+		if dark, _ := h.streamBlackedOut(streamID); dark {
+			writeJSONError(w, http.StatusConflict, "blackout", "clips cannot be saved during blackout", true)
+			return
+		}
+	}
 	if err != nil {
 		switch {
 		case errors.Is(err, ErrStreamNotFound):
@@ -92,10 +181,12 @@ func (h *Hub) handleCreateClip(w http.ResponseWriter, r *http.Request) {
 		case errors.Is(err, ErrClipsDisabled):
 			writeJSONError(w, http.StatusForbidden, "clips_disabled", err.Error(), false)
 		default:
-			writeJSONError(w, http.StatusInternalServerError, "clip_error", err.Error(), true)
+			writeClipInternalError(w, "clip_error", err)
 		}
 		return
 	}
+
+	limits := currentClipLimits()
 
 	if title := sanitizePairingText(req.Title, maxClipTitleLen); title != "" {
 		header.Title = title
@@ -103,27 +194,42 @@ func (h *Hub) handleCreateClip(w http.ResponseWriter, r *http.Request) {
 
 	body, err := MarshalMcastNDJSON(header, frames)
 	if err != nil {
-		writeJSONError(w, http.StatusInternalServerError, "marshal_error", err.Error(), true)
+		writeClipInternalError(w, "marshal_error", err)
+		return
+	}
+	if len(frames) == 0 {
+		writeJSONError(w, http.StatusConflict, "empty_clip", "no published frames in the permitted clip window", false)
+		return
+	}
+	if limits.maxCount == 0 || int64(len(body)) > min(limits.maxBytes, maxClipFileBytes) {
+		writeJSONError(w, http.StatusRequestEntityTooLarge, "clip_too_large", "clip exceeds maximum storable size", false)
 		return
 	}
 
+	// The directory must exist before the disk probe, or the first save skips it.
 	if err := os.MkdirAll(h.clipsDir, 0o755); err != nil {
-		writeJSONError(w, http.StatusInternalServerError, "clip_storage_error", err.Error(), true)
+		writeClipInternalError(w, "clip_storage_error", err)
 		return
+	}
+
+	// Low-disk guard: reclaim expired/overflow clips first, then refuse the
+	// write when it would push the filesystem below the operator floor.
+	if limits.minFree > 0 {
+		need := int64(len(body)) + limits.minFree
+		if avail, ok := clipAvailableBytes(h.clipsDir); ok && avail < need {
+			h.enforceClipLimits()
+			if avail, ok := clipAvailableBytes(h.clipsDir); ok && avail < need {
+				writeJSONError(w, http.StatusInsufficientStorage, "clip_storage_full", "clip storage is full", true)
+				return
+			}
+		}
 	}
 
 	clipID := randomHex(6) // 12 lowercase hex chars
 	destPath := filepath.Join(h.clipsDir, clipID+".mcast")
 	if err := writeFileAtomic(destPath, body); err != nil {
-		writeJSONError(w, http.StatusInternalServerError, "clip_storage_error", err.Error(), true)
+		writeClipInternalError(w, "clip_storage_error", err)
 		return
-	}
-
-	var durationMS int64
-	for _, f := range frames {
-		if f.DtMS > 0 {
-			durationMS += f.DtMS
-		}
 	}
 
 	rec := directory.ClipRecord{
@@ -134,34 +240,66 @@ func (h *Hub) handleCreateClip(w http.ResponseWriter, r *http.Request) {
 		BroadcasterType: header.BroadcasterType,
 		Character:       header.Character,
 		Title:           header.Title,
-		DurationMS:      durationMS,
+		DurationMS:      clipDurationMS(frames),
 		FrameCount:      len(frames),
 		FilePath:        destPath,
 		CreatedAt:       h.nowFn().UTC(),
 	}
 	if err := h.directory.SaveClip(rec); err != nil {
 		_ = os.Remove(destPath)
-		writeJSONError(w, http.StatusInternalServerError, "clip_storage_error", err.Error(), true)
+		writeClipInternalError(w, "clip_storage_error", err)
 		return
 	}
 
+	// A panic, operator stop or consent revocation during the disk write
+	// discards the clip before anyone is told about it.
+	_, slug := h.streamBlackedOut(streamID)
+	if reason := h.clipWithdrawn(streamID, origin); reason != nil {
+		if err := h.DeleteSavedClip(clipID); err != nil {
+			log.Printf("clips: discarding withdrawn %s: %v", clipID, err)
+		}
+		switch {
+		case errors.Is(reason, errClipBlackout):
+			writeJSONError(w, http.StatusConflict, "blackout", "clips cannot be saved during blackout", true)
+		case errors.Is(reason, ErrClipsDisabled):
+			writeJSONError(w, http.StatusForbidden, "clips_disabled", reason.Error(), false)
+		default:
+			writeJSONError(w, http.StatusNotFound, "stream_not_found", reason.Error(), false)
+		}
+		return
+	}
+
+	// Bounded storage: evict expired and oldest clips beyond the configured
+	// count/byte budgets so public saves can never fill the disk.
+	h.enforceClipLimits()
+	if _, ok, err := h.directory.GetClip(clipID); err != nil || !ok {
+		writeJSONError(w, http.StatusInsufficientStorage, "clip_storage_full", "unable to retain clip", true)
+		return
+	}
 	if h.webhooks != nil {
-		baseURL := h.baseURLForRequest(r)
-		h.webhooks.EmitClipCreated(
+		baseURL := h.webhookBaseURL(r)
+		h.webhooks.emitClipCreated(
+			func() bool {
+				_, found, err := h.directory.GetClip(clipID)
+				return err == nil && found && !h.clipExpired(clipID) && h.clipWithdrawn(streamID, origin) == nil
+			},
 			rec,
 			header.MUDName,
 			baseURL+"/clip/"+clipID,
 			baseURL+"/v1/clips/"+clipID+"/card.png",
 			rec.CreatedAt,
+			slug,
 		)
 	}
 
+	rec.FilePath = ""
 	writeJSON(w, http.StatusCreated, map[string]any{
 		"clip_id":      clipID,
 		"clip_url":     "/clip/" + clipID,
 		"mcast_url":    "/v1/clips/" + clipID + ".mcast",
 		"card_url":     "/v1/clips/" + clipID + "/card.svg",
 		"card_png_url": "/v1/clips/" + clipID + "/card.png",
+		"trimmed":      trimmed,
 		"record":       rec,
 	})
 }
@@ -182,13 +320,17 @@ func (h *Hub) handleGetClipMcast(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if h.clipExpired(id) {
+		writeJSONError(w, http.StatusNotFound, "clip_not_found", "clip not found", false)
+		return
+	}
 	data, err := os.ReadFile(filepath.Join(h.clipsDir, id+".mcast"))
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			writeJSONError(w, http.StatusNotFound, "clip_not_found", "clip not found", false)
 			return
 		}
-		writeJSONError(w, http.StatusInternalServerError, "clip_read_error", err.Error(), true)
+		writeClipInternalError(w, "clip_read_error", err)
 		return
 	}
 
@@ -208,13 +350,17 @@ func (h *Hub) handleGetClipCardSVG(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if h.clipExpired(id) {
+		writeJSONError(w, http.StatusNotFound, "clip_not_found", "clip not found", false)
+		return
+	}
 	data, err := os.ReadFile(filepath.Join(h.clipsDir, id+".mcast"))
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			writeJSONError(w, http.StatusNotFound, "clip_not_found", "clip not found", false)
 			return
 		}
-		writeJSONError(w, http.StatusInternalServerError, "clip_read_error", err.Error(), true)
+		writeClipInternalError(w, "clip_read_error", err)
 		return
 	}
 
@@ -233,7 +379,7 @@ func (h *Hub) handleClipPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("id")
-	if !isValidClipID(id) {
+	if !isValidClipID(id) || h.clipExpired(id) {
 		http.NotFound(w, r)
 		return
 	}

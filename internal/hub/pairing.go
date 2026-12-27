@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	mudcast "github.com/mudcast/mudcast/sdk/go"
 )
@@ -24,6 +25,11 @@ const (
 	ingestTokenTTL        = 24 * time.Hour
 	maxPendingDeviceCodes = 1024
 	maxActiveIngestTokens = 4096
+	// maxTokensPerBroadcaster stops one account from using up the global cap.
+	maxTokensPerBroadcaster = 64
+	// maxPairingDelaySec bounds the client-reported delay shown on the
+	// pairing page (one day, matching the Mudlet client's own limit).
+	maxPairingDelaySec = 86400
 )
 
 // Sentinel errors returned by PairingStore operations.
@@ -42,7 +48,8 @@ func sanitizePairingText(s string, maxLen int) string {
 	b.Grow(len(s))
 	n := 0
 	for _, r := range s {
-		if r < 0x20 || r == 0x7f {
+		// Controls and bidi overrides can disguise identity on the approval page.
+		if unicode.IsControl(r) || unicode.Is(unicode.Bidi_Control, r) {
 			continue
 		}
 		if n >= maxLen {
@@ -65,12 +72,51 @@ type IngestGrant struct {
 
 // DeviceLookupInfo holds safe display metadata returned to the /pair confirmation UI.
 // It intentionally never includes device_code.
+//
+// The disclosure fields are the client's normalised claims about what
+// approval will publish, and are always present (no omitempty) so an
+// explicit off/0 is visible as such. VerifiedMUD is always false
+// here: a device-code request is unattested, and origin verification
+// happens separately (attestation at ingest), never by client
+// self-assertion.
 type DeviceLookupInfo struct {
 	MUD       string `json:"mud,omitempty"`
 	MUDName   string `json:"mud_name,omitempty"`
 	Character string `json:"character,omitempty"`
 	Title     string `json:"title,omitempty"`
-	ExpiresIn int    `json:"expires_in"`
+	DelaySec  int    `json:"delay_sec"`
+	// PrivacyMode is one of structural | heuristic | none, or "" when
+	// the client disclosed nothing recognisable.
+	PrivacyMode string `json:"privacy_mode"`
+	VerifiedMUD bool   `json:"verified_mud"`
+	AllowClips  bool   `json:"allow_clips"`
+	AllowVOD    bool   `json:"allow_vod"`
+	GMCP        bool   `json:"gmcp"`
+	ExpiresIn   int    `json:"expires_in"`
+}
+
+// normalizePairingDisclosure sanitises the client-reported consent
+// fields so the pairing page never renders raw client claims: the
+// delay is clamped to [0, maxPairingDelaySec], the privacy mode is
+// restricted to the known modes (anything else is dropped, not
+// echoed), and VerifiedMUD is forced false because a device-code
+// request carries no origin attestation.
+func normalizePairingDisclosure(req mudcast.DeviceCodeRequest) mudcast.DeviceCodeRequest {
+	if req.DelaySec < 0 {
+		req.DelaySec = 0
+	}
+	if req.DelaySec > maxPairingDelaySec {
+		req.DelaySec = maxPairingDelaySec
+	}
+	mode := strings.ToLower(sanitizePairingText(req.PrivacyMode, 16))
+	switch mode {
+	case mudcast.PrivacyStructural, mudcast.PrivacyHeuristic, mudcast.PrivacyNone:
+		req.PrivacyMode = mode
+	default:
+		req.PrivacyMode = ""
+	}
+	req.VerifiedMUD = false
+	return req
 }
 
 type deviceEntry struct {
@@ -93,6 +139,7 @@ type PairingStore struct {
 	byDevice map[string]*deviceEntry
 	byUser   map[string]*deviceEntry
 	tokens   map[string]IngestGrant
+	policy   policyGate // kept here so it is per-Hub
 }
 
 // NewPairingStore creates a new PairingStore using nowFn (or time.Now when nil).
@@ -123,6 +170,7 @@ func (s *PairingStore) Create(req mudcast.DeviceCodeRequest, baseURL string) (mu
 	req.Character = sanitizePairingText(req.Character, 64)
 	req.Title = sanitizePairingText(req.Title, 200)
 	req.BroadcasterType = sanitizePairingText(req.BroadcasterType, 16)
+	req = normalizePairingDisclosure(req)
 
 	now := s.now()
 
@@ -200,11 +248,17 @@ func (s *PairingStore) LookupByUserCode(userCode string) (DeviceLookupInfo, erro
 	}
 
 	return DeviceLookupInfo{
-		MUD:       entry.req.MUD,
-		MUDName:   entry.req.MUDName,
-		Character: entry.req.Character,
-		Title:     entry.req.Title,
-		ExpiresIn: rem,
+		MUD:         entry.req.MUD,
+		MUDName:     entry.req.MUDName,
+		Character:   entry.req.Character,
+		Title:       entry.req.Title,
+		DelaySec:    entry.req.DelaySec,
+		PrivacyMode: entry.req.PrivacyMode,
+		VerifiedMUD: entry.req.VerifiedMUD,
+		AllowClips:  entry.req.AllowClips,
+		AllowVOD:    entry.req.AllowVOD,
+		GMCP:        entry.req.GMCP,
+		ExpiresIn:   rem,
 	}, nil
 }
 
@@ -239,6 +293,15 @@ func (s *PairingStore) Approve(userCode, broadcaster string) (string, error) {
 
 	s.evictExpiredTokensLocked(now)
 	if len(s.tokens) >= maxActiveIngestTokens {
+		return "", ErrTooManyTokens
+	}
+	held := 0
+	for _, g := range s.tokens {
+		if strings.EqualFold(g.Broadcaster, handle) {
+			held++
+		}
+	}
+	if held >= maxTokensPerBroadcaster {
 		return "", ErrTooManyTokens
 	}
 

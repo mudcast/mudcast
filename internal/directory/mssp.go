@@ -9,7 +9,19 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/mudcast/mudcast/internal/attest"
 )
+
+// CrawlAddr returns the plaintext Telnet endpoint to crawl for rec. TLS-only
+// records report false: MSSP over TLS is not implemented.
+func CrawlAddr(rec MUDRecord) (string, bool) {
+	addr := strings.TrimSpace(rec.Telnet)
+	if addr == "" || strings.EqualFold(addr, strings.TrimSpace(rec.TelnetTLS)) {
+		return "", false
+	}
+	return addr, true
+}
 
 // Telnet & MSSP (Option 70) protocol constants.
 const (
@@ -41,7 +53,12 @@ var (
 
 // FetchMSSP connects to a MUD Telnet server at addr, negotiates Telnet Option 70 (MSSP),
 // and parses the returned key-value pairs with a strict 5s timeout and 16 KiB read cap.
+// Only public destination addresses are dialed.
 func FetchMSSP(ctx context.Context, addr string) (map[string]string, error) {
+	return fetchMSSP(ctx, addr, net.Dialer{Control: attest.PublicDialControl})
+}
+
+func fetchMSSP(ctx context.Context, addr string, dialer net.Dialer) (map[string]string, error) {
 	if strings.TrimSpace(addr) == "" {
 		return nil, errors.New("directory: empty MSSP address")
 	}
@@ -53,7 +70,6 @@ func FetchMSSP(ctx context.Context, addr string) (map[string]string, error) {
 	crawlCtx, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
 
-	var dialer net.Dialer
 	conn, err := dialer.DialContext(crawlCtx, "tcp", addr)
 	if err != nil {
 		return nil, fmt.Errorf("directory: dial %s: %w", addr, err)

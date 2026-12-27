@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	mudcast "github.com/mudcast/mudcast/sdk/go"
 )
@@ -36,6 +37,57 @@ var (
 	pngColorWhite    = color.RGBA{0xff, 0xff, 0xff, 0xff}
 )
 
+// maxConcurrentClipPNGRenders bounds simultaneous PNG renders so a burst of
+// card.png misses cannot monopolize CPU on a small host.
+const maxConcurrentClipPNGRenders = 2
+
+var (
+	clipPNGRenderSem = make(chan struct{}, maxConcurrentClipPNGRenders)
+	clipPNGFlights   = newClipFlightGroup()
+
+	errClipMediaGone = errors.New("hub: clip media not found")
+
+	// clipPNGBeforeCache lets tests delete a clip mid-render.
+	clipPNGBeforeCache = func() {}
+)
+
+// clipFlightGroup coalesces concurrent renders for the same cache key so a
+// single miss is rendered once and shared by all waiters.
+type clipFlightGroup struct {
+	mu sync.Mutex
+	m  map[string]*clipFlight
+}
+
+type clipFlight struct {
+	done chan struct{}
+	data []byte
+	err  error
+}
+
+func newClipFlightGroup() *clipFlightGroup {
+	return &clipFlightGroup{m: make(map[string]*clipFlight)}
+}
+
+func (g *clipFlightGroup) call(key string, fn func() ([]byte, error)) ([]byte, error) {
+	g.mu.Lock()
+	if f, ok := g.m[key]; ok {
+		g.mu.Unlock()
+		<-f.done
+		return f.data, f.err
+	}
+	f := &clipFlight{done: make(chan struct{})}
+	g.m[key] = f
+	g.mu.Unlock()
+
+	f.data, f.err = fn()
+	close(f.done)
+
+	g.mu.Lock()
+	delete(g.m, key)
+	g.mu.Unlock()
+	return f.data, f.err
+}
+
 func (h *Hub) handleGetClipCardPNG(w http.ResponseWriter, r *http.Request) {
 	if h.clipsDir == "" {
 		writeJSONError(w, http.StatusNotFound, "clip_not_found", "clip not found", false)
@@ -47,23 +99,94 @@ func (h *Hub) handleGetClipCardPNG(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	data, err := os.ReadFile(filepath.Join(h.clipsDir, id+".mcast"))
+	if h.clipExpired(id) {
+		writeJSONError(w, http.StatusNotFound, "clip_not_found", "clip not found", false)
+		return
+	}
+
+	mcastPath := filepath.Join(h.clipsDir, id+".mcast")
+	cachePath := h.clipPNGCachePath(id)
+
+	// Fast path: serve the on-disk cached preview when it is at least as new
+	// as the clip media it was rendered from.
+	if cached, ok := freshCachedPNG(cachePath, mcastPath); ok {
+		writeClipPNG(w, cached)
+		return
+	}
+
+	pngBytes, err := clipPNGFlights.call(cachePath, func() ([]byte, error) {
+		// Re-check inside the flight: another waiter may have populated the
+		// cache while we queued for the render slot.
+		if cached, ok := freshCachedPNG(cachePath, mcastPath); ok {
+			return cached, nil
+		}
+
+		clipPNGRenderSem <- struct{}{}
+		defer func() { <-clipPNGRenderSem }()
+
+		data, err := os.ReadFile(mcastPath)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				return nil, errClipMediaGone
+			}
+			return nil, err
+		}
+
+		header, lines := parseMcastNonEmptyPreview(data, pngCardLines, pngCardLineCols)
+		rendered, err := renderClipCardPNG(header, lines)
+		if err != nil {
+			return nil, err
+		}
+
+		// Cache the render for subsequent requests. Skip the write when the
+		// media vanished mid-render (e.g. operator takedown) so no stale
+		// preview survives deletion.
+		if _, statErr := os.Stat(mcastPath); statErr == nil {
+			clipPNGBeforeCache()
+			_ = writeFileAtomic(cachePath, rendered)
+		}
+		// Check again after writing: a takedown between the check and the write
+		// has already removed the cache path, so this copy must be removed here.
+		if _, statErr := os.Stat(mcastPath); errors.Is(statErr, os.ErrNotExist) {
+			_ = os.Remove(cachePath)
+			return nil, errClipMediaGone
+		}
+		return rendered, nil
+	})
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
+		if errors.Is(err, errClipMediaGone) {
 			writeJSONError(w, http.StatusNotFound, "clip_not_found", "clip not found", false)
 			return
 		}
-		writeJSONError(w, http.StatusInternalServerError, "clip_read_error", err.Error(), true)
+		writeClipInternalError(w, "png_render_error", err)
 		return
 	}
 
-	header, lines := parseMcastNonEmptyPreview(data, pngCardLines, pngCardLineCols)
-	pngBytes, err := renderClipCardPNG(header, lines)
+	writeClipPNG(w, pngBytes)
+}
+
+// freshCachedPNG returns the cached preview bytes when cachePath exists and
+// is at least as new as the media file it was rendered from.
+func freshCachedPNG(cachePath, mcastPath string) ([]byte, bool) {
+	cacheStat, err := os.Stat(cachePath)
+	if err != nil || cacheStat.IsDir() {
+		return nil, false
+	}
+	mediaStat, err := os.Stat(mcastPath)
 	if err != nil {
-		writeJSONError(w, http.StatusInternalServerError, "png_render_error", err.Error(), true)
-		return
+		return nil, false
 	}
+	if cacheStat.ModTime().Before(mediaStat.ModTime()) {
+		return nil, false
+	}
+	data, err := os.ReadFile(cachePath)
+	if err != nil {
+		return nil, false
+	}
+	return data, true
+}
 
+func writeClipPNG(w http.ResponseWriter, pngBytes []byte) {
 	w.Header().Set("Content-Type", "image/png")
 	w.Header().Set("Cache-Control", "public, max-age=3600")
 	w.WriteHeader(http.StatusOK)

@@ -8,16 +8,30 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 )
 
 // DeviceCodeRequest initiates an RFC 8628 device authorization flow.
+//
+// The disclosure fields after BroadcasterType report, client-side, what
+// approval will publish (delay, privacy filtering, clips/VOD/GMCP
+// consent) so the hub's pairing page can show them before consent. They
+// are hints for that page only: the hub normalises them, never treats
+// VerifiedMUD as evidence of origin, and enforces its own delay policy
+// at ingest regardless of the claimed DelaySec.
 type DeviceCodeRequest struct {
 	MUD             string `json:"mud,omitempty"`
 	MUDName         string `json:"mud_name,omitempty"`
 	Character       string `json:"character,omitempty"`
 	Title           string `json:"title,omitempty"`
 	BroadcasterType string `json:"broadcaster_type,omitempty"`
+	DelaySec        int    `json:"delay_sec,omitempty"`
+	PrivacyMode     string `json:"privacy_mode,omitempty"`
+	VerifiedMUD     bool   `json:"verified_mud,omitempty"`
+	AllowClips      bool   `json:"allow_clips,omitempty"`
+	AllowVOD        bool   `json:"allow_vod,omitempty"`
+	GMCP            bool   `json:"gmcp,omitempty"`
 }
 
 // DeviceCodeResponse is returned by POST /v1/device/code.
@@ -47,6 +61,7 @@ type DeviceTokenResponse struct {
 }
 
 var defaultPairingHTTPClient = &http.Client{
+	Timeout: DefaultHTTPTimeout,
 	CheckRedirect: func(*http.Request, []*http.Request) error {
 		return http.ErrUseLastResponse
 	},
@@ -65,9 +80,15 @@ func RequestDeviceCode(ctx context.Context, client *http.Client, hubBaseURL stri
 	if client == nil {
 		client = defaultPairingHTTPClient
 	}
+	client = noRedirect(client)
+	ctx, cancel := withDefaultTimeout(ctx, DefaultHTTPTimeout)
+	defer cancel()
 	base := strings.TrimRight(strings.TrimSpace(hubBaseURL), "/")
 	if base == "" {
 		return nil, errors.New("mudcast: hub base URL is required")
+	}
+	if err := requireSecureURL(base); err != nil {
+		return nil, err
 	}
 
 	body, err := json.Marshal(req)
@@ -107,9 +128,16 @@ func PollDeviceToken(ctx context.Context, client *http.Client, hubBaseURL, devic
 	if client == nil {
 		client = defaultPairingHTTPClient
 	}
+	// device_code is a secret: a 307/308 must not replay it elsewhere.
+	client = noRedirect(client)
+	ctx, cancel := withDefaultTimeout(ctx, DefaultHTTPTimeout)
+	defer cancel()
 	base := strings.TrimRight(strings.TrimSpace(hubBaseURL), "/")
 	if base == "" {
 		return nil, errors.New("mudcast: hub base URL is required")
+	}
+	if err := requireSecureURL(base); err != nil {
+		return nil, err
 	}
 	if strings.TrimSpace(deviceCode) == "" {
 		return nil, errors.New("mudcast: device_code is required")
@@ -155,4 +183,58 @@ func PollDeviceToken(ctx context.Context, client *http.Client, hubBaseURL, devic
 	default:
 		return nil, fmt.Errorf("mudcast: device token status %d: %s", resp.StatusCode, truncateErrSnippet(raw))
 	}
+}
+
+// RevokeDeviceToken revokes an issued Bearer ingest token at the hub
+// (POST /v1/device/revoke). The token is sent only in the Authorization
+// header — never in the URL — and the hub stops the bound stream and
+// disconnects any live producer using it. The Origin header carries the
+// hub's own origin so the hub's strict same-origin check passes for
+// non-browser clients. A revoked token cannot be reused; pair again
+// (RFC 8628) to broadcast afterwards.
+func RevokeDeviceToken(ctx context.Context, client *http.Client, hubBaseURL, accessToken string) error {
+	if client == nil {
+		client = defaultPairingHTTPClient
+	}
+	// The Bearer token is a secret: a 307/308 must not replay it elsewhere.
+	client = noRedirect(client)
+	ctx, cancel := withDefaultTimeout(ctx, DefaultHTTPTimeout)
+	defer cancel()
+	base := strings.TrimRight(strings.TrimSpace(hubBaseURL), "/")
+	if base == "" {
+		return errors.New("mudcast: hub base URL is required")
+	}
+	if err := requireSecureURL(base); err != nil {
+		return err
+	}
+	tok := strings.TrimSpace(accessToken)
+	if tok == "" {
+		return errors.New("mudcast: access token is required")
+	}
+	origin := ""
+	if u, err := url.Parse(base); err == nil && u.Scheme != "" && u.Host != "" {
+		origin = u.Scheme + "://" + u.Host
+	}
+
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"/v1/device/revoke", nil)
+	if err != nil {
+		return err
+	}
+	httpReq.Header.Set("Authorization", "Bearer "+tok)
+	if origin != "" {
+		httpReq.Header.Set("Origin", origin)
+	}
+
+	resp, err := client.Do(httpReq)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		return nil
+	}
+	msg, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+	return fmt.Errorf("mudcast: device revoke status %d: %s", resp.StatusCode, truncateErrSnippet(msg))
 }

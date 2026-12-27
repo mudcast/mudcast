@@ -11,7 +11,7 @@ Every MUDcast hub serves dynamic SVG status badges at:
 GET /v1/muds/{slug}/badge.svg?style=flat|broadcast&label=MUDcast
 ```
 
-Badges are cached for 30 seconds (`Cache-Control: public, max-age=30`), served with `Access-Control-Allow-Origin: *`, and **strictly read published streams (`<= t_pub`)** so delayed or blacked-out streams never leak early.
+Badges are cached for 30 seconds (`Cache-Control: public, max-age=30`), served without wildcard CORS (image tags work cross-site), and **strictly read published streams (`<= t_pub`)** so delayed or blacked-out streams never leak early.
 
 <BadgeBuilder />
 

@@ -5,7 +5,12 @@ description: Concise wire reference for MCSP v0.2, the single t_pub publication 
 
 The **MUDcast Streaming Protocol (`MCSP v0.2`)**, `.mcast` replay format, `GMCP MUDcast 1`, and `/.well-known/mudcast.json` are dedicated to the public domain under **CC0-1.0**.
 
-For the complete normative draft, see [`docs/spec/MCSP-v0.2.md`](https://github.com/mudcast/mudcast/blob/main/docs/spec/MCSP-v0.2.md) in the main repository.
+For the complete normative draft, see the specification in the main repository:
+
+- [`docs/spec/MCSP-v0.2.md` (GitHub blob)](https://github.com/mudcast/mudcast/blob/main/docs/spec/MCSP-v0.2.md)
+- [Raw spec (plain text, for agents)](https://raw.githubusercontent.com/mudcast/mudcast/main/docs/spec/MCSP-v0.2.md)
+
+This page is a concise companion to the spec, not a substitute for it; where wording differs, the spec is authoritative.
 
 ---
 
@@ -39,20 +44,18 @@ t_pub           = t_now - effective_delay
 - **Transports:**
   - WebSocket ingest (`GET /v1/ingest`) and viewer fanout (`GET /v1/watch/{id}`)
   - HTTPS micro-batch ingest (`POST /v1/ingest/batch`, ~250ms, enabling zero-dependency pure-Lua clients like Mudlet)
-- **Encoding:** UTF-8 JSON only ([RFC 8259](https://www.rfc-editor.org/rfc/rfc8259)). Legacy server encodings (Latin-1 / CP1252) are converted to UTF-8 at the producer boundary with `"source_encoding"` preserved in metadata.
-- **Profiles:** Negotiated in `hello`/`welcome` (`"profiles": ["basic"]` for ANSI SGR scrolling output, or optional `"terminal"` extension).
-- **Monotonic `seq` & Idempotency:** Strictly increasing `seq` per `(stream_id, pane)`. HTTPS batches carry `batch_id` + `first_seq`..`last_seq` so retried POSTs are deduplicated without dropping identical consecutive game lines.
-- **Limits & Heartbeats:** 15s ping/pong, 45s producer disconnect grace (`reconnecting` state), 32 KB max frame, 64 KB/s sustained per pane, 64 KB gzipped snapshot cap.
-
----
+- **Handshake** — Send a hello inside a WebSocket ingest envelope. Use the hub's welcome limits. Continue above `last_seq` after reconnect.
+- **Ordering** — Use positive, increasing sequence numbers per session and pane. Retry HTTP batches with an identical body and batch ID.
+- **Panic** — Stop local capture before sending. Wait for an acknowledgement with type `ack`, code `p` and the matching sequence number. On HTTP use a dedicated batch and check the returned batch ID and accepted count.
+- **Failures** — Check the structured error code, message and retryable flag. Back off before retrying a full queue.
 
 ## Frame Vocabulary
 
-Every wire frame is a JSON array `[seq, dt_ms, code, payload, pane?]` (`pane` defaults to `"main"`):
+An ingest frame is a JSON object such as `{"seq":1,"dt_ms":0,"code":"o","data":"Hello"}`. The optional pane defaults to `main`.
 
 | Code | Name | Payload / Purpose |
 |---|---|---|
-| `init` | Delayed Snapshot | Metadata, capabilities, `term`, `gmcp_published`, last 150 lines of SGR-clean scrollback, recent `a` decisions (all at `<= t_pub`). |
+| `init` | Delayed Snapshot | Metadata, capabilities, `term`, `gmcp_latest`, last 150 lines of SGR-clean scrollback, recent `a` decisions (all at `<= t_pub`). |
 | `o` | Output | UTF-8 terminal text with ANSI SGR color sequences. |
 | `g` | GMCP State | Structured GMCP update (`{"pkg": "Char.Vitals", "data": {...}}`). |
 | `m` | Marker | Clip or chapter bookmark (`{"label": "...", "kind": "clip"|"chapter"}`). |
@@ -68,22 +71,8 @@ Every wire frame is a JSON array `[seq, dt_ms, code, payload, pane?]` (`pane` de
 
 `.mcast` files are plain UTF-8 Newline-Delimited JSON (NDJSON) modeled on delta-timestamped `asciicast v3` semantics:
 
-1. **Line 1:** JSON header object containing stream metadata, capabilities, `term`, and `retention`.
-2. **Lines 2+:** Delta-timestamped MCSP frames (`[seq, dt_ms, code, payload]`).
+The header describes the stream and terminal. Subsequent rows are `[dt_ms, code, data, pane?]`. Compare the [batch and replay fixtures](https://github.com/mudcast/mudcast/tree/main/docs/spec/fixtures).
 
-Because timestamps are relative deltas (`dt_ms`), clipping, trimming, and stitching `.mcast` replays require zero timestamp rewriting.
+## Security and CORS
 
-```json
-{"version":"mcsp/0.2","stream_id":"demo-1","mud":"darkpawns","term":{"cols":80,"rows":24}}
-[1,0,"o","\u001b[32mYou step into the misty courtyard.\u001b[0m\r\n"]
-[2,420,"g",{"pkg":"Char.Vitals","data":{"hp":120,"maxhp":120}}]
-[3,1250,"m",{"label":"Boss pull","kind":"clip"}]
-```
-
----
-
-## Security & CORS Boundaries
-
-- **HTML/ANSI sanitization:** Escape HTML before ANSI SGR rendering; strip OSC (including OSC 52 clipboard injection), DCS, APC, and non-SGR CSI control sequences.
-- **URL validation:** Only `http:` / `https:` (and `ws:` / `wss:` for WebSockets) are accepted; `javascript:`, `data:`, and protocol-relative `//...` URLs are rejected.
-- **CORS:** `Access-Control-Allow-Origin: *` is set strictly on public consumer endpoints (`/v1/streams*`, `/v1/watch/*`, `/v1/muds*`, `/v1/clips*`, `/packages/*`), never on `/v1/ingest*` or `/v1/device/*`.
+Wildcard CORS is limited to public reads and preflights for `/v1/streams`, its clip export, `/v1/watch/{id}` and `/packages/*`. Directory listings and saved clips are public without wildcard CORS. Cross-site image tags can display badges. Pairing, ingest, listing verification and clip creation do not grant wildcard access.

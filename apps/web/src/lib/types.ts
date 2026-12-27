@@ -50,6 +50,9 @@ export interface MudInfo {
   verified?: boolean;
   players_online?: number;
   min_delay_sec?: number;
+  privacy_mode?: string;
+  delay_enforced?: boolean;
+  policy_checked_at?: string;
   telnet?: string;
   telnet_tls?: string;
   play_url?: string;
@@ -76,4 +79,5 @@ export interface MudcastPlayerElement extends HTMLElement {
   loadStream?: (streamId: string, hubUrl?: string) => void;
   loadReplay?: (ndjsonText: string, options?: { autoplay?: boolean }) => void;
   focusTerminal?: () => void;
+  disconnect?: () => void;
 }

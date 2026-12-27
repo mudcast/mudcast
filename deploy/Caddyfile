@@ -1,6 +1,13 @@
-# Caddy reverse proxy configuration for mudcast.org
-# Caddy automatically provisions TLS certificates via Let's Encrypt and
-# transparently proxies WebSocket upgrades (/v1/ingest, /v1/watch/*).
+# Caddy reverse proxy for mudcast.org. Caddy provisions TLS via Let's Encrypt and proxies
+# WebSocket upgrades (/v1/ingest, /v1/watch/*) transparently.
+#
+# The hub (-addr 127.0.0.1:8787) serves the whole static site: the Svelte app at /,
+# pair.html at /pair, the docs at /docs/, and packages at /packages/. Caddy only proxies.
+#
+# Trusted proxy contract: the hub is started with `-trusted-proxy 127.0.0.1`, so it honours
+# X-Forwarded-For only when the TCP peer is this Caddy on loopback. The header_up lines below
+# REPLACE any client-supplied X-Forwarded-For with Caddy's own view of the remote address, so a
+# visitor cannot spoof their address to the rate limiter.
 
 www.mudcast.org {
 	redir https://mudcast.org{uri} permanent
@@ -9,9 +16,11 @@ www.mudcast.org {
 mudcast.org {
 	encode zstd gzip
 
+	# The hub edge sets the other security headers itself (see
+	# cmd/mudcast-server/edge.go); duplicating them here would mask the
+	# hub's values. Only HSTS, which the hub does not set, belongs here.
 	header {
-		X-Content-Type-Options "nosniff"
-		Referrer-Policy "strict-origin-when-cross-origin"
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
 	}
 
 	reverse_proxy 127.0.0.1:8787 {
@@ -20,6 +29,7 @@ mudcast.org {
 
 		header_up Host {host}
 		header_up X-Real-IP {remote_host}
+		# Overwrite (not append): the client's own header is discarded.
 		header_up X-Forwarded-For {remote_host}
 		header_up X-Forwarded-Proto {scheme}
 	}

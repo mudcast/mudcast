@@ -1,34 +1,44 @@
 <script lang="ts">
   import type { StreamFilter, StreamInfo } from "../types";
-  import { mudInitials } from "../utils";
+  import { mudInitials, streamMatchesMud } from "../utils";
 
   interface Props {
     streams: StreamInfo[];
     selectedStreamId: string;
+    selectedMudSlug: string;
     replayActive: boolean;
     filter: StreamFilter;
+    loading: boolean;
+    error: string;
     onSelectStream: (streamId: string) => void;
     onChangeFilter: (filter: StreamFilter) => void;
-    onOpenLocalReplay: () => void;
+    onClearMud: () => void;
   }
 
   let {
     streams,
     selectedStreamId,
+    selectedMudSlug,
     replayActive,
     filter,
+    loading,
+    error,
     onSelectStream,
     onChangeFilter,
-    onOpenLocalReplay,
+    onClearMud,
   }: Props = $props();
 
+  const mudStreams = $derived(
+    selectedMudSlug ? streams.filter((stream) => streamMatchesMud(stream, selectedMudSlug)) : streams
+  );
+
   const showFilterBar = $derived(
-    streams.some((s) => s.broadcaster_type === "ai") &&
-      streams.some((s) => s.broadcaster_type !== "ai")
+    mudStreams.some((s) => s.broadcaster_type === "ai") &&
+      mudStreams.some((s) => s.broadcaster_type !== "ai")
   );
 
   const channelItems = $derived(
-    streams
+    mudStreams
       .filter((s) => {
         if (!showFilterBar) return true;
         if (filter === "ai") return s.broadcaster_type === "ai";
@@ -50,21 +60,25 @@
   ];
 </script>
 
-<aside class="channels-sidebar" id="live-channels" aria-label="Live Channels">
+<aside class="channels-sidebar" id="live-channels" aria-label="Live Channels" tabindex="-1">
   <div class="sidebar-head">
     <div class="sidebar-title-row">
       <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true" class="sidebar-icon">
         <circle cx="12" cy="12" r="2.2" fill="currentColor" />
-        <path
-          d="M8.5 8.5a5 5 0 0 0 0 7m7-7a5 5 0 0 1 0 7M5.5 5.5a9.2 9.2 0 0 0 0 13m13-13a9.2 9.2 0 0 1 0 13"
-          stroke="currentColor"
-          stroke-width="1.9"
-          stroke-linecap="round"
-        />
+        <path d="M8.5 8.5a5 5 0 0 0 0 7m7-7a5 5 0 0 1 0 7M5.5 5.5a9.2 9.2 0 0 0 0 13m13-13a9.2 9.2 0 0 1 0 13" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" />
       </svg>
       <h2 class="sidebar-title">Live Channels</h2>
-      <span class="count-badge tabular">{streams.length}</span>
+      <span class="count-badge tabular" aria-label={`${mudStreams.length} channels`}>
+        {selectedMudSlug ? `${mudStreams.length}/${streams.length}` : streams.length}
+      </span>
     </div>
+
+    {#if selectedMudSlug}
+      <div class="mud-filter">
+        <span>Only {selectedMudSlug}</span>
+        <button type="button" onclick={onClearMud} aria-label={`Clear ${selectedMudSlug} channel filter`}>Clear</button>
+      </div>
+    {/if}
 
     {#if showFilterBar}
       <div class="filter-bar" role="group" aria-label="Filter live channels by broadcaster type">
@@ -82,27 +96,28 @@
     {/if}
   </div>
 
-  {#if streams.length === 0}
+  {#if mudStreams.length === 0}
     <div class="empty-state">
-      <p class="empty-title">No live streams right now</p>
-      <p class="empty-body">
-        Start a live ANSI stream in minutes using Mudlet, TinTin++, or
-        <code class="mono">mudcast proxy</code>, or replay a local
-        <code class="mono">.mcast</code> recording.
-      </p>
-      <div class="empty-actions">
-        <a class="btn btn-primary btn-sm" href="/pair">Go Live</a>
-        <button type="button" class="btn btn-sm" onclick={onOpenLocalReplay}>
-          Load .mcast
-        </button>
-      </div>
+      {#if selectedMudSlug}
+        <p class="empty-title">{selectedMudSlug} is offline</p>
+        <p class="empty-body">No published channels match this MUD. Its badge link will remain on this game when a broadcast starts.</p>
+        <button type="button" class="btn btn-sm" onclick={onClearMud}>Show all channels</button>
+      {:else if loading && streams.length === 0}
+        <p class="empty-title">Checking for live channels…</p>
+      {:else if error && streams.length === 0}
+        <p class="empty-title">Directory unavailable</p>
+        <p class="empty-body">Use Retry above to reconnect. The sample adventure does not need a live channel.</p>
+      {:else}
+        <p class="empty-title">No live streams right now</p>
+        <p class="empty-body">New channels will appear here after their publication delay. The sample adventure is available in the terminal.</p>
+      {/if}
     </div>
   {:else if channelItems.length === 0}
     <div class="empty-state">
       <p class="empty-title">No {filter === "ai" ? "AI" : "human"} channels live</p>
       <p class="empty-body">Switch the filter back to All to see active broadcasts.</p>
       <button type="button" class="btn btn-sm" onclick={() => onChangeFilter("all")}>
-        Show All ({streams.length})
+        Show All ({mudStreams.length})
       </button>
     </div>
   {:else}
@@ -117,21 +132,20 @@
           >
             <div class="channel-main">
               <div class="channel-top">
-                <span class="channel-avatar" aria-hidden="true">
-                  {mudInitials(mudLabel)}
-                </span>
+                <span class="channel-avatar" aria-hidden="true">{mudInitials(mudLabel)}</span>
                 <div class="channel-identity">
                   <div class="channel-name-row">
                     <span class="channel-mud">{mudLabel}</span>
                     <span class="channel-viewers tabular">
                       <span class="live-dot" aria-hidden="true"></span>
-                      {stream.viewer_count ?? 0}
+                      <span class="sr-only">{stream.viewer_count ?? 0} watching</span>
+                      <span aria-hidden="true">{stream.viewer_count ?? 0}</span>
                     </span>
                   </div>
                   <div class="channel-sub">
-                    <span>{who}</span>
+                    <span class="channel-who">{who}</span>
                     {#if stream.capabilities?.verified_mud}
-                      <span class="verified-tag" title="Verified MUD">Verified</span>
+                      <span class="verified-tag">Verified</span>
                     {/if}
                     {#if stream.broadcaster_type === "ai"}
                       <span class="ai-tag">AI</span>
@@ -206,6 +220,33 @@
     color: var(--ink-muted);
   }
 
+  .mud-filter {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    color: var(--ink-muted);
+    font-size: 0.78rem;
+  }
+
+  .mud-filter span {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .mud-filter button {
+    display: inline-flex;
+    align-items: center;
+    min-block-size: 44px;
+    padding: 0.2rem 0.5rem;
+    border: none;
+    background: transparent;
+    color: var(--accent-hover);
+    font: inherit;
+    font-weight: 650;
+    cursor: pointer;
+  }
+
   .filter-bar {
     display: grid;
     grid-template-columns: repeat(3, 1fr);
@@ -219,7 +260,7 @@
     border: none;
     border-radius: calc(var(--radius-sm) - 2px);
     padding: 0.3rem 0.45rem;
-    min-block-size: 28px;
+    min-block-size: 32px;
     background: transparent;
     color: var(--ink-muted);
     font-family: var(--font-sans);
@@ -253,22 +294,23 @@
     gap: 0.65rem;
     max-height: 600px;
     overflow-y: auto;
+    overscroll-behavior: contain;
   }
 
   .channel-card {
     width: 100%;
     text-align: left;
     display: grid;
-    grid-template-columns: 1fr 64px;
+    grid-template-columns: minmax(0, 1fr) 64px;
     gap: 0.65rem;
     align-items: center;
     padding: 0.75rem;
+    min-block-size: 84px;
     border: 1px solid var(--border);
     border-radius: var(--radius-md);
     background: var(--bg);
     color: var(--ink);
     cursor: pointer;
-    position: relative;
     transition: background-color 140ms ease, border-color 140ms ease;
   }
 
@@ -280,14 +322,19 @@
   .channel-card.is-active {
     background: var(--surface-elevated);
     border-color: var(--accent);
-    box-shadow: inset 3px 0 0 var(--accent);
+    outline: 1px solid var(--accent);
+    outline-offset: -2px;
+  }
+
+  .channel-main,
+  .channel-identity {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
   }
 
   .channel-main {
-    display: flex;
-    flex-direction: column;
     gap: 0.4rem;
-    min-width: 0;
   }
 
   .channel-top {
@@ -303,7 +350,7 @@
     border-radius: 50%;
     background: var(--surface);
     border: 1px solid var(--border-strong);
-    color: var(--accent);
+    color: var(--accent-hover);
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -314,9 +361,6 @@
   }
 
   .channel-identity {
-    display: flex;
-    flex-direction: column;
-    min-width: 0;
     flex: 1 1 auto;
   }
 
@@ -327,13 +371,18 @@
     gap: 0.4rem;
   }
 
+  .channel-mud,
+  .channel-title {
+    min-width: 0;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
   .channel-mud {
     font-size: 0.88rem;
     font-weight: 600;
     color: var(--ink);
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
   }
 
   .channel-viewers {
@@ -350,30 +399,32 @@
     display: flex;
     align-items: center;
     gap: 0.35rem;
+    min-width: 0;
     font-size: 0.75rem;
     color: var(--ink-muted);
-    white-space: nowrap;
+  }
+
+  .channel-who {
+    min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .verified-tag {
     color: var(--verified);
-    font-weight: 600;
+    font-weight: 650;
   }
 
   .ai-tag {
     color: var(--ai);
-    font-weight: 600;
+    font-weight: 650;
   }
 
   .channel-title {
     margin: 0;
     font-size: 0.8rem;
     color: var(--ink-muted);
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
   }
 
   .mini-term {
@@ -387,19 +438,18 @@
     flex-direction: column;
     justify-content: center;
     gap: 4px;
-    flex-shrink: 0;
   }
 
   .mini-line {
     display: block;
     height: 3px;
     border-radius: 2px;
-    background: rgba(148, 163, 184, 0.38);
+    background: #64748b;
   }
 
   .mini-line.l1 {
     width: 65%;
-    background: rgba(56, 189, 248, 0.55);
+    background: #38bdf8;
   }
 
   .mini-line.l2 {
@@ -408,12 +458,12 @@
 
   .mini-line.l3 {
     width: 75%;
-    background: rgba(250, 204, 21, 0.45);
+    background: #facc15;
   }
 
   .mini-line.l4 {
     width: 50%;
-    background: rgba(74, 222, 128, 0.45);
+    background: #4ade80;
   }
 
   .empty-state {
@@ -433,20 +483,44 @@
     font-size: 0.92rem;
     font-weight: 600;
     color: var(--ink);
+    overflow-wrap: anywhere;
   }
 
   .empty-body {
     margin: 0;
     font-size: 0.82rem;
     color: var(--ink-muted);
-    max-width: 28ch;
+    max-width: 32ch;
   }
 
-  .empty-actions {
-    display: flex;
-    flex-wrap: wrap;
-    justify-content: center;
-    gap: 0.5rem;
-    margin-top: 0.25rem;
+  @media (pointer: coarse) {
+    .filter-btn {
+      min-block-size: 44px;
+    }
+  }
+
+  @media (max-width: 1080px) {
+    .channel-list {
+      max-height: none;
+      overflow: visible;
+    }
+
+    .channel-card {
+      min-block-size: 76px;
+    }
+  }
+
+  @media (max-width: 420px) {
+    .channels-sidebar {
+      padding: 0.8rem;
+    }
+
+    .channel-card {
+      grid-template-columns: minmax(0, 1fr);
+    }
+
+    .mini-term {
+      display: none;
+    }
   }
 </style>

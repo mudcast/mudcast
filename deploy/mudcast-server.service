@@ -11,15 +11,27 @@ StateDirectory=mudcast
 StateDirectoryMode=0750
 WorkingDirectory=/opt/mudcast
 
-Environment="MUDCAST_ARGS=-public-url https://mudcast.org -require-auth -min-delay 0 -mssp-interval 15m"
+# Secrets and OAuth client credentials live only in this file (chmod 0600, root-owned).
+# Copy deploy/mudcast.env.example here and fill it in. The unit refuses to start without it.
 EnvironmentFile=/etc/mudcast/mudcast.env
 
+# Refuse to start without a real >=32-byte session secret and at least one OAuth provider.
+ExecStartPre=/opt/mudcast/scripts/preflight-env.sh
+
+# Production flag set. Arguments are written out literally: systemd does not reliably
+# word-split a variable expansion into ExecStart arguments.
 ExecStart=/usr/local/bin/mudcast-server \
     -addr 127.0.0.1:8787 \
     -data-dir /var/lib/mudcast \
     -web-dir /opt/mudcast/web \
     -packages-dir /opt/mudcast/packages \
-    $MUDCAST_ARGS
+    -production \
+    -require-auth \
+    -min-delay 30 \
+    -mssp-interval 0 \
+    -max-streams 12 \
+    -public-url https://mudcast.org \
+    -trusted-proxy 127.0.0.1
 
 Restart=on-failure
 RestartSec=5s
@@ -28,6 +40,7 @@ LimitNOFILE=65536
 
 # Resource isolation (cgroup v2)
 MemoryMax=512M
+Environment=GOMEMLIMIT=360MiB
 CPUQuota=50%
 Nice=10
 
@@ -40,7 +53,7 @@ PrivateDevices=yes
 ProtectKernelTunables=yes
 ProtectKernelModules=yes
 ProtectControlGroups=yes
-RestrictAddressFamilies=AF_INET AF_INET6
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
 RestrictNamespaces=yes
 LockPersonality=yes
 MemoryDenyWriteExecute=yes

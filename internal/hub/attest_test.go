@@ -146,10 +146,9 @@ func TestAttestationWSAndBatchVerificationAndDelayFloor(t *testing.T) {
 	if !snap.Meta.Capabilities.DelayEnforced {
 		t.Fatalf("expected DelayEnforced=true after policy delay floor")
 	}
-	if snap.Meta.PlayURL != "https://darkpawns.org/play" {
-		t.Fatalf("expected PlayURL filled from well-known doc, got %q", snap.Meta.PlayURL)
+	if snap.Meta.PlayURL != "" || snap.Meta.Character != "" {
+		t.Fatal("unpublished link or character")
 	}
-
 	// Attempting to lower delay via CodeStatus frame must be clamped to 90s.
 	statusData, _ := json.Marshal(mudcast.StatusPayload{DelaySec: 5})
 	if err := wsjson.Write(ctx, conn, mudcast.IngestEnvelope{
@@ -167,6 +166,10 @@ func TestAttestationWSAndBatchVerificationAndDelayFloor(t *testing.T) {
 	clk.Advance(91 * time.Second)
 	h.Flush(clk.Now())
 	snap, _ = h.Snapshot("dp-arcanis")
+	if snap.Meta.PlayURL != "https://darkpawns.org/play" {
+		t.Fatalf("expected PlayURL filled from well-known doc, got %q", snap.Meta.PlayURL)
+	}
+
 	if snap.EffectiveDelay != 90 {
 		t.Fatalf("expected delay floor 90 to hold against status downgrade, got %d", snap.EffectiveDelay)
 	}

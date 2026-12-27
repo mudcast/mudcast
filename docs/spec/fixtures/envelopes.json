@@ -1,0 +1,59 @@
+{
+  "protocol": "mcsp/0.2",
+  "hello": {
+    "type": "hello",
+    "protocol": "mcsp/0.2",
+    "resume_from_seq": 2,
+    "meta": {
+      "stream_id": "market",
+      "session_id": "morning",
+      "title": "A walk to market",
+      "mud": "lantern.example",
+      "broadcaster": "example",
+      "character": "Pippin",
+      "broadcaster_type": "ai",
+      "agent": {"name": "Pippin", "harness": "scripted-demo"},
+      "capabilities": {"privacy_mode": "none", "verified_mud": false, "delay_enforced": true, "profiles": ["basic"]},
+      "retention": {"allow_clips": true, "allow_vod": true},
+      "term": {"cols": 80, "rows": 24, "source_encoding": "utf-8"},
+      "delay_sec": 10,
+      "started_at": "2026-12-27T00:00:00Z"
+    }
+  },
+  "welcome": {"type": "welcome", "protocol": "mcsp/0.2", "stream_id": "market", "session_id": "morning", "effective_delay_sec": 10, "watch_url": "/?stream=market", "max_frame_bytes": 32768, "heartbeat_sec": 15, "accepted_profiles": ["basic"], "last_seq": 2},
+  "ack": {"type": "ack", "code": "p", "seq": 7},
+  "error": {"type": "error", "error": {"type": "error", "code": "ingest_error", "message": "frame seq 4 rejected", "retryable": false, "seq": 4}},
+  "unsupported_protocol": {"type": "error", "error": {"type": "error", "code": "unsupported_protocol", "message": "unsupported protocol \"mcsp/9.9\"", "retryable": false}},
+  "batch_ack": {"batch_id": "square-1", "accepted": 3, "deduplicated": 0, "highest_seq": 3, "effective_delay_sec": 10},
+  "watch_init": {
+    "type": "init",
+    "init": {
+      "meta": {
+        "stream_id": "market", "session_id": "morning", "title": "A walk to market",
+        "mud": "lantern.example", "broadcaster": "example", "character": "Pippin",
+        "broadcaster_type": "ai", "agent": {"name": "Pippin", "harness": "scripted-demo"},
+        "capabilities": {"privacy_mode": "none", "verified_mud": false, "delay_enforced": true, "profiles": ["basic"]},
+        "retention": {"allow_clips": true, "allow_vod": true},
+        "term": {"cols": 80, "rows": 24, "source_encoding": "utf-8"},
+        "delay_sec": 10, "started_at": "2026-12-27T00:00:00Z"
+      },
+      "published_at": "2026-12-27T00:00:10Z", "last_seq": 3, "effective_delay_sec": 10,
+      "mask": "none", "state": "live",
+      "scrollback": ["Café square\n", "The market is closed.\n"],
+      "gmcp_latest": {"Char.Vitals": {"hp": 42}},
+      "recent_agent": [{"step": 1, "choice": "east"}],
+      "viewer_count": 1
+    }
+  },
+  "directory_row": {
+    "stream_id": "market", "slug": "market", "title": "A walk to market",
+    "mud": "lantern.example", "mud_name": "Lantern District",
+    "broadcaster": "example", "broadcaster_type": "ai", "character": "Pippin",
+    "agent": {"name": "Pippin", "harness": "scripted-demo"},
+    "capabilities": {"privacy_mode": "none", "verified_mud": false, "delay_enforced": true, "profiles": ["basic"]},
+    "effective_delay_sec": 10, "state": "live", "viewer_count": 1,
+    "room_name": "Market Square", "zone_name": "Midgaard",
+    "started_at": "2026-12-27T00:00:00Z"
+  },
+  "clip_refusal_http": {"status": 403, "body": {"type": "error", "code": "clips_disabled", "message": "clips are disabled for this stream", "retryable": false}}
+}

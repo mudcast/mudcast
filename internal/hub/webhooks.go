@@ -7,12 +7,15 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/mudcast/mudcast/internal/directory"
@@ -22,6 +25,11 @@ import (
 const (
 	webhookQueueCap = 64
 	webhookTimeout  = 5 * time.Second
+	// webhookLiveMaxAge bounds how long a "stream.live" announcement may wait
+	// behind a slow destination; the stream state it describes goes stale.
+	webhookLiveMaxAge = 30 * time.Second
+	// webhookLogInterval rate-limits failure log lines to one per class per interval.
+	webhookLogInterval = time.Minute
 )
 
 // WebhookConfig configures an outbound HTTP webhook destination.
@@ -42,12 +50,84 @@ type webhookJob struct {
 	url       string
 	body      []byte
 	signature string
+	// expires drops a job that waited too long (zero: no limit).
+	expires time.Time
+	// allow is re-evaluated just before sending, so content withdrawn while the
+	// job was queued is not announced (nil: no check).
+	allow func() bool
 }
 
 type webhookDispatcher struct {
 	targets []validatedWebhook
 	client  *http.Client
 	queue   chan webhookJob
+
+	// Delivery accounting (see WebhookStats). Failures never log the webhook URL:
+	// only its host is reported, rate-limited to one line per class per interval.
+	delivered        atomic.Uint64
+	failedTransport  atomic.Uint64
+	failedStatus     atomic.Uint64
+	droppedQueueFull atomic.Uint64
+	expired          atomic.Uint64
+	skipped          atomic.Uint64
+	logMu            sync.Mutex
+	lastLog          map[string]time.Time
+}
+
+// WebhookStats is a snapshot of outbound webhook delivery accounting.
+type WebhookStats struct {
+	Delivered        uint64 // accepted with HTTP < 300
+	FailedTransport  uint64 // request construction or transport/timeout errors
+	FailedStatus     uint64 // HTTP >= 300 (including redirects, which are not followed)
+	DroppedQueueFull uint64 // dropped because the bounded delivery queue was full
+	Expired          uint64 // dropped because the job waited past its expiry
+	Skipped          uint64 // dropped because delivery-time permission recheck failed
+}
+
+// WebhookStats returns delivery accounting for the hub's webhook dispatcher
+// (zero when no webhooks are configured). It exposes counts only, never URLs.
+func (h *Hub) WebhookStats() WebhookStats {
+	if h == nil || h.webhooks == nil {
+		return WebhookStats{}
+	}
+	return h.webhooks.stats()
+}
+
+func (d *webhookDispatcher) stats() WebhookStats {
+	return WebhookStats{
+		Delivered:        d.delivered.Load(),
+		FailedTransport:  d.failedTransport.Load(),
+		FailedStatus:     d.failedStatus.Load(),
+		DroppedQueueFull: d.droppedQueueFull.Load(),
+		Expired:          d.expired.Load(),
+		Skipped:          d.skipped.Load(),
+	}
+}
+
+// webhookHost extracts only the host (with port) from a webhook URL for logging.
+// Path, query, fragment and userinfo — which carry webhook tokens — are never reported.
+func webhookHost(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil || u == nil {
+		return ""
+	}
+	return u.Host
+}
+
+// logRateLimited emits at most one log line per failure class per webhookLogInterval.
+func (d *webhookDispatcher) logRateLimited(class, format string, args ...any) {
+	d.logMu.Lock()
+	if d.lastLog == nil {
+		d.lastLog = make(map[string]time.Time)
+	}
+	now := time.Now()
+	if last, ok := d.lastLog[class]; ok && now.Sub(last) < webhookLogInterval {
+		d.logMu.Unlock()
+		return
+	}
+	d.lastLog[class] = now
+	d.logMu.Unlock()
+	log.Printf(format, args...)
 }
 
 func newWebhookDispatcher(configs []WebhookConfig, client *http.Client) *webhookDispatcher {
@@ -55,10 +135,11 @@ func newWebhookDispatcher(configs []WebhookConfig, client *http.Client) *webhook
 		return nil
 	}
 	targets := make([]validatedWebhook, 0, len(configs))
-	for _, cfg := range configs {
+	for i, cfg := range configs {
 		u, err := validateWebhookURL(cfg.URL)
 		if err != nil {
-			log.Printf("webhooks: ignoring invalid webhook URL %q: %v", cfg.URL, err)
+			// Never log the URL or parse error: webhook URLs embed tokens.
+			log.Printf("webhooks: ignoring invalid webhook URL (entry %d): must be an absolute http(s) URL", i+1)
 			continue
 		}
 		format := strings.ToLower(strings.TrimSpace(cfg.Format))
@@ -84,6 +165,10 @@ func newWebhookDispatcher(configs []WebhookConfig, client *http.Client) *webhook
 	if client == nil {
 		client = &http.Client{Timeout: webhookTimeout}
 	}
+	// A redirect would forward the signed body to a host the operator never named.
+	noRedirect := *client
+	noRedirect.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	client = &noRedirect
 	d := &webhookDispatcher{
 		targets: targets,
 		client:  client,
@@ -125,11 +210,22 @@ func (d *webhookDispatcher) run() {
 }
 
 func (d *webhookDispatcher) deliver(job webhookJob) {
+	if !job.expires.IsZero() && time.Now().After(job.expires) {
+		d.expired.Add(1)
+		d.logRateLimited("expired", "webhooks: dropped expired delivery to %s", webhookHost(job.url))
+		return
+	}
+	if job.allow != nil && !job.allow() {
+		d.skipped.Add(1)
+		return
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), webhookTimeout)
 	defer cancel()
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, job.url, bytes.NewReader(job.body))
 	if err != nil {
+		d.failedTransport.Add(1)
+		d.logRateLimited("transport", "webhooks: delivery to %s failed: %v", webhookHost(job.url), err)
 		return
 	}
 	req.Header.Set("Content-Type", "application/json")
@@ -140,7 +236,19 @@ func (d *webhookDispatcher) deliver(job webhookJob) {
 
 	resp, err := d.client.Do(req)
 	if err != nil {
+		var uerr *url.Error
+		if errors.As(err, &uerr) {
+			err = uerr.Err // drop the token-bearing URL
+		}
+		d.failedTransport.Add(1)
+		d.logRateLimited("transport", "webhooks: delivery to %s failed: %v", req.URL.Host, err)
 		return
+	}
+	if resp.StatusCode >= 300 {
+		d.failedStatus.Add(1)
+		d.logRateLimited("status", "webhooks: delivery to %s returned HTTP %d", req.URL.Host, resp.StatusCode)
+	} else {
+		d.delivered.Add(1)
 	}
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 	_ = resp.Body.Close()
@@ -151,6 +259,9 @@ func (d *webhookDispatcher) enqueue(job webhookJob) {
 	case d.queue <- job:
 	default:
 		// Drop gracefully when bounded queue is full; never block hub flush or HTTP handlers.
+		// Accounted (and rate-limited-logged) instead of silently dropped.
+		d.droppedQueueFull.Add(1)
+		d.logRateLimited("queue_full", "webhooks: delivery queue full, dropped delivery to %s", webhookHost(job.url))
 	}
 }
 
@@ -158,6 +269,9 @@ func (d *webhookDispatcher) EmitStreamLive(summary mudcast.StreamSummary, public
 	if d == nil {
 		return
 	}
+	// Location is left out: a map mask applied while the job is queued could not
+	// recall it. summary is a copy, so the caller's value is unchanged.
+	summary.RoomName, summary.ZoneName = "", ""
 	mudLabel := summary.MUDName
 	if mudLabel == "" {
 		mudLabel = summary.MUD
@@ -186,21 +300,19 @@ func (d *webhookDispatcher) EmitStreamLive(summary mudcast.StreamSummary, public
 			if summary.Capabilities.VerifiedMUD {
 				verifiedStr = "Yes"
 			}
-			payload = map[string]any{
-				"content": fmt.Sprintf("%s is live on %s: %s", broadcaster, mudLabel, watchURL),
-				"embeds": []map[string]any{
-					{
-						"title": title,
-						"url":   watchURL,
-						"color": 0x3b82f6,
-						"fields": []map[string]any{
-							{"name": "MUD", "value": mudLabel, "inline": true},
-							{"name": "Delay", "value": fmt.Sprintf("%ds", summary.EffectiveDelay), "inline": true},
-							{"name": "Verified", "value": verifiedStr, "inline": true},
-						},
-					},
+			embed := map[string]any{
+				"title": title,
+				"color": 0x3b82f6,
+				"fields": []map[string]any{
+					{"name": "MUD", "value": mudLabel, "inline": true},
+					{"name": "Delay", "value": fmt.Sprintf("%ds", summary.EffectiveDelay), "inline": true},
+					{"name": "Verified", "value": verifiedStr, "inline": true},
 				},
 			}
+			if isAbsoluteHTTPURL(watchURL) {
+				embed["url"] = watchURL
+			}
+			payload = discordPayload(fmt.Sprintf("%s is live on %s: %s", broadcaster, mudLabel, watchURL), embed)
 		} else {
 			payload = map[string]any{
 				"event":     "stream.live",
@@ -218,11 +330,16 @@ func (d *webhookDispatcher) EmitStreamLive(summary mudcast.StreamSummary, public
 		if t.resolvedFormat == "json" && t.Secret != "" {
 			sig = signWebhookBody(body, t.Secret)
 		}
-		d.enqueue(webhookJob{url: t.URL, body: body, signature: sig})
+		d.enqueue(webhookJob{url: t.URL, body: body, signature: sig, expires: time.Now().Add(webhookLiveMaxAge)})
 	}
 }
 
-func (d *webhookDispatcher) EmitClipCreated(rec directory.ClipRecord, mudName, clipURL, cardPNGURL string, ts time.Time) {
+func (d *webhookDispatcher) EmitClipCreated(rec directory.ClipRecord, mudName, clipURL, cardPNGURL string, ts time.Time, slug ...string) {
+	d.emitClipCreated(nil, rec, mudName, clipURL, cardPNGURL, ts, strings.Join(slug, ""))
+}
+
+// emitClipCreated is EmitClipCreated with a delivery-time permission check.
+func (d *webhookDispatcher) emitClipCreated(allow func() bool, rec directory.ClipRecord, mudName, clipURL, cardPNGURL string, ts time.Time, slug string) {
 	if d == nil {
 		return
 	}
@@ -243,27 +360,26 @@ func (d *webhookDispatcher) EmitClipCreated(rec directory.ClipRecord, mudName, c
 	}
 
 	for _, t := range d.targets {
-		if !webhookMatchesMUD(t.MUD, rec.MUD, "") {
+		if !webhookMatchesMUD(t.MUD, rec.MUD, slug) {
 			continue
 		}
 		var payload any
 		if t.resolvedFormat == "discord" {
 			embed := map[string]any{
 				"title": title,
-				"url":   clipURL,
 				"color": 0xef4444,
 				"fields": []map[string]any{
 					{"name": "MUD", "value": mudLabel, "inline": true},
 					{"name": "Broadcaster", "value": broadcaster, "inline": true},
 				},
 			}
-			if cardPNGURL != "" {
+			if isAbsoluteHTTPURL(clipURL) {
+				embed["url"] = clipURL
+			}
+			if isAbsoluteHTTPURL(cardPNGURL) {
 				embed["image"] = map[string]string{"url": cardPNGURL}
 			}
-			payload = map[string]any{
-				"content": fmt.Sprintf("New clip on %s: %s", mudLabel, clipURL),
-				"embeds":  []map[string]any{embed},
-			}
+			payload = discordPayload(fmt.Sprintf("New clip on %s: %s", mudLabel, clipURL), embed)
 		} else {
 			payload = map[string]any{
 				"event":     "clip.created",
@@ -292,8 +408,40 @@ func (d *webhookDispatcher) EmitClipCreated(rec directory.ClipRecord, mudName, c
 		if t.resolvedFormat == "json" && t.Secret != "" {
 			sig = signWebhookBody(body, t.Secret)
 		}
-		d.enqueue(webhookJob{url: t.URL, body: body, signature: sig})
+		d.enqueue(webhookJob{url: t.URL, body: body, signature: sig, allow: allow})
 	}
+}
+
+// Discord rejects a whole message when any part exceeds its length limits.
+const (
+	discordContentRunes = 1900
+	discordTitleRunes   = 250
+	discordFieldRunes   = 1000
+)
+
+// discordPayload truncates producer-controlled text and disables mention
+// parsing, so a title or name such as "@everyone" cannot ping a channel.
+func discordPayload(content string, embed map[string]any) map[string]any {
+	if title, ok := embed["title"].(string); ok {
+		embed["title"] = truncateRunes(title, discordTitleRunes)
+	}
+	if fields, ok := embed["fields"].([]map[string]any); ok {
+		for _, f := range fields {
+			if v, ok := f["value"].(string); ok {
+				f["value"] = truncateRunes(v, discordFieldRunes)
+			}
+		}
+	}
+	return map[string]any{
+		"content":          truncateRunes(content, discordContentRunes),
+		"embeds":           []map[string]any{embed},
+		"allowed_mentions": map[string]any{"parse": []string{}},
+	}
+}
+
+func isAbsoluteHTTPURL(raw string) bool {
+	_, err := validateWebhookURL(raw)
+	return err == nil
 }
 
 func webhookMatchesMUD(filter, mud, slug string) bool {

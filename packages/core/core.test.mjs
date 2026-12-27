@@ -237,7 +237,7 @@ describe("MUDcastClient", () => {
 
     assert.equal(client.lines.length, 2);
     assert.equal(client.gmcpLatest["Char.Vitals"].hp, 50);
-    assert.equal(client.recentAgent.length, 2);
+    assert.equal(client.recentAgent.length, 0); // map status clears agent history (S3-03)
     assert.equal(client.mask, "map");
     assert.equal(client.viewerCount, 7);
     assert.equal(client.state, "ended");
@@ -297,6 +297,38 @@ describe("MUDcastClient", () => {
     assert.equal("Room.Info" in client.gmcpLatest, false);
     assert.equal(client.gmcpLatest["Char.Vitals"].hp, 100);
     assert.equal(client.effectiveDelaySec, 60);
+    client.disconnect();
+  });
+
+  it("suppresses masked frames and events until blackout and map masks lift", () => {
+    MockWebSocket.instances = [];
+    const client = new MUDcastClient("privacy-test", "https://hub.example", { WebSocket: MockWebSocket });
+    const seen = [];
+    for (const name of ["output", "gmcp", "agent", "marker"]) {
+      client.addEventListener(name, (e) => seen.push({ name, detail: e.detail }));
+    }
+    client.connect();
+    const ws = MockWebSocket.instances[0];
+    ws.emitMessage({
+      type: "init",
+      init: { state: "live", mask: "none", scrollback: ["Published\\n"], gmcp_latest: {}, recent_agent: [] },
+    });
+    ws.emitMessage({ type: "frame", frame: { seq: 1, code: "s", data: { mask: "blackout" } } });
+    ws.emitMessage({ type: "frame", frame: { seq: 2, code: "o", data: "Secret output\\n" } });
+    ws.emitMessage({ type: "frame", frame: { seq: 3, code: "g", data: { pkg: "Char.Vitals", data: { hp: 1 } } } });
+    ws.emitMessage({ type: "frame", frame: { seq: 4, code: "a", data: { choice: "secret" } } });
+    ws.emitMessage({ type: "frame", frame: { seq: 5, code: "m", data: { label: "secret" } } });
+    assert.deepEqual(client.lines, ["Published\\n"]);
+    assert.deepEqual(client.gmcpLatest, {});
+    assert.deepEqual(client.recentAgent, []);
+    assert.deepEqual(seen, []);
+    assert.equal(client.lastSeq, 5);
+
+    ws.emitMessage({ type: "frame", frame: { seq: 6, code: "s", data: { mask: "map" } } });
+    ws.emitMessage({ type: "frame", frame: { seq: 7, code: "g", data: { pkg: "Room.Info", data: { name: "Hidden room" } } } });
+    ws.emitMessage({ type: "frame", frame: { seq: 8, code: "s", data: { mask: "none" } } });
+    assert.equal("Room.Info" in client.gmcpLatest, false);
+    assert.deepEqual(seen, []);
     client.disconnect();
   });
 
@@ -567,5 +599,16 @@ describe("LiveDvrBuffer & duration formatters", () => {
     assert.equal(afterPanic.mask, "blackout");
     assert.equal(afterPanic.items.length, 0);
     assert.equal(Object.keys(afterPanic.gmcpLatest).length, 0);
+  });
+
+  it("timeRange reports buffered wall-clock span, null when empty or wiped", () => {
+    const dvr = new LiveDvrBuffer({ maxFrames: 10 });
+    assert.equal(dvr.timeRange(), null);
+    dvr.push({ code: "o", data: "a\n" }, 1000);
+    dvr.push({ code: "o", data: "b\n" }, 3500);
+    assert.deepEqual(dvr.timeRange(), { startMs: 1000, endMs: 3500 });
+    // Panic purge wipes buffered history, so no time range can be disclosed.
+    dvr.push({ code: "p" }, 9000);
+    assert.equal(dvr.timeRange(), null);
   });
 });

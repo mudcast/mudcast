@@ -117,7 +117,21 @@
     @media (prefers-reduced-motion: reduce) {
       *, *::before, *::after {
         transition: none !important;
+        animation: none !important;
+        scroll-behavior: auto !important;
       }
+    }
+
+    .sr-only {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      padding: 0;
+      margin: -1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+      white-space: nowrap;
+      border: 0;
     }
 
     .page {
@@ -193,6 +207,7 @@
       font: inherit;
       font-family: var(--font-mono);
       font-size: 0.78rem;
+      min-height: 36px;
       padding: 0.4rem 0.7rem;
       border: none;
       background: var(--surface);
@@ -210,9 +225,14 @@
       font-weight: 700;
     }
 
-    :is(a, button, input):focus-visible {
+    :is(a, button, input, [tabindex="-1"]):focus-visible {
       outline: 3px solid var(--focus);
       outline-offset: 2px;
+    }
+
+    [tabindex="-1"]:focus {
+      outline: 3px solid var(--focus);
+      outline-offset: 3px;
     }
 
     .btn {
@@ -479,6 +499,28 @@
       color: var(--ink-muted);
     }
 
+    .consent-field {
+      flex-direction: row;
+      align-items: flex-start;
+      gap: 0.65rem;
+    }
+
+    .consent-field input[type="checkbox"] {
+      width: 22px;
+      height: 22px;
+      flex: 0 0 auto;
+      margin-top: 0.15rem;
+      accent-color: var(--accent);
+      cursor: pointer;
+    }
+
+    .consent-label {
+      display: block;
+      font-size: 0.95rem;
+      line-height: 1.5;
+      cursor: pointer;
+    }
+
     .verified-handle-box {
       display: flex;
       flex-wrap: wrap;
@@ -492,6 +534,66 @@
       font-family: var(--font-mono);
       font-size: 0.9rem;
       margin-bottom: 1rem;
+    }
+
+    @media (max-width: 520px) {
+      .page {
+        padding: 0.75rem 0.6rem 2rem;
+      }
+      .card {
+        padding: 1rem;
+      }
+      .page-title {
+        font-size: 1.55rem;
+      }
+      .masthead {
+        align-items: flex-start;
+      }
+      .header-actions {
+        width: 100%;
+      }
+      .theme-group {
+        flex: 1 1 100%;
+        flex-wrap: wrap;
+        max-width: 100%;
+      }
+      .theme-btn {
+        flex: 1 1 auto;
+      }
+      .input-code {
+        font-size: 1.2rem;
+        letter-spacing: 0.1em;
+      }
+      .meta-grid {
+        grid-template-columns: 1fr;
+        gap: 0.15rem 0.75rem;
+      }
+      .meta-grid dt {
+        margin-top: 0.55rem;
+      }
+      .row-actions .btn,
+      .auth-providers .btn {
+        flex: 1 1 100%;
+      }
+      .btn {
+        white-space: normal;
+      }
+    }
+
+    @media (pointer: coarse) {
+      .theme-btn {
+        min-height: 44px;
+      }
+      .nav-link {
+        display: inline-flex;
+        align-items: center;
+        min-height: 44px;
+        padding-inline: 0.25rem;
+      }
+      .consent-field input[type="checkbox"] {
+        width: 26px;
+        height: 26px;
+      }
     }
   </style>
 </head>
@@ -551,14 +653,19 @@
           </div>
         </form>
 
-        <div id="status-error" class="alert alert-error hidden" role="alert" aria-live="assertive"></div>
-        <div id="status-info" class="hint hidden" aria-live="polite" style="margin-top: 0.75rem;"></div>
+        <div id="status-error" class="alert alert-error hidden" role="alert" aria-live="assertive" tabindex="-1"></div>
+        <div class="row-actions">
+          <button type="button" id="denied-restart-btn" class="btn hidden">Start a new pairing flow</button>
+        </div>
+        <div id="status-info" class="hint hidden" role="status" aria-live="polite" style="margin-top: 0.75rem;"></div>
+        <div id="status-announcer" class="sr-only" aria-live="polite" aria-atomic="true"></div>
 
         <section id="confirm-panel" class="confirm-box hidden" aria-labelledby="confirm-heading">
-          <h2 id="confirm-heading" class="section-heading">Confirm Broadcast Details</h2>
+          <h2 id="confirm-heading" class="section-heading" tabindex="-1">Confirm Broadcast Details</h2>
           <p class="hint" style="margin-bottom: 0.9rem;">
             Only approve this pairing if you recognize the client, game, and character below.
           </p>
+
 
           <dl class="meta-grid">
             <dt>MUD</dt>
@@ -567,9 +674,29 @@
             <dd id="detail-character">—</dd>
             <dt>Title</dt>
             <dd id="detail-title">—</dd>
+            <dt>Hub</dt>
+            <dd id="detail-hub" class="mono">—</dd>
+            <dt>Delay</dt>
+            <dd id="detail-delay">—</dd>
+            <dt>Privacy Filtering</dt>
+            <dd id="detail-privacy">—</dd>
+            <dt>MUD Verified by Hub</dt>
+            <dd id="detail-verified">—</dd>
+            <dt>Viewer Clips</dt>
+            <dd id="detail-clips">—</dd>
+            <dt>Video on Demand</dt>
+            <dd id="detail-vod">—</dd>
+            <dt>GMCP Sharing</dt>
+            <dd id="detail-gmcp">—</dd>
             <dt>Expires In</dt>
             <dd id="detail-expires" class="mono">—</dd>
           </dl>
+
+          <div id="confirm-signin-block" class="hidden">
+            <h3 class="section-heading" style="font-size: 1.05rem; margin-bottom: 0.3rem;">Sign in to Approve</h3>
+            <p class="hint">Sign in with an account to bind your broadcaster identity. Your pairing code will be preserved.</p>
+            <div id="confirm-signin-actions" class="auth-providers" style="margin-top: 0.65rem;"></div>
+          </div>
 
           <form id="approve-form" novalidate>
             <div id="verified-handle-display" class="verified-handle-box hidden"></div>
@@ -592,8 +719,23 @@
               </p>
             </div>
             <div id="oauth-required-notice" class="alert alert-error hidden" role="note"></div>
+            <div class="field consent-field">
+              <input
+                type="checkbox"
+                id="consent-checkbox"
+                name="consent"
+                required
+                aria-describedby="consent-hint"
+              />
+              <div>
+                <label class="consent-label" for="consent-checkbox">
+                  I recognize this client, MUD, and character, and I authorize a scoped 24-hour ingest token for this broadcast.
+                </label>
+                <p id="consent-hint" class="hint">Approval stays disabled until you check this box.</p>
+              </div>
+            </div>
             <div class="row-actions">
-              <button type="submit" id="approve-btn" class="btn btn-primary">Approve &amp; Go Live</button>
+              <button type="submit" id="approve-btn" class="btn btn-primary" aria-describedby="consent-hint">Approve &amp; Go Live</button>
               <button type="button" id="cancel-btn" class="btn">Cancel</button>
             </div>
           </form>
@@ -651,12 +793,30 @@
     const watchLink = document.getElementById("watch-link");
     const pairAnotherBtn = document.getElementById("pair-another-btn");
 
+    const confirmHeading = document.getElementById("confirm-heading");
+    const confirmSigninBlock = document.getElementById("confirm-signin-block");
+    const confirmSigninActions = document.getElementById("confirm-signin-actions");
+    const consentCheckbox = document.getElementById("consent-checkbox");
+    const statusAnnouncer = document.getElementById("status-announcer");
+
+    const deniedRestartBtn = document.getElementById("denied-restart-btn");
     const detailMud = document.getElementById("detail-mud");
     const detailCharacter = document.getElementById("detail-character");
     const detailTitle = document.getElementById("detail-title");
+    const detailHub = document.getElementById("detail-hub");
+    const detailDelay = document.getElementById("detail-delay");
+    const detailPrivacy = document.getElementById("detail-privacy");
+    const detailVerified = document.getElementById("detail-verified");
+    const detailClips = document.getElementById("detail-clips");
+    const detailVod = document.getElementById("detail-vod");
+    const detailGmcp = document.getElementById("detail-gmcp");
     const detailExpires = document.getElementById("detail-expires");
 
     let activeCode = "";
+    let pairingDenied = false;
+    let rateLimitedUntilMs = 0;
+    let rateLimitTimer = null;
+    let expiryWarned = false;
     let expiryTimer = null;
     let expiresAtMs = 0;
     let authState = {
@@ -670,6 +830,129 @@
     function providerLabel(provider) {
       const key = String(provider || "").toLowerCase();
       return PROVIDER_LABELS[key] || (key ? key.charAt(0).toUpperCase() + key.slice(1) : "Account");
+    }
+
+    const FETCH_TIMEOUT_MS = 10000;
+
+    function fetchWithTimeout(url, options = {}, timeoutMs = FETCH_TIMEOUT_MS) {
+      if (typeof AbortController === "undefined") {
+        return fetch(url, options);
+      }
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), timeoutMs);
+      const request = fetch(url, { ...options, signal: options.signal || controller.signal });
+      return Promise.resolve(request).finally(() => clearTimeout(timer));
+    }
+
+    function isTimeoutError(err) {
+      return err?.name === "AbortError" || err?.name === "TimeoutError";
+    }
+
+    function announcePolite(msg) {
+      statusAnnouncer.textContent = "";
+      setTimeout(() => {
+        statusAnnouncer.textContent = msg;
+      }, 20);
+    }
+
+    /* pairing-error-kind:start */
+    function pairingErrorKind(status, data) {
+      const code = String(data?.code || data?.error || "").toLowerCase();
+      const message = String(data?.message || data?.error_description || "").toLowerCase();
+      if (["access_denied", "denied", "pairing_denied", "authorization_denied", "revoked", "token_revoked"].includes(code)) return "denied";
+      if (status === 403 && (message.includes("denied") || message.includes("revoked"))) return "denied";
+      if (status === 429 || ["rate_limited", "too_many_tokens", "too_many_requests"].includes(code)) return "rate_limited";
+      if (status === 410 || code === "expired_token" || code === "expired") return "expired";
+      if (status === 409 || code === "already_approved") return "already_approved";
+      if (status === 404) return "not_found";
+      return "other";
+    }
+
+    function retryAfterSeconds(resp, data) {
+      const header = resp?.headers?.get?.("Retry-After");
+      if (header) {
+        const secs = Number(header);
+        if (Number.isFinite(secs) && secs >= 0) return Math.min(3600, Math.max(1, Math.ceil(secs)));
+        const when = Date.parse(header);
+        if (Number.isFinite(when)) return Math.min(3600, Math.max(1, Math.ceil((when - Date.now()) / 1000)));
+      }
+      const fromBody = Number(data?.retry_after_sec ?? data?.retryAfterSec);
+      if (Number.isFinite(fromBody) && fromBody >= 0) return Math.min(3600, Math.max(1, Math.ceil(fromBody)));
+      return 30;
+    }
+    /* pairing-error-kind:end */
+
+    function isExpired() {
+      return expiresAtMs > 0 && Date.now() >= expiresAtMs;
+    }
+
+    function oauthRequired() {
+      return !authState.authenticated && !authState.dev_fallback && authState.providers.length > 0;
+    }
+
+    // Single gate for the Approve button: explicit consent, sign-in
+    // state, and code expiry. Never disables a focused button without
+    // first moving focus to the pairing summary heading.
+    function updateApproveState() {
+      const shouldDisable = pairingDenied || Date.now() < rateLimitedUntilMs || isExpired() || oauthRequired() || !consentCheckbox.checked;
+      if (shouldDisable && document.activeElement === approveBtn) {
+        confirmHeading.focus({ preventScroll: true });
+      }
+      approveBtn.disabled = shouldDisable;
+    }
+
+    function markFieldInvalid(input, hintId) {
+      input.setAttribute("aria-invalid", "true");
+      if (hintId) {
+        input.setAttribute("aria-describedby", `${hintId} status-error`);
+      }
+    }
+
+    function clearFieldInvalid(input, hintId) {
+      input.removeAttribute("aria-invalid");
+      if (hintId) {
+        input.setAttribute("aria-describedby", hintId);
+      }
+    }
+
+    function captureKeyedFocus(container) {
+      const active = document.activeElement;
+      if (!active || !container || (active !== container && !container.contains(active))) {
+        return null;
+      }
+      const keyed = active.dataset?.focusKey
+        ? active
+        : (typeof active.closest === "function" ? active.closest("[data-focus-key]") : null);
+      return { key: keyed?.dataset?.focusKey || "" };
+    }
+
+    function restoreKeyedFocus(container, captured, fallbackEl = null) {
+      if (!captured || !container) return false;
+      if (captured.key) {
+        const next = [...container.querySelectorAll("[data-focus-key]")]
+          .find((el) => el.dataset.focusKey === captured.key);
+        if (next) {
+          next.focus({ preventScroll: true });
+          return true;
+        }
+      }
+      if (fallbackEl && typeof fallbackEl.focus === "function") {
+        fallbackEl.focus({ preventScroll: true });
+        return true;
+      }
+      return false;
+    }
+
+    function refocusAfterBroadcasterHidden(hadFocus) {
+      if (!hadFocus || !broadcasterField.classList.contains("hidden")) return;
+      const target = confirmPanel.classList.contains("hidden") ? codeInput : confirmHeading;
+      target.focus({ preventScroll: true });
+    }
+
+    function focusFirstConfirmSignin() {
+      const target = confirmSigninActions.querySelector("a[href]")
+        || authPanel.querySelector("a[href]");
+      (target || confirmHeading).focus();
     }
 
     function buildReturnTo() {
@@ -702,6 +985,7 @@
         a.className = "btn btn-primary";
         a.href = buildLoginHref(provider);
         a.dataset.oauthProvider = provider;
+        a.dataset.focusKey = `auth:signin:${provider}`;
         a.textContent = `Sign in with ${providerLabel(provider)}`;
         wrap.appendChild(a);
       }
@@ -715,7 +999,7 @@
     }
 
     function syncApproveFormAuth() {
-      const expired = expiresAtMs > 0 && Math.ceil((expiresAtMs - Date.now()) / 1000) <= 0;
+      const broadcasterHadFocus = document.activeElement === broadcasterInput;
 
       if (authState.authenticated && authState.user) {
         broadcasterField.classList.add("hidden");
@@ -734,7 +1018,10 @@
         verifiedHandleDisplay.appendChild(via);
         verifiedHandleDisplay.classList.remove("hidden");
 
-        approveBtn.disabled = expired;
+        confirmSigninBlock.classList.add("hidden");
+        confirmSigninActions.textContent = "";
+        refocusAfterBroadcasterHidden(broadcasterHadFocus);
+        updateApproveState();
         return;
       }
 
@@ -745,7 +1032,16 @@
         broadcasterInput.required = false;
         oauthRequiredNotice.textContent = "Sign in above with an account before approving this pairing code.";
         oauthRequiredNotice.classList.remove("hidden");
-        approveBtn.disabled = true;
+        const capturedSigninFocus = captureKeyedFocus(confirmSigninActions);
+        confirmSigninActions.textContent = "";
+        const providerButtons = createProviderButtons(authState.providers);
+        for (const node of [...providerButtons.childNodes]) {
+          confirmSigninActions.appendChild(node);
+        }
+        confirmSigninBlock.classList.remove("hidden");
+        refocusAfterBroadcasterHidden(broadcasterHadFocus);
+        updateApproveState();
+        restoreKeyedFocus(confirmSigninActions, capturedSigninFocus, confirmHeading);
         return;
       }
 
@@ -755,10 +1051,13 @@
       broadcasterHint.textContent = authState.dev_fallback
         ? "Local dev mode active — shown on your stream and bound to the issued ingest token."
         : "Shown on your stream and bound to the issued ingest token. Remembered on this browser.";
-      approveBtn.disabled = expired;
+      confirmSigninBlock.classList.add("hidden");
+      confirmSigninActions.textContent = "";
+      updateApproveState();
     }
 
     function renderAuthPanel() {
+      const capturedAuthFocus = captureKeyedFocus(authPanel);
       authPanel.textContent = "";
 
       if (authState.authenticated && authState.user) {
@@ -802,21 +1101,27 @@
         const signOutBtn = document.createElement("button");
         signOutBtn.type = "button";
         signOutBtn.className = "btn";
+        signOutBtn.dataset.focusKey = "auth:signout";
         signOutBtn.textContent = "Sign out";
         signOutBtn.addEventListener("click", async () => {
+          const hadFocus = document.activeElement === signOutBtn;
           signOutBtn.disabled = true;
           try {
-            await fetch("/auth/logout", { method: "POST" });
+            await fetchWithTimeout("/auth/logout", { method: "POST" });
           } catch {
             // Reload auth status even on transient network errors.
           }
           await loadAuthMe();
+          if (hadFocus) {
+            (authPanel.querySelector("a[href], button:not([disabled])") || codeInput).focus();
+          }
         });
         row.appendChild(signOutBtn);
 
         authPanel.appendChild(row);
         authPanel.classList.remove("hidden");
         syncApproveFormAuth();
+        restoreKeyedFocus(authPanel, capturedAuthFocus, authPanel.querySelector("a[href], button"));
         return;
       }
 
@@ -836,6 +1141,7 @@
         authPanel.appendChild(createProviderButtons(authState.providers));
         authPanel.classList.remove("hidden");
         syncApproveFormAuth();
+        restoreKeyedFocus(authPanel, capturedAuthFocus, authPanel.querySelector("a[href], button"));
         return;
       }
 
@@ -849,18 +1155,21 @@
         }
         authPanel.classList.remove("hidden");
         syncApproveFormAuth();
+        restoreKeyedFocus(authPanel, capturedAuthFocus, authPanel.querySelector("a[href], button"));
         return;
       }
 
       authPanel.classList.add("hidden");
       syncApproveFormAuth();
+      restoreKeyedFocus(authPanel, capturedAuthFocus, codeInput);
     }
 
     async function loadAuthMe() {
       try {
-        const resp = await fetch("/auth/me", { cache: "no-store" });
+        const resp = await fetchWithTimeout("/auth/me", { cache: "no-store" });
         if (!resp.ok) {
-          authState = { loaded: true, authenticated: false, providers: [], dev_fallback: true, user: null };
+          // A failed check says nothing about the hub's mode; never claim dev mode.
+          authState = { loaded: true, authenticated: false, providers: [], dev_fallback: false, user: null };
         } else {
           const data = await resp.json();
           authState = {
@@ -872,7 +1181,7 @@
           };
         }
       } catch {
-        authState = { loaded: true, authenticated: false, providers: [], dev_fallback: true, user: null };
+        authState = { loaded: true, authenticated: false, providers: [], dev_fallback: false, user: null };
       }
       renderAuthPanel();
     }
@@ -936,6 +1245,9 @@
     function clearError() {
       statusError.textContent = "";
       statusError.classList.add("hidden");
+      clearFieldInvalid(codeInput, "code-hint");
+      clearFieldInvalid(broadcasterInput, "broadcaster-hint");
+      clearFieldInvalid(consentCheckbox, "consent-hint");
     }
 
     function showError(msg) {
@@ -943,6 +1255,47 @@
       statusError.textContent = msg;
       statusError.classList.remove("hidden");
     }
+
+    function showDenied() {
+      pairingDenied = true;
+      stopExpiryTimer();
+      deniedRestartBtn.classList.remove("hidden");
+      showError("This pairing was denied or revoked. Start a new pairing flow in your client to get a fresh code.");
+      updateApproveState();
+      statusError.focus();
+    }
+
+    function resetDeniedAndRateLimit() {
+      pairingDenied = false;
+      rateLimitedUntilMs = 0;
+      if (rateLimitTimer !== null) { clearInterval(rateLimitTimer); rateLimitTimer = null; }
+      deniedRestartBtn.classList.add("hidden");
+    }
+
+    function startRateLimitCountdown(resp, data) {
+      const seconds = retryAfterSeconds(resp, data);
+      rateLimitedUntilMs = Date.now() + seconds * 1000;
+      lookupBtn.disabled = true;
+      const tick = () => {
+        const rem = Math.ceil((rateLimitedUntilMs - Date.now()) / 1000);
+        if (rem <= 0) {
+          if (rateLimitTimer !== null) { clearInterval(rateLimitTimer); rateLimitTimer = null; }
+          rateLimitedUntilMs = 0;
+          statusInfo.classList.add("hidden");
+          lookupBtn.disabled = false;
+          updateApproveState();
+          announcePolite("You can try pairing again now.");
+          return;
+        }
+        showInfo(`Too many pairing attempts. Try again in ${rem} seconds.`);
+        updateApproveState();
+      };
+      tick();
+      announcePolite(`Too many pairing attempts. Try again in ${seconds} seconds.`);
+      if (rateLimitTimer !== null) clearInterval(rateLimitTimer);
+      rateLimitTimer = setInterval(tick, 1000);
+    }
+
 
     function showInfo(msg) {
       statusInfo.textContent = msg;
@@ -956,6 +1309,16 @@
       }
     }
 
+    // Disclosure values are client-reported claims from the lookup
+    // response. They are only ever assigned via textContent, never
+    // innerHTML, and a missing field (older client) reads as
+    // "Not disclosed by client" rather than off.
+    function disclosureBool(value) {
+      if (value === true) return "Allowed";
+      if (value === false) return "Off";
+      return "Not disclosed by client";
+    }
+
     function formatRemaining(sec) {
       const clamped = Math.max(0, Math.floor(sec));
       const m = Math.floor(clamped / 60);
@@ -967,47 +1330,80 @@
       const rem = Math.ceil((expiresAtMs - Date.now()) / 1000);
       if (rem <= 0) {
         detailExpires.textContent = "Expired";
-        approveBtn.disabled = true;
-        showError("This pairing code has expired. Start a new pairing flow in your client.");
+        const approveHadFocus = document.activeElement === approveBtn;
         stopExpiryTimer();
+        showError("This pairing code has expired. Start a new pairing flow in your client.");
+        updateApproveState();
+        if (approveHadFocus) {
+          confirmHeading.focus();
+        }
         return;
       }
       detailExpires.textContent = formatRemaining(rem);
+      if (rem <= 30 && !expiryWarned) {
+        expiryWarned = true;
+        announcePolite(`Pairing code expires in ${rem} seconds.`);
+      }
     }
 
     async function lookupCode(rawCode) {
+      if (Date.now() < rateLimitedUntilMs) {
+        showInfo(`Too many pairing attempts. Try again in ${Math.ceil((rateLimitedUntilMs - Date.now()) / 1000)} seconds.`);
+        return;
+      }
+      pairingDenied = false;
+      deniedRestartBtn.classList.add("hidden");
       const normalized = normalizeCode(rawCode);
       clearError();
       confirmPanel.classList.add("hidden");
       successPanel.classList.add("hidden");
       stopExpiryTimer();
       activeCode = "";
+      expiresAtMs = 0;
+      expiryWarned = false;
+      consentCheckbox.checked = false;
+      updateApproveState();
 
       if (!normalized) {
         showError("Enter the 6-character pairing code from your client.");
+        markFieldInvalid(codeInput, "code-hint");
         codeInput.focus();
         return;
       }
 
       codeInput.value = normalized;
+      const lookupHadFocus = document.activeElement === lookupBtn;
       lookupBtn.disabled = true;
       showInfo("Looking up pairing code…");
 
       try {
-        const resp = await fetch(`/v1/device/lookup?code=${encodeURIComponent(normalized)}`, {
+        const resp = await fetchWithTimeout(`/v1/device/lookup?code=${encodeURIComponent(normalized)}`, {
           cache: "no-store",
         });
         const data = await resp.json().catch(() => ({}));
 
         if (!resp.ok) {
-          if (resp.status === 404) {
+          const kind = pairingErrorKind(resp.status, data);
+          if (kind === "denied") {
+            showDenied();
+          } else if (kind === "rate_limited") {
+            startRateLimitCountdown(resp, data);
+          } else if (resp.status === 404) {
             showError("Pairing code not found. Check the code and try again.");
+            markFieldInvalid(codeInput, "code-hint");
+            codeInput.focus();
+            codeInput.select?.();
           } else if (resp.status === 410) {
             showError("This pairing code has expired. Request a new code from your client.");
+            markFieldInvalid(codeInput, "code-hint");
+            codeInput.focus();
+            codeInput.select?.();
           } else if (resp.status === 409) {
             showError("This pairing code has already been approved.");
+            statusError.focus();
           } else {
             showError(data.message || "Could not look up pairing code.");
+            statusError.focus();
           }
           return;
         }
@@ -1021,6 +1417,16 @@
         detailMud.textContent = mudLabel;
         detailCharacter.textContent = data.character || "Unspecified character";
         detailTitle.textContent = data.title || "Untitled broadcast";
+        detailHub.textContent = window.location.host || "This hub";
+        detailDelay.textContent = typeof data.delay_sec === "number" && Number.isFinite(data.delay_sec)
+          ? `${Math.max(0, Math.floor(data.delay_sec))}s (client-reported)`
+          : "Not disclosed by client";
+        const privacyMode = typeof data.privacy_mode === "string" ? data.privacy_mode.trim().toLowerCase() : "";
+        detailPrivacy.textContent = privacyMode ? `${privacyMode} (client-reported)` : "Not disclosed by client";
+        detailVerified.textContent = data.verified_mud === true ? "Yes" : "No — not verified by this hub";
+        detailClips.textContent = disclosureBool(data.allow_clips);
+        detailVod.textContent = disclosureBool(data.allow_vod);
+        detailGmcp.textContent = disclosureBool(data.gmcp);
 
         const expiresIn = typeof data.expires_in === "number" ? data.expires_in : 0;
         expiresAtMs = Date.now() + expiresIn * 1000;
@@ -1032,15 +1438,20 @@
         }
 
         confirmPanel.classList.remove("hidden");
-        if (authState.authenticated) {
-          approveBtn.focus();
-        } else if (!broadcasterField.classList.contains("hidden")) {
-          broadcasterInput.focus();
-        }
-      } catch {
-        showError("Network error while looking up the pairing code.");
+        updateApproveState();
+        // Land on the pairing summary first so it is read before any
+        // sign-in, consent, handle, or approve control is reached.
+        confirmHeading.focus();
+      } catch (err) {
+        showError(isTimeoutError(err)
+          ? "Pairing code lookup timed out. Check your connection and try again."
+          : "Network error while looking up the pairing code.");
+        statusError.focus();
       } finally {
-        lookupBtn.disabled = false;
+        lookupBtn.disabled = Date.now() < rateLimitedUntilMs;
+        if (lookupHadFocus && document.activeElement === document.body) {
+          lookupBtn.focus({ preventScroll: true });
+        }
       }
     }
 
@@ -1055,12 +1466,14 @@
 
       if (!activeCode) {
         showError("Look up a valid pairing code first.");
+        markFieldInvalid(codeInput, "code-hint");
         codeInput.focus();
         return;
       }
 
-      if (!authState.authenticated && !authState.dev_fallback && authState.providers.length > 0) {
-        showError("Sign in with an account above before approving.");
+      if (oauthRequired()) {
+        showError("Sign in with an account before approving this pairing.");
+        focusFirstConfirmSignin();
         return;
       }
 
@@ -1069,7 +1482,15 @@
         : broadcasterInput.value.trim();
       if (!authState.authenticated && !handle) {
         showError("Enter your broadcaster handle before approving.");
+        markFieldInvalid(broadcasterInput, "broadcaster-hint");
         broadcasterInput.focus();
+        return;
+      }
+
+      if (!consentCheckbox.checked) {
+        showError("Check the consent box to authorize this broadcast before approving.");
+        markFieldInvalid(consentCheckbox, "consent-hint");
+        consentCheckbox.focus();
         return;
       }
 
@@ -1081,11 +1502,12 @@
         }
       }
 
+      const approveHadFocus = document.activeElement === approveBtn;
       approveBtn.disabled = true;
       showInfo("Approving broadcast…");
 
       try {
-        const resp = await fetch("/v1/device/approve", {
+        const resp = await fetchWithTimeout("/v1/device/approve", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
@@ -1096,12 +1518,24 @@
         const data = await resp.json().catch(() => ({}));
 
         if (!resp.ok || !data.ok) {
-          if (resp.status === 409) {
+          const kind = pairingErrorKind(resp.status, data);
+          if (kind === "denied") {
+            showDenied();
+          } else if (kind === "rate_limited") {
+            startRateLimitCountdown(resp, data);
+          } else if (resp.status === 409) {
             showError("This pairing code has already been approved.");
+            statusError.focus();
           } else if (resp.status === 410) {
+            expiresAtMs = Date.now();
+            detailExpires.textContent = "Expired";
+            stopExpiryTimer();
             showError("This pairing code has expired. Request a new code from your client.");
+            updateApproveState();
+            statusError.focus();
           } else if (resp.status === 404) {
             showError("Pairing code not found.");
+            statusError.focus();
           } else {
             showError(data.message || "Failed to approve pairing code.");
           }
@@ -1115,33 +1549,78 @@
         watchLink.href = safeRelativeOrHttpUrl(data.watch_url);
         successPanel.classList.remove("hidden");
         watchLink.focus();
-      } catch {
-        showError("Network error while approving the pairing code.");
+      } catch (err) {
+        showError(isTimeoutError(err)
+          ? "Approval request timed out. Check your connection and try again."
+          : "Network error while approving the pairing code.");
       } finally {
-        approveBtn.disabled = false;
+        updateApproveState();
+        if (!successPanel.classList.contains("hidden")) {
+          // Success focus is already on the watch link.
+        } else if (approveHadFocus && document.activeElement === document.body) {
+          if (!approveBtn.disabled) {
+            approveBtn.focus({ preventScroll: true });
+          } else {
+            confirmHeading.focus({ preventScroll: true });
+          }
+        }
       }
     });
 
-    cancelBtn.addEventListener("click", () => {
+    deniedRestartBtn.addEventListener("click", () => {
+      resetDeniedAndRateLimit();
       stopExpiryTimer();
       activeCode = "";
+      expiresAtMs = 0;
+      consentCheckbox.checked = false;
+      codeInput.value = "";
       confirmPanel.classList.add("hidden");
       clearError();
       statusInfo.classList.add("hidden");
+      updateApproveState();
+      codeInput.focus();
+    });
+
+    cancelBtn.addEventListener("click", () => {
+      resetDeniedAndRateLimit();
+      stopExpiryTimer();
+      activeCode = "";
+      expiresAtMs = 0;
+      consentCheckbox.checked = false;
+      confirmPanel.classList.add("hidden");
+      clearError();
+      statusInfo.classList.add("hidden");
+      updateApproveState();
       codeInput.focus();
     });
 
     pairAnotherBtn.addEventListener("click", () => {
+      resetDeniedAndRateLimit();
       stopExpiryTimer();
       activeCode = "";
+      expiresAtMs = 0;
+      consentCheckbox.checked = false;
       codeInput.value = "";
       successPanel.classList.add("hidden");
       clearError();
       statusInfo.classList.add("hidden");
+      updateApproveState();
       codeInput.focus();
     });
 
-    codeInput.addEventListener("input", refreshLoginLinks);
+    codeInput.addEventListener("input", () => {
+      refreshLoginLinks();
+      clearFieldInvalid(codeInput, "code-hint");
+    });
+
+    broadcasterInput.addEventListener("input", () => {
+      clearFieldInvalid(broadcasterInput, "broadcaster-hint");
+    });
+
+    consentCheckbox.addEventListener("change", () => {
+      clearFieldInvalid(consentCheckbox, "consent-hint");
+      updateApproveState();
+    });
 
     const params = new URLSearchParams(window.location.search);
     const initialCode = params.get("code");

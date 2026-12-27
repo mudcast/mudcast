@@ -2,6 +2,7 @@ package mudcast
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 )
 
@@ -67,5 +68,50 @@ func TestFrameEffectivePaneAndJSON(t *testing.T) {
 	}
 	if rt.Seq != 42 || rt.DtMS != 120 || rt.Code != CodeOutput {
 		t.Fatalf("roundtrip mismatch: %+v", rt)
+	}
+}
+
+func TestStatusPayloadDelayPresence(t *testing.T) {
+	// Regression (mc-timeline L27): an explicit delay of zero must reach the
+	// wire; an unset delay must stay omitted ("unchanged").
+	cases := []struct {
+		name string
+		in   StatusPayload
+		want string
+	}{
+		{"mask only", StatusPayload{Mask: MaskMap}, `{"mask":"map"}`},
+		{"explicit zero via helper", DelayPayload(0), `{"delay_sec":0}`},
+		{"explicit zero via flag", StatusPayload{DelaySec: 0, DelaySecSet: true}, `{"delay_sec":0}`},
+		{"nonzero without flag (compat)", StatusPayload{DelaySec: 30}, `{"delay_sec":30}`},
+		{"mask and zero", StatusPayload{Mask: MaskNone, DelaySecSet: true}, `{"mask":"none","delay_sec":0}`},
+	}
+	for _, tc := range cases {
+		b, err := json.Marshal(tc.in)
+		if err != nil {
+			t.Fatalf("%s: marshal: %v", tc.name, err)
+		}
+		if string(b) != tc.want {
+			t.Errorf("%s: got %s, want %s", tc.name, b, tc.want)
+		}
+	}
+	// Unmarshal records presence, including explicit zero.
+	var z StatusPayload
+	if err := json.Unmarshal([]byte(`{"delay_sec":0}`), &z); err != nil {
+		t.Fatal(err)
+	}
+	if !z.DelaySecSet || z.DelaySec != 0 {
+		t.Fatalf("explicit zero decoded as %+v", z)
+	}
+	var u StatusPayload
+	if err := json.Unmarshal([]byte(`{"mask":"map"}`), &u); err != nil {
+		t.Fatal(err)
+	}
+	if u.DelaySecSet {
+		t.Fatalf("absent delay decoded as set: %+v", u)
+	}
+	// Roundtrip of explicit zero stays explicit.
+	b, _ := json.Marshal(z)
+	if !strings.Contains(string(b), `"delay_sec":0`) {
+		t.Fatalf("roundtrip lost explicit zero: %s", b)
 	}
 }

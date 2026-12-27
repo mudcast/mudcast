@@ -193,7 +193,9 @@ export function formatRoomSpeech(gmcpLatest, mask = "none") {
 }
 
 /**
- * Formats the latest AI agent decision trace entry into spoken prose while honoring blackout masking.
+ * Formats the latest AI agent decision trace entry into spoken prose while honoring map and blackout
+ * masking. Under the map mask no trace text is spoken: a choice, candidate, goal or note can name the
+ * hidden room even when the room itself was never sent as Room.Info.
  *
  * @param {Array<Record<string, any>>|null|undefined} recentAgent
  * @param {string} [mask]
@@ -203,6 +205,9 @@ export function formatRoomSpeech(gmcpLatest, mask = "none") {
 export function formatAgentSpeech(recentAgent, mask = "none", fallbackName = "Agent") {
   if (mask === "blackout") {
     return "Stream is currently blacked out.";
+  }
+  if (mask === "map") {
+    return "Agent decision trace is masked while location is masked.";
   }
   if (!Array.isArray(recentAgent) || recentAgent.length === 0) {
     return "No AI decision trace available.";
@@ -232,6 +237,17 @@ export function formatAgentSpeech(recentAgent, mask = "none", fallbackName = "Ag
   }
 
   return parts.join(" ");
+}
+
+// While location is masked (map/blackout) the free-text agent goal in stream
+// metadata is withheld for the same reason agent frames are: it can name the
+// hidden room. Returns the original object when there is nothing to scrub.
+function scrubMaskedMetaGoal(meta, mask) {
+  if (mask !== "map" && mask !== "blackout") return meta;
+  if (!meta || typeof meta !== "object" || !meta.agent || typeof meta.agent !== "object" || !meta.agent.goal) {
+    return meta;
+  }
+  return { ...meta, agent: { ...meta.agent, goal: "" } };
 }
 
 /**
@@ -806,7 +822,17 @@ export class MUDcastClient extends EventTarget {
     }
   }
 
-  _applyInit(init) {
+  _applyInit(rawInit) {
+    // Scrub masked content before it is stored or re-emitted to consumers.
+    let init = rawInit;
+    if (rawInit.mask === "blackout") {
+      init = { ...rawInit, scrollback: [], gmcp_latest: {}, recent_agent: [], meta: scrubMaskedMetaGoal(rawInit.meta, "blackout") };
+    } else if (rawInit.mask === "map") {
+      // Stricter map rule: agent traces are withheld entirely, not only Room.Info.
+      const gmcp = { ...(rawInit.gmcp_latest || {}) };
+      delete gmcp["Room.Info"];
+      init = { ...rawInit, gmcp_latest: gmcp, recent_agent: [], meta: scrubMaskedMetaGoal(rawInit.meta, "map") };
+    }
     this.meta = init.meta || null;
     this.state = init.state || "live";
     this.mask = init.mask || "none";
@@ -821,7 +847,12 @@ export class MUDcastClient extends EventTarget {
     if (this.mask === "map" || this.mask === "blackout") {
       delete this.gmcpLatest["Room.Info"];
     }
-    this.recentAgent = Array.isArray(init.recent_agent) ? init.recent_agent.slice(-this.maxAgentTrace) : [];
+    this.recentAgent =
+      this.mask === "map" || this.mask === "blackout"
+        ? []
+        : Array.isArray(init.recent_agent)
+          ? init.recent_agent.slice(-this.maxAgentTrace)
+          : [];
     this.lines = Array.isArray(init.scrollback) ? init.scrollback.slice(-this.maxLines) : [];
     if (this.state === "ended" || this.state === "stopped") {
       this.state = "ended";
@@ -843,6 +874,27 @@ export class MUDcastClient extends EventTarget {
       }
     }
 
+    // Enforce privacy at the consumer boundary, not only in the bundled player.
+    // Keep sequence bookkeeping above so suppressed frames are not replayed after reconnect.
+    if (
+      this.mask === "blackout" &&
+      (frame.code === "o" || frame.code === "g" || frame.code === "a" || frame.code === "m")
+    ) {
+      return;
+    }
+    if (this.mask === "map" && frame.code === "a") {
+      return;
+    }
+    if (
+      this.mask === "map" &&
+      frame.code === "g" &&
+      frame.data &&
+      typeof frame.data === "object" &&
+      frame.data.pkg === "Room.Info"
+    ) {
+      return;
+    }
+
     switch (frame.code) {
       case "o": {
         const text = typeof frame.data === "string" ? frame.data : String(frame.data ?? "");
@@ -859,6 +911,7 @@ export class MUDcastClient extends EventTarget {
         break;
       }
       case "a": {
+        if (this.mask === "map") break;
         const trace = frame.data;
         if (trace && typeof trace === "object") {
           this.recentAgent.push(trace);
@@ -875,6 +928,7 @@ export class MUDcastClient extends EventTarget {
           this.mask = status.mask;
           if (this.mask === "map" || this.mask === "blackout") {
             delete this.gmcpLatest["Room.Info"];
+            this.recentAgent = [];
           }
         }
         if (typeof status.delay_sec === "number") {
@@ -903,7 +957,8 @@ export class MUDcastClient extends EventTarget {
       case "p": {
         this.mask = "blackout";
         this.lines = [];
-        delete this.gmcpLatest["Room.Info"];
+        this.gmcpLatest = {};
+        this.recentAgent = [];
         this._emit("panic", { mask: this.mask, frame });
         this._emit("status", { mask: this.mask, state: this.state, panic: true, frame });
         break;
@@ -984,15 +1039,20 @@ export class McastReplayer extends EventTarget {
   }
 
   _makeInitSnapshot() {
+    const masked = this.mask === "map" || this.mask === "blackout";
+    const gmcpLatest = { ...this.gmcpLatest };
+    if (masked) {
+      delete gmcpLatest["Room.Info"];
+    }
     return {
-      meta: this.meta,
+      meta: scrubMaskedMetaGoal(this.meta, this.mask),
       published_at: this.header.started_at || new Date().toISOString(),
       last_seq: this.currentIndex,
       mask: this.mask,
       state: this.state,
       scrollback: [...this.lines],
-      gmcp_latest: { ...this.gmcpLatest },
-      recent_agent: [...this.recentAgent],
+      gmcp_latest: gmcpLatest,
+      recent_agent: masked ? [] : [...this.recentAgent],
       viewer_count: 0,
     };
   }
@@ -1024,6 +1084,7 @@ export class McastReplayer extends EventTarget {
         break;
       }
       case "a": {
+        if (this.mask === "map") break;
         const trace = frame.data;
         if (trace && typeof trace === "object") {
           this.recentAgent.push(trace);
@@ -1040,6 +1101,7 @@ export class McastReplayer extends EventTarget {
           this.mask = status.mask;
           if (this.mask === "map" || this.mask === "blackout") {
             delete this.gmcpLatest["Room.Info"];
+            this.recentAgent = [];
           }
         }
         if (emitEvents) this._emit("status", { ...status, mask: this.mask, state: this.state, frame });
@@ -1055,9 +1117,12 @@ export class McastReplayer extends EventTarget {
       case "p": {
         this.mask = "blackout";
         this.lines = [];
-        delete this.gmcpLatest["Room.Info"];
-        this._emit("panic", { mask: this.mask, frame });
-        this._emit("status", { mask: this.mask, state: this.state, panic: true, frame });
+        this.gmcpLatest = {};
+        this.recentAgent = [];
+        if (emitEvents) {
+          this._emit("panic", { mask: this.mask, frame });
+          this._emit("status", { mask: this.mask, state: this.state, panic: true, frame });
+        }
         break;
       }
       case "x": {
@@ -1275,6 +1340,7 @@ function applyDvrFrameToState(state, frame, maxLines, maxAgentTrace) {
       break;
     }
     case "a": {
+      if (state.mask === "map") break;
       const trace = frame.data;
       if (trace && typeof trace === "object") {
         state.recentAgent.push(trace);
@@ -1301,6 +1367,7 @@ function applyDvrFrameToState(state, frame, maxLines, maxAgentTrace) {
         state.mask = status.mask;
         if (state.mask === "map" || state.mask === "blackout") {
           delete state.gmcpLatest["Room.Info"];
+          state.recentAgent = [];
         }
       }
       break;
@@ -1331,6 +1398,20 @@ export class LiveDvrBuffer {
   }
 
   /**
+   * Wall-clock time range covered by buffered frames, or null when empty.
+   * Used to disclose the actual time range before saving a clip.
+   *
+   * @returns {{ startMs: number, endMs: number } | null}
+   */
+  timeRange() {
+    if (this._entries.length === 0) return null;
+    return {
+      startMs: this._entries[0].ts,
+      endMs: this._entries[this._entries.length - 1].ts,
+    };
+  }
+
+  /**
    * Resets the buffer to an optional InitSnapshot base state.
    *
    * @param {object|null|undefined} initSnapshot
@@ -1353,7 +1434,7 @@ export class LiveDvrBuffer {
       }
     }
     const recentAgent =
-      !isBlackout && Array.isArray(initSnapshot?.recent_agent)
+      !isBlackout && mask !== "map" && Array.isArray(initSnapshot?.recent_agent)
         ? initSnapshot.recent_agent.slice(-this.maxAgentTrace)
         : [];
 

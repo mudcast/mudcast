@@ -1,17 +1,38 @@
+# Build context for the MUDcast image. Anchored patterns (leading /) so nested paths such as
+# apps/docs or cmd/mudcast are NOT excluded by accident.
+
 .git
+.github
 .gitignore
+.dockerignore
+.impeccable
 .DS_Store
-data/
-bin/
-dist/
-node_modules/
-deploy/
-docs/
-integrations/
-mudcast
-mudcast-server
-mudcast-demo
-*.mcast
-*.db
-*.sqlite
-*.md
+Dockerfile
+
+# Local output and dependencies (rebuilt inside the image)
+**/node_modules
+**/dist
+**/.astro
+/bin
+/data
+
+# Repo-only material not needed to build the image
+/deploy
+/docs
+/assets
+/mudcast
+/mudcast-server
+/mudcast-demo
+
+# Databases and local clips. The user-supplied sample replay is kept.
+**/*.db
+**/*.sqlite
+**/*.mcast
+!apps/web/public/sample.mcast
+.hg
+
+**/.env
+**/.env.*
+**/.npmrc
+**/*.pem
+**/*.key

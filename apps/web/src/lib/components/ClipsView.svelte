@@ -6,6 +6,9 @@
     clips: ClipInfo[];
     selectedClipId: string;
     replayActive: boolean;
+    loading: boolean;
+    error: string;
+    lastUpdated?: Date | null;
     onPlayClip: (clipId: string) => void;
     onRefresh: () => void;
     onOpenLocalReplay: () => void;
@@ -16,6 +19,9 @@
     clips,
     selectedClipId,
     replayActive,
+    loading,
+    error,
+    lastUpdated = null,
     onPlayClip,
     onRefresh,
     onOpenLocalReplay,
@@ -31,6 +37,14 @@
         {clips.length === 0
           ? "Instant, selectable ANSI highlights saved in the open .mcast format."
           : `${clips.length} saved clip${clips.length === 1 ? "" : "s"} ready to replay or share.`}
+        {#if lastUpdated}
+          <span class="last-updated">
+            Last refreshed
+            <time datetime={lastUpdated.toISOString()}>
+              {lastUpdated.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
+            </time>
+          </span>
+        {/if}
       </p>
     </div>
 
@@ -47,17 +61,32 @@
         </svg>
         <span>Load local .mcast</span>
       </button>
-      <button type="button" class="btn" onclick={onRefresh}>Refresh</button>
+      <button type="button" class="btn" disabled={loading} onclick={onRefresh}>
+        {loading ? "Refreshing…" : "Refresh"}
+      </button>
     </div>
   </div>
 
-  <RecentClipsGrid
-    {clips}
-    {selectedClipId}
-    {replayActive}
-    {onPlayClip}
-    {onAnnounce}
-  />
+  {#if error}
+    <div class="request-error" role="alert">
+      <span>{error} {clips.length > 0 ? "Showing the last successful clip listing." : ""}</span>
+      <button type="button" class="btn btn-sm" onclick={onRefresh}>Retry</button>
+    </div>
+  {/if}
+
+  {#if loading && clips.length === 0}
+    <p class="loading-state" role="status">Loading saved clips…</p>
+  {/if}
+
+  {#if !(loading && clips.length === 0)}
+    <RecentClipsGrid
+      {clips}
+      {selectedClipId}
+      {replayActive}
+      {onPlayClip}
+      {onAnnounce}
+    />
+  {/if}
 </section>
 
 <style>
@@ -88,6 +117,24 @@
   .view-subtitle {
     margin: 0.3rem 0 0;
     font-size: 0.9rem;
+    color: var(--ink-muted);
+  }
+
+  .request-error {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.65rem;
+    padding: 0.75rem;
+    border: 1px solid var(--danger);
+    border-radius: var(--radius-sm);
+    color: var(--danger);
+    font-size: 0.84rem;
+  }
+
+  .loading-state {
+    margin: 0;
     color: var(--ink-muted);
   }
 

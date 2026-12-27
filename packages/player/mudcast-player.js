@@ -3,7 +3,17 @@
  * Pure ES Module, zero build step, Shadow DOM with Dark & Haunted Paperback themes.
  */
 
-import {
+// Import portability: prefer the sibling ../core/ layout (hub static serving at
+// /packages/, npm co-install of @mudcast/core), falling back to the bare package
+// specifier for standalone copies, CDNs, and import-map based zero-build usage.
+let __core;
+try {
+  __core = await import(new URL("../core/index.js", import.meta.url).href);
+} catch {
+  __core = await import("@mudcast/core");
+}
+
+const {
   LiveDvrBuffer,
   MUDcastClient,
   McastReplayer,
@@ -11,13 +21,14 @@ import {
   ansiToHtml,
   formatAgentSpeech,
   formatCapabilities,
+  formatClipDuration,
   formatRelativeOffset,
   formatRoomSpeech,
   formatVitalsSpeech,
   parseMcast,
   safeHttpUrl,
   stripAnsi,
-} from "../core/index.js";
+} = __core;
 
 const MAX_DVR_FRAMES = 5000;
 
@@ -30,7 +41,7 @@ const DEFAULT_FONT_SIZE = 14;
 const FONT_SIZE_STEP = 2;
 const MAX_SR_NODES = 12;
 
-const STYLES = `
+export const STYLES = `
 :host {
   display: block;
   container-type: inline-size;
@@ -107,6 +118,40 @@ const STYLES = `
   background: var(--_bg);
 }
 
+/* First-class Light Mode (anti-halation daylight accessibility).
+   The terminal stays a crisp dark inset per DESIGN.md; all chrome is daylight-readable. */
+:host([theme="light"]) {
+  --_bg: var(--mc-bg, #f8fafc);
+  --_surface: var(--mc-surface, #ffffff);
+  --_surface-alt: var(--mc-surface-alt, #f1f5f9);
+  --_border: var(--mc-border, #cbd5e1);
+  --_border-strong: var(--mc-border-strong, #94a3b8);
+  --_ink: var(--mc-ink, #0f172a);
+  --_ink-muted: var(--mc-ink-muted, #475569);
+  --_accent: var(--mc-accent, #2563eb);
+  --_accent-hover: var(--mc-accent-hover, #1d4ed8);
+  --_accent-ink: var(--mc-accent-ink, #ffffff);
+  --_live: var(--mc-live, #dc2626);
+  --_live-text: var(--mc-live-text, #b91c1c);
+  --_warn: var(--mc-warn, #92400e);
+  --_ai: var(--mc-ai, #9a3412);
+  --_ai-bg: var(--mc-ai-bg, rgba(154, 52, 18, 0.07));
+  --_pill-bg: var(--mc-pill-bg, rgba(15, 23, 42, 0.04));
+  --_radius: var(--mc-radius, 3px);
+  --_term-bg: var(--mc-term-bg, #0f172a);
+  --_term-ink: var(--mc-term-ink, #e2e8f0);
+  --_term-dim: var(--mc-term-dim, #94a3b8);
+  --_term-select: var(--mc-term-select, #334155);
+  --_hp: var(--mc-hp, #b91c1c);
+  --_mana: var(--mc-mana, #1d4ed8);
+  --_mv: var(--mc-mv, #15803d);
+  --_track: var(--mc-track, rgba(15, 23, 42, 0.12));
+
+  color-scheme: light;
+  color: var(--_ink);
+  background: var(--_bg);
+}
+
 :host([theme="high-contrast"]) {
   --_bg: #000000;
   --_surface: #000000;
@@ -172,6 +217,12 @@ const STYLES = `
 
 *, *::before, *::after {
   box-sizing: border-box;
+}
+
+/* Honor the hidden attribute even where display is otherwise set
+   (e.g. .play-cta, .cap-pill previously overrode [hidden]). */
+[hidden] {
+  display: none !important;
 }
 
 button, input, select, a {
@@ -258,6 +309,7 @@ button, input, select, a {
     animation: none !important;
   }
   .vital-fill,
+  .hud-chevron,
   .play-cta,
   .ctrl-btn,
   .jump-btn,
@@ -400,17 +452,6 @@ button, input, select, a {
   grid-template-columns: minmax(0, 1fr) 310px;
   min-height: 0;
   overflow: hidden;
-}
-
-@container (max-width: 780px) {
-  .stage {
-    grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: minmax(260px, 1.4fr) minmax(180px, 1fr);
-  }
-  .hud {
-    border-left: none;
-    border-top: 1px solid var(--_border);
-  }
 }
 
 /* ---- Terminal Pane ---- */
@@ -598,6 +639,46 @@ button, input, select, a {
   color: var(--_ink-muted);
 }
 
+summary.hud-heading {
+  list-style: none;
+  cursor: pointer;
+  border-radius: var(--_radius);
+}
+
+summary.hud-heading::-webkit-details-marker {
+  display: none;
+}
+
+summary.hud-heading:hover {
+  color: var(--_ink);
+}
+
+summary.hud-heading:focus-visible {
+  outline: 2px solid var(--_accent);
+  outline-offset: 2px;
+}
+
+:host([theme="high-contrast"]) summary.hud-heading:focus-visible {
+  outline: 3px solid #FFFF00;
+  outline-offset: 2px;
+}
+
+/* Authored disclosure chevron (collapsed points right, open points down). */
+.hud-chevron {
+  width: 7px;
+  height: 7px;
+  margin-left: 0.35rem;
+  border-right: 2px solid currentColor;
+  border-bottom: 2px solid currentColor;
+  transform: rotate(-45deg);
+  transition: transform 120ms ease;
+  flex-shrink: 0;
+}
+
+details[open] > summary.hud-heading .hud-chevron {
+  transform: rotate(45deg);
+}
+
 /* Vitals */
 .vital-row {
   margin-bottom: 0.45rem;
@@ -738,6 +819,7 @@ button, input, select, a {
   gap: 0.45rem;
   overflow-y: auto;
   min-height: 0;
+  max-height: 320px;
 }
 
 .trace-item {
@@ -976,6 +1058,7 @@ button, input, select, a {
 }
 
 .speed-btn {
+  min-block-size: 32px;
   padding: 0.2rem 0.42rem;
   background: transparent;
   border: none;
@@ -1006,6 +1089,7 @@ button, input, select, a {
 
 .ctrl-btn {
   display: inline-flex;
+  min-block-size: 32px;
   align-items: center;
   gap: 0.35rem;
   padding: 0.28rem 0.6rem;
@@ -1056,6 +1140,7 @@ button, input, select, a {
 }
 
 .ctrl-select {
+  min-block-size: 32px;
   padding: 0.24rem 0.45rem;
   border: 1px solid var(--_border-strong);
   border-radius: var(--_radius);
@@ -1197,14 +1282,91 @@ button, input, select, a {
   overflow: hidden;
   clip-path: inset(50%);
 }
+
+/* ---- Clip Consent Dialog ---- */
+.clip-dialog {
+  width: min(480px, calc(100vw - 2rem));
+}
+
+.clip-intro {
+  margin: 0 0 0.8rem;
+  font-size: 0.85rem;
+  color: var(--_ink-muted);
+}
+
+.clip-facts {
+  display: grid;
+  grid-template-columns: minmax(5.5rem, auto) minmax(0, 1fr);
+  gap: 0.4rem 0.9rem;
+  margin: 0 0 1rem;
+  font-size: 0.82rem;
+}
+
+.clip-facts dt {
+  font-family: var(--_font-mono);
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--_ink-muted);
+  padding-top: 0.15rem;
+}
+
+.clip-facts dd {
+  margin: 0;
+  line-height: 1.45;
+}
+
+.clip-actions {
+  display: flex;
+  justify-content: flex-end;
+}
+
+/* Narrow layouts: intrinsic heights, page-level scrolling, collapsible HUD.
+   The terminal keeps its own bounded scroll region instead of competing with page scroll.
+   Must stay last: these selectors rely on source order to override the base rules. */
+@container (max-width: 780px) {
+  .player {
+    height: auto;
+    min-height: 0;
+  }
+  .stage {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto auto;
+    overflow: visible;
+  }
+  .terminal-wrap {
+    min-height: 220px;
+  }
+  .terminal-scroll {
+    max-height: 24rem;
+  }
+  .hud {
+    border-left: none;
+    border-top: 1px solid var(--_border);
+    overflow-y: visible;
+    max-height: none;
+  }
+  .hud-section {
+    padding: 0.6rem 0.8rem;
+  }
+  .trace-feed {
+    overflow-y: visible;
+    max-height: none;
+  }
+  .agent-section {
+    flex: 0 0 auto;
+  }
+}
 `;
 
-const TEMPLATE = document.createElement("template");
-TEMPLATE.innerHTML = `
+export const TEMPLATE_HTML = `
 <style>${STYLES}</style>
 <div class="player">
   <div class="sr-only" data-el="sr-polite" aria-live="polite" aria-atomic="false"></div>
   <div class="sr-only" data-el="sr-assertive" aria-live="assertive" aria-atomic="true"></div>
+  <!-- Dedicated safety/connectivity region: independent of narration speech mode. -->
+  <div class="sr-only" data-el="sr-safety" role="alert" aria-live="assertive" aria-atomic="true"></div>
   <header class="topbar" part="header">
     <span class="status-badge" data-el="status-badge" data-state="idle">
       <span class="status-dot" aria-hidden="true"></span>
@@ -1221,14 +1383,16 @@ TEMPLATE.innerHTML = `
     </div>
   </header>
 
+  <p class="sr-only" id="mc-scroll-hint">Scrollable region. Press Tab or Shift+Tab to move on or back, or Escape to jump to nearby controls.</p>
+
   <div class="stage">
     <section class="terminal-wrap" part="terminal" aria-label="Terminal output">
-      <div class="terminal-scroll" data-el="terminal" role="log" tabindex="0" aria-label="Live MUD terminal output" aria-live="off">
+      <div class="terminal-scroll" data-el="terminal" role="log" tabindex="0" aria-label="Live MUD terminal output" aria-describedby="mc-scroll-hint" aria-live="off">
         <div class="term-empty">No broadcast connected.</div>
       </div>
       <button type="button" class="catchup-btn" data-el="catchup-btn" hidden>0 unread lines — Catch up (Alt+C)</button>
       <button type="button" class="jump-btn" data-el="jump-btn" hidden>↓ Jump to live</button>
-      <div class="blackout-overlay" data-el="blackout" hidden>
+      <div class="blackout-overlay" data-el="blackout" tabindex="-1" hidden>
         <span class="blackout-tag">Privacy Blackout</span>
         <h3 class="blackout-title">Broadcast Blacked Out</h3>
         <p class="blackout-desc">The broadcaster temporarily masked terminal output and GMCP state. The stream remains connected.</p>
@@ -1236,8 +1400,8 @@ TEMPLATE.innerHTML = `
     </section>
 
     <aside class="hud" part="hud" aria-label="Stream HUD">
-      <section class="hud-section">
-        <h3 class="hud-heading">Vitals</h3>
+      <details class="hud-section" open>
+        <summary class="hud-heading">Vitals <span class="hud-chevron" aria-hidden="true"></span></summary>
         <div class="vital-row">
           <div class="vital-label-row"><span class="vital-name">HP</span><span class="vital-val" data-el="hp-val">—</span></div>
           <div class="vital-track" role="progressbar" aria-label="Hit points" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-valuetext="No data" data-el="hp-progress"><div class="vital-fill" data-kind="hp" data-el="hp-bar"></div></div>
@@ -1250,17 +1414,17 @@ TEMPLATE.innerHTML = `
           <div class="vital-label-row"><span class="vital-name">Move</span><span class="vital-val" data-el="mv-val">—</span></div>
           <div class="vital-track" role="progressbar" aria-label="Move points" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-valuetext="No data" data-el="mv-progress"><div class="vital-fill" data-kind="mv" data-el="mv-bar"></div></div>
         </div>
-      </section>
+      </details>
 
-      <section class="hud-section">
-        <h3 class="hud-heading">Location</h3>
+      <details class="hud-section" open>
+        <summary class="hud-heading">Location <span class="hud-chevron" aria-hidden="true"></span></summary>
         <div data-el="room-content">
           <p class="masked-notice">Awaiting Room.Info…</p>
         </div>
-      </section>
+      </details>
 
-      <section class="hud-section agent-section" data-el="agent-section" hidden>
-        <h3 class="hud-heading">AI Decision Trace</h3>
+      <details class="hud-section agent-section" data-el="agent-section" hidden>
+        <summary class="hud-heading">AI Decision Trace <span class="hud-chevron" aria-hidden="true"></span></summary>
         <div class="agent-meta-card" data-el="agent-meta" hidden>
           <div class="agent-name-row">
             <span class="agent-name" data-el="agent-name"></span>
@@ -1268,8 +1432,8 @@ TEMPLATE.innerHTML = `
           </div>
           <p class="agent-goal" data-el="agent-goal" hidden></p>
         </div>
-        <div class="trace-feed" data-el="trace-feed"></div>
-      </section>
+        <div class="trace-feed" data-el="trace-feed" role="region" aria-label="AI decision trace (scrollable)" tabindex="0" aria-describedby="mc-scroll-hint"></div>
+      </details>
     </aside>
   </div>
 
@@ -1306,9 +1470,9 @@ TEMPLATE.innerHTML = `
         </select>
       </label>
       <div class="font-size-group" role="group" aria-label="Terminal font size">
-        <button type="button" class="ctrl-btn" data-el="font-dec" aria-label="Decrease terminal font size">A-</button>
+        <button type="button" class="ctrl-btn" data-el="font-dec" aria-label="A- (decrease terminal font size)" title="Decrease terminal font size">A-</button>
         <span class="font-size-val" data-el="font-size-val" aria-live="off">14px</span>
-        <button type="button" class="ctrl-btn" data-el="font-inc" aria-label="Increase terminal font size">A+</button>
+        <button type="button" class="ctrl-btn" data-el="font-inc" aria-label="A+ (increase terminal font size)" title="Increase terminal font size">A+</button>
       </div>
       <button type="button" class="ctrl-btn" data-el="spacing-btn" aria-pressed="false" title="Toggle line spacing">Spacing: Compact</button>
       <button type="button" class="ctrl-btn" data-el="keys-btn" aria-haspopup="dialog" title="Keyboard shortcuts and spoken status (Alt+/)">Keys (?)</button>
@@ -1316,10 +1480,10 @@ TEMPLATE.innerHTML = `
 
     <div class="actions-bar">
       <span class="clip-feedback" data-el="clip-feedback" role="status" aria-live="polite" hidden></span>
-      <button type="button" class="ctrl-btn" data-el="save-clip-btn" disabled>Save Clip</button>
-      <a class="ctrl-btn" data-el="clip-link" aria-disabled="true" download>Download .mcast</a>
+      <button type="button" class="ctrl-btn" data-el="save-clip-btn" disabled hidden>Save Clip</button>
+      <a class="ctrl-btn" data-el="clip-link" aria-disabled="true" download hidden>Download .mcast</a>
       <button type="button" class="ctrl-btn" data-el="load-file-btn">Load .mcast file</button>
-      <input type="file" class="file-input-hidden" data-el="file-input" accept=".mcast,.ndjson,.json,text/plain" />
+      <input type="file" class="file-input-hidden" hidden aria-label="Load local .mcast replay" data-el="file-input" accept=".mcast,.ndjson,.json,text/plain" />
     </div>
   </footer>
 
@@ -1340,6 +1504,7 @@ TEMPLATE.innerHTML = `
           <tr><td><kbd>Alt+R</kbd></td><td>Speak current room, zone, and exits</td></tr>
           <tr><td><kbd>Alt+A</kbd></td><td>Speak latest AI agent decision trace</td></tr>
           <tr><td><kbd>Alt+L</kbd></td><td>Focus the terminal log</td></tr>
+          <tr><td><kbd>Esc</kbd> / <kbd>Tab</kbd> / <kbd>Shift+Tab</kbd></td><td>Leave the terminal or AI trace scroll region</td></tr>
           <tr><td><kbd>Alt+/</kbd></td><td>Open / close this shortcuts dialog</td></tr>
         </tbody>
       </table>
@@ -1350,14 +1515,64 @@ TEMPLATE.innerHTML = `
       </div>
     </div>
   </dialog>
+
+  <dialog class="keys-dialog clip-dialog" data-el="clip-dialog" aria-labelledby="mc-clip-title">
+    <div class="dialog-inner">
+      <div class="dialog-header">
+        <h3 class="dialog-title" id="mc-clip-title">Save Clip</h3>
+        <button type="button" class="dialog-close" data-el="clip-cancel" aria-label="Cancel clip save">Cancel</button>
+      </div>
+      <p class="clip-intro">Review what will be published before saving.</p>
+      <dl class="clip-facts">
+        <dt>Stream</dt>
+        <dd data-el="clip-fact-stream">—</dd>
+        <dt>Time range</dt>
+        <dd data-el="clip-fact-range">—</dd>
+        <dt>Visibility</dt>
+        <dd>Saved clips are public: anyone with the link can watch them on this hub.</dd>
+        <dt>Deletion</dt>
+        <dd>Clips are stored on the hub. Removal is handled by the hub operator — contact them to delete a clip.</dd>
+      </dl>
+      <div class="clip-actions">
+        <button type="button" class="play-cta" data-el="clip-confirm">Save Clip</button>
+      </div>
+    </div>
+  </dialog>
 </div>
 `;
+
+// Built lazily so the module can be imported outside a browser (tests, SSR)
+// while preserving the zero-build single-file ES module.
+function buildTemplate() {
+  const tpl = document.createElement("template");
+  tpl.innerHTML = TEMPLATE_HTML;
+  return tpl;
+}
 
 function formatDuration(ms) {
   const totalSec = Math.max(0, Math.floor((Number(ms) || 0) / 1000));
   const min = Math.floor(totalSec / 60);
   const sec = totalSec % 60;
   return `${String(min).padStart(2, "0")}:${String(sec).padStart(2, "0")}`;
+}
+
+/**
+ * Formats the actual buffered time range disclosed before saving a clip,
+ * e.g. "14:02:11 – 14:07:45 local time (5:34 of buffered live feed)".
+ */
+export function formatClipTimeRange(startMs, endMs) {
+  const start = Number(startMs);
+  const end = Number(endMs);
+  if (!Number.isFinite(start) || !Number.isFinite(end)) {
+    return "Unavailable";
+  }
+  const clock = (t) => {
+    const d = new Date(t);
+    const p = (n) => String(n).padStart(2, "0");
+    return `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+  };
+  const dur = formatClipDuration(Math.max(0, end - start));
+  return `${clock(start)} – ${clock(end)} local time (${dur} of buffered live feed)`;
 }
 
 function readStorage(key) {
@@ -1385,13 +1600,17 @@ function countLinesInChunk(text) {
   return matches ? matches.length : 1;
 }
 
-export class MUDcastPlayer extends HTMLElement {
+// Base fallback lets the class be imported outside a browser (tests, SSR);
+// instances still require a real DOM with customElements.
+const BaseHTMLElement = typeof HTMLElement !== "undefined" ? HTMLElement : class {};
+
+export class MUDcastPlayer extends BaseHTMLElement {
   static observedAttributes = ["stream-id", "hub-url", "theme"];
 
   constructor() {
     super();
     this.attachShadow({ mode: "open" });
-    this.shadowRoot.appendChild(TEMPLATE.content.cloneNode(true));
+    this.shadowRoot.appendChild(buildTemplate().content.cloneNode(true));
 
     this._els = {};
     for (const node of this.shadowRoot.querySelectorAll("[data-el]")) {
@@ -1423,6 +1642,9 @@ export class MUDcastPlayer extends HTMLElement {
     this._liveState = "idle";
     this._clipFeedbackTimer = null;
     this._savingClip = false;
+    this._blackoutFocusStolen = false;
+    this._safetyTimer = null;
+    this._lastStatusState = "";
 
     const savedSpeech = readStorage(STORAGE_SPEECH_MODE_KEY);
     this._speechMode = savedSpeech === "all" || savedSpeech === "highlights" ? savedSpeech : "off";
@@ -1463,7 +1685,7 @@ export class MUDcastPlayer extends HTMLElement {
     return this.getAttribute("theme") || "dark";
   }
   set theme(v) {
-    const normalized = v === "paperback" || v === "high-contrast" ? v : "dark";
+    const normalized = v === "paperback" || v === "high-contrast" || v === "light" ? v : "dark";
     this.setAttribute("theme", normalized);
   }
 
@@ -1473,12 +1695,19 @@ export class MUDcastPlayer extends HTMLElement {
 
   connectedCallback() {
     if (!this.hasAttribute("theme")) {
-      const prefersHighContrast =
+      const mq = (q) =>
         typeof window !== "undefined" &&
         typeof window.matchMedia === "function" &&
-        window.matchMedia("(prefers-contrast: more)").matches;
-      this.setAttribute("theme", prefersHighContrast ? "high-contrast" : "dark");
+        window.matchMedia(q).matches;
+      const theme = mq("(prefers-contrast: more)")
+        ? "high-contrast"
+        : mq("(prefers-color-scheme: light)")
+          ? "light"
+          : "dark";
+      this.setAttribute("theme", theme);
     }
+    // A host supplying its own clip controls also supplies the replay file picker.
+    this._els["load-file-btn"].hidden = this.hasAttribute("external-clip-controls");
     if (typeof document !== "undefined") {
       document.addEventListener("keydown", this._onDocumentKeyDown);
     }
@@ -1499,6 +1728,10 @@ export class MUDcastPlayer extends HTMLElement {
       clearTimeout(this._clipFeedbackTimer);
       this._clipFeedbackTimer = null;
     }
+    if (this._safetyTimer !== null) {
+      clearTimeout(this._safetyTimer);
+      this._safetyTimer = null;
+    }
     this.disconnect();
   }
 
@@ -1518,6 +1751,22 @@ export class MUDcastPlayer extends HTMLElement {
       this._autoScroll = distance <= 48;
       this._els["jump-btn"].hidden = this._paused || this._autoScroll;
     });
+
+    const agentSummary = this.shadowRoot.querySelector(".agent-section > summary");
+    const escapeTargets = [
+      [term, [this._els["pause-btn"], this._els["keys-btn"]]],
+      [this._els["trace-feed"], [agentSummary]],
+    ];
+    for (const [region, targets] of escapeTargets) {
+      region.addEventListener("keydown", (e) => {
+        if (e.key !== "Escape" || e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey) return;
+        const next = targets.find((el) => el && !el.hidden && !el.disabled);
+        if (!next) return;
+        e.preventDefault();
+        e.stopPropagation();
+        next.focus();
+      });
+    }
 
     this._els["jump-btn"].addEventListener("click", () => {
       this._catchUp();
@@ -1582,6 +1831,25 @@ export class MUDcastPlayer extends HTMLElement {
 
     this._els["save-clip-btn"].addEventListener("click", () => {
       this._saveClip();
+    });
+
+    this._els["clip-confirm"].addEventListener("click", () => {
+      this._closeClipDialog();
+      this._performClipSave();
+    });
+
+    this._els["clip-cancel"].addEventListener("click", () => {
+      this._closeClipDialog();
+    });
+
+    this._els["clip-dialog"].addEventListener("cancel", (e) => {
+      e.preventDefault();
+      this._closeClipDialog();
+    });
+
+    this._els["clip-dialog"].addEventListener("close", () => {
+      const btn = this._els["save-clip-btn"];
+      if (!btn.hidden) btn.focus({ preventScroll: true });
     });
 
     this._els["dvr-live-btn"].addEventListener("click", () => {
@@ -1763,6 +2031,35 @@ export class MUDcastPlayer extends HTMLElement {
     this._els["sr-polite"].textContent = "";
   }
 
+  /**
+   * Safety/connectivity transitions (blackout, mask, reconnect, stream end).
+   * Announced on a dedicated region, independent of the narration speech mode.
+   */
+  _announceSafety(text) {
+    const region = this._els["sr-safety"];
+    if (!region) return;
+    const clean = String(text ?? "").trim();
+    if (!clean) return;
+    if (this._safetyTimer !== null) {
+      clearTimeout(this._safetyTimer);
+      this._safetyTimer = null;
+    }
+    region.textContent = "";
+    this._safetyTimer = setTimeout(() => {
+      this._safetyTimer = null;
+      region.textContent = clean;
+    }, 30);
+  }
+
+  _clearSafety() {
+    if (this._safetyTimer !== null) {
+      clearTimeout(this._safetyTimer);
+      this._safetyTimer = null;
+    }
+    const region = this._els["sr-safety"];
+    if (region) region.textContent = "";
+  }
+
   _announcePolite(text) {
     if (this._paused || this._speechMode === "off" || this._mask === "blackout") return;
     const clean = stripAnsi(text).replace(/\s+/g, " ").trim();
@@ -1774,6 +2071,15 @@ export class MUDcastPlayer extends HTMLElement {
     while (region.childElementCount > MAX_SR_NODES && region.firstElementChild) {
       region.firstElementChild.remove();
     }
+  }
+
+  _clearAssertive() {
+    if (this._assertiveTimer !== null) {
+      clearTimeout(this._assertiveTimer);
+      this._assertiveTimer = null;
+    }
+    const region = this._els["sr-assertive"];
+    if (region) region.textContent = "";
   }
 
   _announceAssertive(text) {
@@ -1966,15 +2272,26 @@ export class MUDcastPlayer extends HTMLElement {
     }
     this._dvrPinned = false;
     this._dvrIndex = clamped;
-    const snap = this._dvr.snapshotAt(clamped);
+    let snap = this._dvr.snapshotAt(clamped);
+    // Scrubbing back must not lift a blackout that is in force at the live edge.
+    if (this._client?.mask === "blackout") {
+      snap = { ...snap, mask: "blackout", items: [], gmcpLatest: {}, recentAgent: [] };
+    } else if (this._client?.mask === "map") {
+      const gmcpLatest = { ...(snap.gmcpLatest || {}) };
+      delete gmcpLatest["Room.Info"];
+      snap = { ...snap, mask: "map", gmcpLatest, recentAgent: [] };
+    }
     this._mask = snap.mask || "none";
     this._gmcp = { ...(snap.gmcpLatest || {}) };
-    this._agentTrace = Array.isArray(snap.recentAgent) ? [...snap.recentAgent].reverse() : [];
+    this._agentTrace =
+        snap.mask === "map" || snap.mask === "blackout" || !Array.isArray(snap.recentAgent)
+          ? []
+          : [...snap.recentAgent].reverse();
     this._renderDvrItems(snap.items);
     this._renderVitals();
     this._renderLocation();
     this._renderAgent();
-    this._updateBlackout();
+    this._updateBlackout({ announce: false });
     this._updateDvrUi();
     this._updateStatus("replay", `DVR (${this._els["dvr-offset"].textContent})`);
   }
@@ -1988,7 +2305,10 @@ export class MUDcastPlayer extends HTMLElement {
       const snap = this._dvr.snapshotAt(this._dvr.length);
       this._mask = snap.mask || "none";
       this._gmcp = { ...(snap.gmcpLatest || {}) };
-      this._agentTrace = Array.isArray(snap.recentAgent) ? [...snap.recentAgent].reverse() : [];
+      this._agentTrace =
+        snap.mask === "map" || snap.mask === "blackout" || !Array.isArray(snap.recentAgent)
+          ? []
+          : [...snap.recentAgent].reverse();
       this._renderDvrItems(snap.items);
       this._renderVitals();
       this._renderLocation();
@@ -2043,7 +2363,31 @@ export class MUDcastPlayer extends HTMLElement {
     }, 8000);
   }
 
-  async _saveClip() {
+  // Consent gate: disclose time range, public visibility, and deletion terms
+  // before anything is published to the hub.
+  _saveClip() {
+    if (this._savingClip || this._mode !== "live" || !this._activeStreamId) return;
+    if (!safeHttpUrl(this._activeHubUrl)) return;
+    this._els["clip-fact-stream"].textContent = this._els.title.textContent || "Untitled Broadcast";
+    this._els["clip-fact-range"].textContent = this._clipRangeLabel();
+    const dialog = this._els["clip-dialog"];
+    if (typeof dialog.showModal === "function") {
+      dialog.showModal();
+    } else {
+      dialog.setAttribute("open", "");
+    }
+    this.dispatchEvent(new CustomEvent("clip-consent-requested"));
+  }
+
+  _clipRangeLabel() {
+    const range = typeof this._dvr.timeRange === "function" ? this._dvr.timeRange() : null;
+    if (!range) {
+      return "Only the live edge is available (no buffered history yet).";
+    }
+    return formatClipTimeRange(range.startMs, range.endMs);
+  }
+
+  async _performClipSave() {
     if (this._savingClip || this._mode !== "live" || !this._activeStreamId) return;
     const safeBase = safeHttpUrl(this._activeHubUrl);
     if (!safeBase) return;
@@ -2121,6 +2465,7 @@ export class MUDcastPlayer extends HTMLElement {
     this._els["replay-bar"].hidden = true;
     this._els["dvr-bar"].hidden = false;
     this._els.viewers.hidden = false;
+    this._els["pause-btn"].hidden = false;
 
     if (this.getAttribute("stream-id") !== streamId) {
       this.setAttribute("stream-id", streamId);
@@ -2142,6 +2487,7 @@ export class MUDcastPlayer extends HTMLElement {
     this._clearTerminal();
     this._showTerminalMessage(`Connecting to stream "${streamId}"…`);
     this._updateStatus("connecting", "Connecting");
+    this._announceSafety(`Connecting to stream "${streamId}"…`);
     this._updateBlackout();
     this._updateDvrUi();
     this._renderVitals();
@@ -2161,7 +2507,10 @@ export class MUDcastPlayer extends HTMLElement {
       if (this._mask === "map" || this._mask === "blackout") {
         delete this._gmcp["Room.Info"];
       }
-      this._agentTrace = Array.isArray(init.recent_agent) ? [...init.recent_agent].reverse() : [];
+      this._agentTrace =
+        this._mask === "map" || this._mask === "blackout" || !Array.isArray(init.recent_agent)
+          ? []
+          : [...init.recent_agent].reverse();
       this._dvr.reset(init, Date.now());
       this._dvrPinned = true;
       this._dvrIndex = 0;
@@ -2236,9 +2585,6 @@ export class MUDcastPlayer extends HTMLElement {
       this._renderLocation();
       this._renderAgent();
       this._updateDvrUi();
-      if (this._speechMode !== "off") {
-        this._announceAssertive("Stream is currently blacked out.");
-      }
     });
 
     client.addEventListener("status", (e) => {
@@ -2251,30 +2597,9 @@ export class MUDcastPlayer extends HTMLElement {
       }
       if (mask === "blackout" && !this._dvrPinned) {
         // Immediately enforce blackout even if scrubbed backwards so masked content is never shown.
-        this._mask = "blackout";
-        delete this._gmcp["Room.Info"];
-        this._updateBlackout();
-        this._renderVitals();
-        this._renderLocation();
+        this._applyMaskUpdate("blackout");
       } else if (mask && this._dvrPinned) {
-        const prevMask = this._mask;
-        this._mask = mask;
-        if (mask === "map" || mask === "blackout") {
-          delete this._gmcp["Room.Info"];
-          this._lastAnnouncedRoomKey = "";
-        }
-        this._updateBlackout();
-        this._renderVitals();
-        this._renderLocation();
-        if (this._speechMode !== "off" && mask !== prevMask) {
-          if (mask === "blackout") {
-            this._announceAssertive("Stream is currently blacked out.");
-          } else if (mask === "map") {
-            this._announcePolite("Location is currently masked.");
-          } else if (prevMask === "blackout" || prevMask === "map") {
-            this._announcePolite("Mask lifted.");
-          }
-        }
+        this._applyMaskUpdate(mask);
       }
       if (typeof delaySec === "number") {
         this._effectiveDelaySec = delaySec;
@@ -2294,9 +2619,6 @@ export class MUDcastPlayer extends HTMLElement {
       this._liveState = "ended";
       if (this._dvrPinned) {
         this._updateStatus("ended", `Ended (${e.detail.reason || "stopped"})`);
-      }
-      if (this._speechMode === "highlights" || this._speechMode === "all") {
-        this._announcePolite("Stream ended.");
       }
     });
 
@@ -2337,6 +2659,7 @@ export class MUDcastPlayer extends HTMLElement {
     this._els["dvr-bar"].hidden = true;
     this._els["replay-bar"].hidden = false;
     this._els.viewers.hidden = true;
+    this._els["pause-btn"].hidden = true;
     this._els.scrubber.max = String(replayer.frames.length);
     this._els.scrubber.value = "0";
     this._syncSliderVars(this._els.scrubber);
@@ -2363,7 +2686,10 @@ export class MUDcastPlayer extends HTMLElement {
       const init = e.detail;
       this._mask = init.mask || "none";
       this._gmcp = { ...(init.gmcp_latest || {}) };
-      this._agentTrace = Array.isArray(init.recent_agent) ? [...init.recent_agent].reverse() : [];
+      this._agentTrace =
+        this._mask === "map" || this._mask === "blackout" || !Array.isArray(init.recent_agent)
+          ? []
+          : [...init.recent_agent].reverse();
       this._renderScrollback(init.scrollback || []);
       this._renderVitals();
       this._renderLocation();
@@ -2394,27 +2720,19 @@ export class MUDcastPlayer extends HTMLElement {
       this._appendMarker(e.detail.label || "Marker");
     });
 
+    replayer.addEventListener("panic", () => {
+      // A panic purges earlier output for good; it must not return if the mask lifts.
+      this._clearTerminal();
+      this._clearPolite();
+      this._gmcp = {};
+      this._agentTrace = [];
+      this._lastAnnouncedRoomKey = "";
+    });
+
     replayer.addEventListener("status", (e) => {
       const { state, mask } = e.detail || {};
       if (mask) {
-        const prevMask = this._mask;
-        this._mask = mask;
-        if (mask === "map" || mask === "blackout") {
-          delete this._gmcp["Room.Info"];
-          this._lastAnnouncedRoomKey = "";
-        }
-        this._updateBlackout();
-        this._renderVitals();
-        this._renderLocation();
-        if (this._speechMode !== "off" && mask !== prevMask) {
-          if (mask === "blackout") {
-            this._announceAssertive("Stream is currently blacked out.");
-          } else if (mask === "map") {
-            this._announcePolite("Location is currently masked.");
-          } else if (prevMask === "blackout" || prevMask === "map") {
-            this._announcePolite("Mask lifted.");
-          }
-        }
+        this._applyMaskUpdate(mask);
       }
       if (state === "ended") {
         this._updateStatus("ended", "Replay ended");
@@ -2458,6 +2776,32 @@ export class MUDcastPlayer extends HTMLElement {
     this.dispatchEvent(new CustomEvent("mcast-loaded", { detail: { header: replayer.header, frameCount: replayer.frames.length } }));
   }
 
+  /**
+   * Applies a mask transition once, for both live client and replayer paths.
+   * Safety transitions are announced regardless of narration speech mode;
+   * blackout enter/exit announcements happen in _updateBlackout.
+   */
+  _applyMaskUpdate(mask) {
+    const prevMask = this._mask;
+    this._mask = mask;
+    if (mask === "map" || mask === "blackout") {
+      delete this._gmcp["Room.Info"];
+      this._agentTrace = [];
+      this._lastAnnouncedRoomKey = "";
+    }
+    this._updateBlackout();
+    this._renderVitals();
+    this._renderLocation();
+    this._renderAgent();
+    if (mask !== prevMask && mask !== "blackout" && prevMask !== "blackout") {
+      if (mask === "map") {
+        this._announceSafety("Location is currently masked.");
+      } else if (prevMask === "map") {
+        this._announceSafety("Location is no longer masked.");
+      }
+    }
+  }
+
   _updateStatus(state, label) {
     const mapped = state === "stopped" ? "ended" : state;
     const normalized = mapped === "live" || mapped === "replay" || mapped === "reconnecting" || mapped === "connecting" || mapped === "ended"
@@ -2465,6 +2809,17 @@ export class MUDcastPlayer extends HTMLElement {
       : "idle";
     this._els["status-badge"].dataset.state = normalized;
     this._els["status-text"].textContent = label.charAt(0).toUpperCase() + label.slice(1);
+    if (this._mode === "live" && normalized !== this._lastStatusState) {
+      const prev = this._lastStatusState;
+      this._lastStatusState = normalized;
+      if (normalized === "reconnecting") {
+        this._announceSafety("Connection lost. Reconnecting…");
+      } else if (normalized === "ended") {
+        this._announceSafety("Stream ended.");
+      } else if (normalized === "live" && (prev === "reconnecting" || prev === "connecting")) {
+        this._announceSafety("Connected. Live feed resumed.");
+      }
+    }
   }
 
   _renderCapPill() {
@@ -2502,7 +2857,7 @@ export class MUDcastPlayer extends HTMLElement {
   _updateClipLink() {
     const link = this._els["clip-link"];
     const saveBtn = this._els["save-clip-btn"];
-    const allowClips = this._meta ? this._meta?.retention?.allow_clips !== false : false;
+    const allowClips = !this.hasAttribute("external-clip-controls") && this._meta?.retention?.allow_clips === true;
     const safeBase = safeHttpUrl(this._activeHubUrl);
     const enabled = this._mode === "live" && Boolean(this._activeStreamId) && allowClips && Boolean(safeBase);
     if (enabled) {
@@ -2510,27 +2865,71 @@ export class MUDcastPlayer extends HTMLElement {
       link.href = `${base}/v1/streams/${encodeURIComponent(this._activeStreamId)}/clip.mcast`;
       link.removeAttribute("aria-disabled");
       link.title = "Download recent .mcast clip";
+      link.hidden = false;
       if (saveBtn) {
         saveBtn.disabled = this._savingClip;
+        saveBtn.hidden = false;
         saveBtn.title = "Save a shareable clip on this hub";
       }
     } else {
+      // Hide unavailable clip actions instead of showing duplicate disabled controls.
       link.removeAttribute("href");
       link.setAttribute("aria-disabled", "true");
       link.title = allowClips ? "Available for live streams" : "Clips disabled by broadcaster";
+      link.hidden = true;
       if (saveBtn) {
         saveBtn.disabled = true;
         saveBtn.title = allowClips ? "Available for live streams" : "Clips disabled by broadcaster";
+        saveBtn.hidden = true;
       }
     }
   }
 
-  _updateBlackout() {
+  _updateBlackout({ announce = true } = {}) {
     const isBlackout = this._mask === "blackout";
-    this._els.blackout.hidden = !isBlackout;
-    this._els.terminal.setAttribute("aria-hidden", String(isBlackout));
+    const overlay = this._els.blackout;
+    const wasBlackout = !overlay.hidden;
+    overlay.hidden = !isBlackout;
+    const term = this._els.terminal;
     if (isBlackout) {
+      // Clear queued narration and safety speech so pre-purge content cannot linger.
       this._clearPolite();
+      // Only on entry: repeat calls must not cancel the pending blackout notice
+      // or a "currently blacked out" reply to a speech shortcut.
+      if (!wasBlackout) {
+        this._clearSafety();
+        this._clearAssertive();
+      }
+      const hadFocus = this.shadowRoot.activeElement === term;
+      if ("inert" in term) {
+        term.inert = true;
+      } else {
+        term.setAttribute("aria-hidden", "true");
+      }
+      if (hadFocus) {
+        // Never leave focus inside an aria-hidden/inert region; park it on the notice.
+        this._blackoutFocusStolen = true;
+        overlay.focus({ preventScroll: true });
+      }
+      if (announce && !wasBlackout) {
+        this._announceSafety("Broadcast blacked out. Terminal output is temporarily suppressed.");
+      }
+    } else {
+      if ("inert" in term) {
+        term.inert = false;
+      } else {
+        term.removeAttribute("aria-hidden");
+      }
+      if (announce && wasBlackout) {
+        this._announceSafety("Blackout lifted. Broadcast resumed.");
+      }
+      // Restore focus even on silent lifts, or it is stranded on a hidden overlay.
+      // (A just-hidden element may already have been blurred by the browser.)
+      const active = this.shadowRoot.activeElement;
+      if (wasBlackout && this._blackoutFocusStolen && (active === overlay || !active)) {
+        term.focus({ preventScroll: true });
+      }
+      this._blackoutFocusStolen = false;
     }
   }
 
@@ -2799,7 +3198,7 @@ export class MUDcastPlayer extends HTMLElement {
       this._els["agent-meta"].hidden = false;
       this._els["agent-name"].textContent = agent.name || this._meta?.character || "AI Agent";
       this._els["agent-model"].textContent = agent.model || "";
-      if (agent.goal) {
+      if (agent.goal && this._mask !== "map" && this._mask !== "blackout") {
         this._els["agent-goal"].textContent = agent.goal;
         this._els["agent-goal"].hidden = false;
       } else {
@@ -2812,10 +3211,13 @@ export class MUDcastPlayer extends HTMLElement {
     const feed = this._els["trace-feed"];
     feed.textContent = "";
 
-    if (this._mask === "blackout") {
+    if (this._mask === "blackout" || this._mask === "map") {
       const p = document.createElement("p");
       p.className = "masked-notice";
-      p.textContent = "Agent trace masked during blackout.";
+      p.textContent =
+        this._mask === "blackout"
+          ? "Agent trace masked during blackout."
+          : "Agent trace masked while location is masked.";
       feed.appendChild(p);
       return;
     }

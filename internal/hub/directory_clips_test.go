@@ -49,7 +49,7 @@ func TestDirectoryMUDsAndVerifyEndpoints(t *testing.T) {
 	srv := httptest.NewServer(h.Handler())
 	defer srv.Close()
 
-	// 1. Empty GET /v1/muds returns [] (not null) with public CORS *.
+	// 1. Empty GET /v1/muds returns [] (not null) without wildcard CORS.
 	resp, err := srv.Client().Get(srv.URL + "/v1/muds")
 	if err != nil {
 		t.Fatalf("GET /v1/muds: %v", err)
@@ -62,8 +62,8 @@ func TestDirectoryMUDsAndVerifyEndpoints(t *testing.T) {
 	if strings.TrimSpace(string(rawBody)) != "[]" {
 		t.Fatalf("expected empty JSON array [], got %q", string(rawBody))
 	}
-	if resp.Header.Get("Access-Control-Allow-Origin") != "*" {
-		t.Fatalf("expected Access-Control-Allow-Origin: * on GET /v1/muds")
+	if resp.Header.Get("Access-Control-Allow-Origin") != "" {
+		t.Fatalf("unexpected Access-Control-Allow-Origin: * on GET /v1/muds")
 	}
 
 	// 2. POST /v1/muds/verify upserts verified MUD and NEVER sets CORS *.
@@ -191,14 +191,14 @@ func TestShareableClipsOGPageSVGCardAndSecurity(t *testing.T) {
 		t.Fatalf("unexpected create clip response: %+v", created)
 	}
 
-	// 2. GET /v1/clips lists the saved clip with public CORS *.
+	// 2. GET /v1/clips lists the saved clip without wildcard CORS.
 	listResp, err := srv.Client().Get(srv.URL + "/v1/clips?mud=darkpawns&limit=10")
 	if err != nil {
 		t.Fatalf("GET /v1/clips: %v", err)
 	}
 	defer listResp.Body.Close()
-	if listResp.Header.Get("Access-Control-Allow-Origin") != "*" {
-		t.Fatalf("expected CORS * on GET /v1/clips")
+	if listResp.Header.Get("Access-Control-Allow-Origin") != "" {
+		t.Fatalf("unexpected CORS * on GET /v1/clips")
 	}
 	var clips []directory.ClipRecord
 	if err := json.NewDecoder(listResp.Body).Decode(&clips); err != nil {
@@ -221,8 +221,8 @@ func TestShareableClipsOGPageSVGCardAndSecurity(t *testing.T) {
 	if !strings.HasPrefix(mcastResp.Header.Get("Content-Type"), "application/x-ndjson") {
 		t.Fatalf("unexpected content-type: %q", mcastResp.Header.Get("Content-Type"))
 	}
-	if mcastResp.Header.Get("Access-Control-Allow-Origin") != "*" {
-		t.Fatalf("expected CORS * on GET /v1/clips/{id}.mcast")
+	if mcastResp.Header.Get("Access-Control-Allow-Origin") != "" {
+		t.Fatalf("unexpected CORS * on GET /v1/clips/{id}.mcast")
 	}
 	if strings.Contains(string(mcastBytes), "TOP_SECRET_UNPUBLISHED_LINE") {
 		t.Fatalf("clip leaked unpublished frame ahead of t_pub!")
@@ -252,8 +252,8 @@ func TestShareableClipsOGPageSVGCardAndSecurity(t *testing.T) {
 	if !strings.HasPrefix(svgResp.Header.Get("Content-Type"), "image/svg+xml") {
 		t.Fatalf("unexpected svg content-type: %q", svgResp.Header.Get("Content-Type"))
 	}
-	if svgResp.Header.Get("Access-Control-Allow-Origin") != "*" {
-		t.Fatalf("expected CORS * on card.svg")
+	if svgResp.Header.Get("Access-Control-Allow-Origin") != "" {
+		t.Fatalf("unexpected CORS * on card.svg")
 	}
 	if strings.Contains(svg, "<script>") || strings.Contains(svg, "\x1b") || strings.Contains(svg, "ZXZpbA==") {
 		t.Fatalf("SVG card contained unescaped script or raw ANSI/OSC sequence:\n%s", svg)

@@ -1,0 +1,27 @@
+{
+  "batch_id": "square-1",
+  "stream_id": "market",
+  "session_id": "morning",
+  "hello": {
+    "type": "hello",
+    "protocol": "mcsp/0.2",
+    "meta": {
+      "stream_id": "market",
+      "session_id": "morning",
+      "title": "A walk to market",
+      "mud": "lantern.example",
+      "broadcaster": "example",
+      "character": "Pippin",
+      "broadcaster_type": "ai",
+      "capabilities": {"privacy_mode":"none","verified_mud":false,"profiles":["basic"]},
+      "retention": {"allow_clips":true,"allow_vod":true},
+      "term": {"cols":80,"rows":24,"source_encoding":"utf-8"},
+      "delay_sec": 10
+    }
+  },
+  "frames": [
+    {"seq":1,"dt_ms":0,"code":"o","data":"Café square\n"},
+    {"seq":2,"dt_ms":150,"code":"a","data":{"step":1,"choice":"east"}},
+    {"seq":3,"dt_ms":400,"code":"o","data":"The market is closed.\n"}
+  ]
+}

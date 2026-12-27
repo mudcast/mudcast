@@ -278,7 +278,7 @@ func TestFetchMSSP_Success(t *testing.T) {
 		serverErr <- err
 	}()
 
-	got, err := FetchMSSP(context.Background(), ln.Addr().String())
+	got, err := fetchMSSP(context.Background(), ln.Addr().String(), net.Dialer{})
 	if err != nil {
 		t.Fatalf("FetchMSSP failed: %v", err)
 	}
@@ -313,7 +313,7 @@ func TestFetchMSSP_Refused(t *testing.T) {
 		_, _ = conn.Write([]byte{telnetIAC, telnetWONT, teloptMSSP})
 	}()
 
-	_, err = FetchMSSP(context.Background(), ln.Addr().String())
+	_, err = fetchMSSP(context.Background(), ln.Addr().String(), net.Dialer{})
 	if !errors.Is(err, ErrMSSPUnsupported) {
 		t.Fatalf("expected ErrMSSPUnsupported, got: %v", err)
 	}
@@ -335,7 +335,7 @@ func TestFetchMSSP_Oversized(t *testing.T) {
 		_, _ = conn.Write(bytes.Repeat([]byte("X"), MaxMSSPBytes+2048))
 	}()
 
-	_, err = FetchMSSP(context.Background(), ln.Addr().String())
+	_, err = fetchMSSP(context.Background(), ln.Addr().String(), net.Dialer{})
 	if !errors.Is(err, ErrMSSPTooLarge) {
 		t.Fatalf("expected ErrMSSPTooLarge, got: %v", err)
 	}
@@ -396,7 +396,7 @@ func TestFetchMSSP_ProactiveClientDO(t *testing.T) {
 		serverErr <- err
 	}()
 
-	got, err := FetchMSSP(context.Background(), ln.Addr().String())
+	got, err := fetchMSSP(context.Background(), ln.Addr().String(), net.Dialer{})
 	if err != nil {
 		t.Fatalf("FetchMSSP failed: %v", err)
 	}

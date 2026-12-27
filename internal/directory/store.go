@@ -11,10 +11,23 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/mudcast/mudcast/internal/attest"
+)
+
+var (
+	// ErrSlugOwned reports an upsert that would move a listing to another domain.
+	ErrSlugOwned = errors.New("directory: mud slug belongs to another domain")
+	// ErrDomainBound reports a domain that already owns a different slug.
+	ErrDomainBound = errors.New("directory: domain already owns another mud slug")
+	// ErrStaleUpdate reports a write built from a snapshot older than the
+	// stored record. Policy fields from such a write are never applied.
+	ErrStaleUpdate = errors.New("directory: stale record update")
 )
 
 // MUDRecord describes a MUD listed in the MUDcast directory.
 type MUDRecord struct {
+	StopStreams     []string          `json:"stop_streams,omitempty"`
 	Slug            string            `json:"slug"`
 	Domain          string            `json:"domain,omitempty"`
 	Name            string            `json:"name"`
@@ -29,7 +42,14 @@ type MUDRecord struct {
 	MSSP            map[string]string `json:"mssp,omitempty"`
 	PlayersOnline   int               `json:"players_online"`
 	LastCrawled     time.Time         `json:"last_crawled,omitempty"`
-	UpdatedAt       time.Time         `json:"updated_at"`
+	// PolicyCheckedAt is when the hub last applied policy from the MUD's
+	// signed /.well-known/mudcast.json document. Zero for listings that
+	// have never been verified through the hub.
+	PolicyCheckedAt time.Time `json:"policy_checked_at,omitempty"`
+	UpdatedAt       time.Time `json:"updated_at"`
+
+	// ClientStreamsDisabled is stored negatively so older records stay permissive.
+	ClientStreamsDisabled bool `json:"client_streams_disabled,omitempty"`
 }
 
 // ClipRecord describes a saved .mcast clip in the directory.
@@ -59,6 +79,9 @@ type Store interface {
 	ListMUDs(filter MUDFilter) ([]MUDRecord, error)
 	GetMUD(slug string) (MUDRecord, bool, error)
 	UpsertMUD(rec MUDRecord) error
+	// UpdateMSSP applies one crawl result to the current record. It never
+	// touches policy or identity fields and never resurrects a listing.
+	UpdateMSSP(slug string, mssp map[string]string, crawledAt time.Time) (MUDRecord, bool, error)
 	DeleteMUD(slug string) error
 
 	SaveClip(rec ClipRecord) error
@@ -80,6 +103,10 @@ type FileStore struct {
 	path  string
 	muds  map[string]MUDRecord
 	clips map[string]ClipRecord
+	// deleted holds in-memory tombstones of removed listings so a slow
+	// MSSP crawl finishing after DeleteMUD cannot resurrect them. Not
+	// persisted: protection lasts for the life of this store instance.
+	deleted map[string]MUDRecord
 }
 
 var _ Store = (*FileStore)(nil)
@@ -95,9 +122,10 @@ func OpenFileStore(path string) (*FileStore, error) {
 	}
 
 	s := &FileStore{
-		path:  cleanPath,
-		muds:  make(map[string]MUDRecord),
-		clips: make(map[string]ClipRecord),
+		path:    cleanPath,
+		muds:    make(map[string]MUDRecord),
+		clips:   make(map[string]ClipRecord),
+		deleted: make(map[string]MUDRecord),
 	}
 
 	data, err := os.ReadFile(cleanPath)
@@ -175,13 +203,23 @@ func (s *FileStore) GetMUD(slug string) (MUDRecord, bool, error) {
 }
 
 // UpsertMUD creates or updates a MUD record and flushes atomically to disk.
+// A slug stays bound to its domain (including none) and a domain owns one slug;
+// transferring either requires an explicit DeleteMUD first.
+//
+// A write built from an older snapshot (PolicyCheckedAt behind the stored
+// record, or a legacy caller-supplied UpdatedAt behind it) may only move
+// crawl fields forward: its policy and identity fields are discarded, so a
+// slow MSSP crawl that snapshotted a listing before a re-verification
+// cannot revert StopStreams, MinDelaySec, or ClientStreamsDisabled.
+// Crawl fields (MSSP, PlayersOnline, LastCrawled) never move backward.
 func (s *FileStore) UpsertMUD(rec MUDRecord) error {
 	slug := strings.ToLower(strings.TrimSpace(rec.Slug))
 	if slug == "" {
 		return errors.New("directory: mud slug is required")
 	}
 	rec.Slug = slug
-	if rec.UpdatedAt.IsZero() {
+	suppliedUpdatedAt := !rec.UpdatedAt.IsZero()
+	if !suppliedUpdatedAt {
 		rec.UpdatedAt = time.Now().UTC()
 	}
 
@@ -189,7 +227,51 @@ func (s *FileStore) UpsertMUD(rec MUDRecord) error {
 	defer s.mu.Unlock()
 
 	prev, existed := s.muds[slug]
-	s.muds[slug] = cloneMUD(rec)
+	domain := domainKey(rec.Domain)
+	if existed && domainKey(prev.Domain) != domain {
+		return ErrSlugOwned
+	}
+	if domain != "" && !existed {
+		for _, other := range s.muds {
+			if domainKey(other.Domain) == domain {
+				return ErrDomainBound
+			}
+		}
+	}
+
+	if existed {
+		stalePolicy := !prev.PolicyCheckedAt.IsZero() && rec.PolicyCheckedAt.Before(prev.PolicyCheckedAt)
+		staleLegacy := prev.PolicyCheckedAt.IsZero() && rec.PolicyCheckedAt.IsZero() &&
+			suppliedUpdatedAt && rec.UpdatedAt.Before(prev.UpdatedAt)
+		if stalePolicy || staleLegacy {
+			merged := mergeCrawlFields(cloneMUD(prev), rec)
+			if mudRecordsEqual(merged, prev) {
+				return nil
+			}
+			return s.storeLocked(slug, merged, prev, true)
+		}
+		// Fresh policy write: still never move crawl fields backward.
+		rec = mergeCrawlFields(rec, prev)
+		if rec.UpdatedAt.Before(prev.UpdatedAt) {
+			rec.UpdatedAt = prev.UpdatedAt
+		}
+	} else if tomb, deleted := s.deleted[slug]; deleted {
+		// A crawl that snapshotted before DeleteMUD must not resurrect the
+		// listing. A genuinely newer policy check clears the tombstone.
+		resurrects := !rec.PolicyCheckedAt.After(tomb.PolicyCheckedAt) &&
+			samePolicyFields(rec, tomb) && rec.LastCrawled.After(tomb.LastCrawled)
+		if resurrects {
+			return ErrStaleUpdate
+		}
+		delete(s.deleted, slug)
+	}
+	return s.storeLocked(slug, cloneMUD(rec), prev, existed)
+}
+
+// storeLocked replaces a listing and flushes, rolling back on flush error.
+// Caller holds mu.
+func (s *FileStore) storeLocked(slug string, rec, prev MUDRecord, existed bool) error {
+	s.muds[slug] = rec
 	if err := s.flushLocked(); err != nil {
 		if existed {
 			s.muds[slug] = prev
@@ -199,6 +281,102 @@ func (s *FileStore) UpsertMUD(rec MUDRecord) error {
 		return err
 	}
 	return nil
+}
+
+// mergeCrawlFields copies crawl fields from src onto dst when src was
+// crawled after dst, keeping dst's policy and identity fields.
+func mergeCrawlFields(dst, src MUDRecord) MUDRecord {
+	if src.LastCrawled.After(dst.LastCrawled) {
+		dst.MSSP = src.MSSP
+		dst.PlayersOnline = src.PlayersOnline
+		dst.LastCrawled = src.LastCrawled
+		if src.UpdatedAt.After(dst.UpdatedAt) {
+			dst.UpdatedAt = src.UpdatedAt
+		}
+	}
+	return dst
+}
+
+// UpdateMSSP atomically applies an MSSP crawl result to the current record:
+// only MSSP, PlayersOnline, LastCrawled, and UpdatedAt change. A crawl
+// older than the stored crawl is rejected with ErrStaleUpdate, and a
+// missing or deleted slug is reported found=false without resurrecting it.
+func (s *FileStore) UpdateMSSP(slug string, mssp map[string]string, crawledAt time.Time) (MUDRecord, bool, error) {
+	key := strings.ToLower(strings.TrimSpace(slug))
+	if key == "" {
+		return MUDRecord{}, false, nil
+	}
+	if crawledAt.IsZero() {
+		crawledAt = time.Now().UTC()
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	prev, ok := s.muds[key]
+	if !ok {
+		return MUDRecord{}, false, nil
+	}
+	if !crawledAt.After(prev.LastCrawled) {
+		return cloneMUD(prev), true, ErrStaleUpdate
+	}
+	merged := cloneMUD(prev)
+	merged.MSSP = mssp
+	merged.PlayersOnline = ParseMSSPPlayers(mssp)
+	merged.LastCrawled = crawledAt
+	if crawledAt.After(prev.UpdatedAt) {
+		merged.UpdatedAt = crawledAt
+	}
+	if err := s.storeLocked(key, cloneMUD(merged), prev, true); err != nil {
+		return MUDRecord{}, false, err
+	}
+	return merged, true, nil
+}
+
+func mudRecordsEqual(a, b MUDRecord) bool {
+	return a.Slug == b.Slug && a.Domain == b.Domain && a.Name == b.Name &&
+		a.PlayURL == b.PlayURL && a.LiveURL == b.LiveURL && a.TelnetTLS == b.TelnetTLS &&
+		a.Telnet == b.Telnet && a.MudletPackage == b.MudletPackage &&
+		a.Verified == b.Verified && a.SupportsMUDcast == b.SupportsMUDcast &&
+		a.MinDelaySec == b.MinDelaySec && a.ClientStreamsDisabled == b.ClientStreamsDisabled &&
+		a.PolicyCheckedAt.Equal(b.PolicyCheckedAt) && a.LastCrawled.Equal(b.LastCrawled) &&
+		a.PlayersOnline == b.PlayersOnline && a.UpdatedAt.Equal(b.UpdatedAt) &&
+		slicesEqual(a.StopStreams, b.StopStreams) && mapsEqual(a.MSSP, b.MSSP)
+}
+
+// samePolicyFields compares identity and policy fields only (not crawl
+// fields or timestamps), for tombstone resurrection detection.
+func samePolicyFields(a, b MUDRecord) bool {
+	return a.Slug == b.Slug && a.Domain == b.Domain && a.Name == b.Name &&
+		a.PlayURL == b.PlayURL && a.LiveURL == b.LiveURL && a.TelnetTLS == b.TelnetTLS &&
+		a.Telnet == b.Telnet && a.MudletPackage == b.MudletPackage &&
+		a.Verified == b.Verified && a.SupportsMUDcast == b.SupportsMUDcast &&
+		a.MinDelaySec == b.MinDelaySec && a.ClientStreamsDisabled == b.ClientStreamsDisabled &&
+		slicesEqual(a.StopStreams, b.StopStreams)
+}
+
+func slicesEqual(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func mapsEqual(a, b map[string]string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for k, v := range a {
+		if bv, ok := b[k]; !ok || bv != v {
+			return false
+		}
+	}
+	return true
 }
 
 // DeleteMUD removes a MUD record by slug and flushes atomically to disk.
@@ -216,8 +394,13 @@ func (s *FileStore) DeleteMUD(slug string) error {
 		return nil
 	}
 	delete(s.muds, key)
+	if s.deleted == nil {
+		s.deleted = make(map[string]MUDRecord)
+	}
+	s.deleted[key] = cloneMUD(prev)
 	if err := s.flushLocked(); err != nil {
 		s.muds[key] = prev
+		delete(s.deleted, key)
 		return err
 	}
 	return nil
@@ -355,7 +538,15 @@ func (s *FileStore) flushLocked() error {
 	return nil
 }
 
+func domainKey(d string) string {
+	if c, err := attest.CanonicalDomain(d); err == nil {
+		return c
+	}
+	return strings.ToLower(strings.TrimSpace(d))
+}
+
 func cloneMUD(m MUDRecord) MUDRecord {
+	m.StopStreams = append([]string(nil), m.StopStreams...)
 	if m.MSSP != nil {
 		m.MSSP = maps.Clone(m.MSSP)
 	}

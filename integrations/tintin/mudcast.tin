@@ -1,192 +1,333 @@
-#nop MUDcast GMCP integration for TinTin++ (screen-reader friendly)
-#nop Implements GMCP MUDcast 1 (IAC SB 201 ... IAC SE) with zero ASCII box-art.
-#nop Load in TinTin++ with: #read integrations/tintin/mudcast.tin
+#nop {MUDcast GMCP integration for TinTin++ (screen-reader friendly)}
+#nop {Implements GMCP MUDcast 1 (IAC SB 201 ... IAC SE) with zero ASCII box-art.}
+#nop {Load in TinTin++ with: #read integrations/tintin/mudcast.tin (before #session)}
+#nop {Sending a request is never reported as success. Only server messages are.}
 
 #var {mudcast_mask} {none}
 #var {mudcast_state} {stopped}
+#var {mudcast_gmcp} {0}
+#var {mudcast_panic} {0}
+#var {mudcast_pending} {0}
+#var {mudcast_clips} {false}
 #var {mudcast_delay_pref} {90}
 #var {mudcast_title} {}
 #var {mudcast_pair_code} {}
-#var {mudcast_pair_url} {https://mudcast.org/pair}
+#var {mudcast_pair_url} {}
 #var {mudcast_watch_url} {}
 
 #event {IAC WILL GMCP}
 {
+    #var {mudcast_gmcp} {1};
     #send {\xFF\xFD\xC9\};
     #send {\xFF\xFA\xC9Core.Supports.Add ["MUDcast 1"]\xFF\xF0\}
 }
 
-#event {IAC SB GMCP MUDcast.PairCode}
+#event {SESSION DISCONNECTED}
 {
+    #nop {Do not carry stream authority, privacy choices, or hub URLs into another MUD.};
+    #var {mudcast_gmcp} {0};
+    #var {mudcast_pending} {0};
+    #var {mudcast_state} {stopped};
+    #var {mudcast_mask} {none};
+    #var {mudcast_panic} {0};
+    #var {mudcast_clips} {false};
+    #var {mudcast_delay_pref} {90};
+    #var {mudcast_title} {};
     #var {mudcast_pair_code} {};
-    #var {mudcast_pair_url} {https://mudcast.org/pair};
+    #var {mudcast_pair_url} {};
     #var {mudcast_pair_ttl} {300};
-    #regex {%0} {"code"\s*:\s*"([^"]+)"} {#var {mudcast_pair_code} {&1}};
-    #regex {%0} {"verify_url"\s*:\s*"([^"]+)"} {#var {mudcast_pair_url} {&1}};
-    #regex {%0} {"expires_in"\s*:\s*([0-9]+)} {#var {mudcast_pair_ttl} {&1}};
-    #showme {[MUDcast] Pair code: $mudcast_pair_code. Open $mudcast_pair_url within ${mudcast_pair_ttl}s to approve.}
+    #var {mudcast_watch_url} {};
+    #var {mudcast_eff_delay} {unknown};
 }
 
-#event {IAC SB GMCP MUDcast.Status}
+#event {IAC SB GMCP}
 {
-    #var {mudcast_state} {};
-    #var {mudcast_watch_url} {};
-    #var {mudcast_eff_delay} {};
-    #regex {%0} {"state"\s*:\s*"([^"]+)"} {#var {mudcast_state} {&1}};
-    #regex {%0} {"url"\s*:\s*"([^"]+)"} {#var {mudcast_watch_url} {&1}};
-    #regex {%0} {"effective_delay_sec"\s*:\s*([0-9]+)} {#var {mudcast_eff_delay} {&1}};
-    #if {"$mudcast_state" == "live"}
+    #var {mudcast_event_name} {%0};
+    #var {mudcast_raw} {%2};
+    #if {"$mudcast_event_name" == "MUDcast.PairCode"}
     {
-        #if {"$mudcast_watch_url" != ""}
+        #var {mudcast_pair_code} {};
+        #var {mudcast_pair_url} {};
+        #var {mudcast_pair_ttl} {300};
+        #regex {$mudcast_raw} {{"code"\s*:\s*"([A-Za-z0-9-]+)"}} {#var {mudcast_pair_code} {&2}};
+        #regex {$mudcast_raw} {{"verify_url"\s*:\s*"(https://[^"\s]+)"}} {#var {mudcast_pair_url} {&2}};
+        #regex {$mudcast_raw} {{"expires_in"\s*:\s*([0-9]+)}} {#var {mudcast_pair_ttl} {&2}};
+        #if {"$mudcast_pair_url" != ""}
         {
-            #showme {[MUDcast] Live. Watch URL: $mudcast_watch_url. Delay: ${mudcast_eff_delay} seconds.}
+            #showme {[MUDcast] Pair code: $mudcast_pair_code. Open $mudcast_pair_url within ${mudcast_pair_ttl}s to approve.}
         };
         #else
         {
-            #showme {[MUDcast] Live. Delay: ${mudcast_eff_delay} seconds.}
+            #showme {[MUDcast] Pair code: $mudcast_pair_code. The MUD provided no pairing URL; no fallback hub will be used.}
         }
     };
-    #elseif {"$mudcast_state" == "reconnecting"}
+    #elseif {"$mudcast_event_name" == "MUDcast.Status"}
     {
-        #showme {[MUDcast] Stream reconnecting.}
+        #var {mudcast_state} {unknown};
+        #var {mudcast_watch_url} {};
+        #var {mudcast_eff_delay} {unknown};
+        #regex {$mudcast_raw} {{"state"\s*:\s*"([a-z]+)"}} {#var {mudcast_state} {&2}};
+        #regex {$mudcast_raw} {{"url"\s*:\s*"(https://[^"\s]+)"}} {#var {mudcast_watch_url} {&2}};
+        #regex {$mudcast_raw} {{"effective_delay_sec"\s*:\s*([0-9]+)}} {#var {mudcast_eff_delay} {&2}};
+        #if {"$mudcast_state" == "live"}
+        {
+            #showme {[MUDcast] Live. Delay: ${mudcast_eff_delay} seconds. Watch URL: $mudcast_watch_url}
+        };
+        #elseif {"$mudcast_state" == "reconnecting"}
+        {
+            #showme {[MUDcast] Stream reconnecting.}
+        };
+        #elseif {"$mudcast_state" == "stopped"}
+        {
+            #if {$mudcast_panic == 1}
+            {
+                #showme {[MUDcast] Server reports stream stopped. Stopping does not confirm your panic. Check the watch page, then dp unmask confirm.}
+            };
+            #else
+            {
+                #var {mudcast_mask} {none};
+                #showme {[MUDcast] Server reports stream stopped.}
+            }
+        };
+        #else
+        {
+            #showme {[MUDcast] Status: $mudcast_state.}
+        }
     };
-    #elseif {"$mudcast_state" == "stopped"}
+    #elseif {"$mudcast_event_name" == "MUDcast.ClipCreated"}
     {
-        #var {mudcast_mask} {none};
-        #showme {[MUDcast] Stream stopped.}
+        #var {mudcast_clip_url} {};
+        #regex {$mudcast_raw} {{"url"\s*:\s*"(https://[^"\s]+)"}} {#var {mudcast_clip_url} {&2}};
+        #if {"$mudcast_clip_url" != ""}
+        {
+            #showme {[MUDcast] Clip created: $mudcast_clip_url}
+        };
+        #else
+        {
+            #showme {[MUDcast] Server reported a clip without a usable link.}
+        }
     };
-    #else
+    #elseif {"$mudcast_event_name" == "MUDcast.Error"}
     {
-        #showme {[MUDcast] Status: $mudcast_state.}
+        #var {mudcast_err_msg} {unspecified error};
+        #regex {$mudcast_raw} {{"message"\s*:\s*"([A-Za-z0-9 .,:'_-]+)"}} {#var {mudcast_err_msg} {&2}};
+        #showme {[MUDcast] Error: $mudcast_err_msg}
     }
-}
-
-#event {IAC SB GMCP MUDcast.ClipCreated}
-{
-    #var {mudcast_clip_url} {};
-    #regex {%0} {"url"\s*:\s*"([^"]+)"} {#var {mudcast_clip_url} {&1}};
-    #if {"$mudcast_clip_url" != ""}
-    {
-        #showme {[MUDcast] Clip created: $mudcast_clip_url}
-    };
-    #else
-    {
-        #showme {[MUDcast] Clip created.}
-    }
-}
-
-#event {IAC SB GMCP MUDcast.Error}
-{
-    #var {mudcast_err_msg} {%0};
-    #regex {%0} {"message"\s*:\s*"([^"]+)"} {#var {mudcast_err_msg} {&1}};
-    #showme {[MUDcast] Error: $mudcast_err_msg}
 }
 
 #alias {dp}
 {
     #var {mudcast_cmd} {%1};
+    #var {mudcast_input} {%0};
     #format {mudcast_cmd} {%l} {$mudcast_cmd};
     #var {mudcast_arg} {};
-    #regex {%0} {^%1\s+(.+)$} {#var {mudcast_arg} {&1}};
-    #replace {mudcast_arg} {\\} {\\\\};
-    #replace {mudcast_arg} {"} {\"};
+    #regex {$mudcast_input} {{^(\w+)\s+(.+)$}} {#var {mudcast_arg} {&3}};
 
     #if {"$mudcast_cmd" == "" || "$mudcast_cmd" == "help"}
     {
         #showme {[MUDcast] Commands for GMCP MUDcast 1:};
-        #showme {dp live [title] - Request pairing code or go live.};
-        #showme {dp start [title] - Start stream after pairing.};
+        #showme {dp live - Request a pairing code.};
+        #showme {dp start [title] - Preview what will be shared.};
+        #showme {dp confirm - Accept the preview and request the stream.};
+        #showme {dp clips on or off - Let viewers save clips. Default off.};
         #showme {dp mask - Toggle map and room masking.};
         #showme {dp blackout - Toggle full blackout masking.};
-        #showme {dp unmask - Clear active mask.};
-        #showme {dp panic - Purge unpublished delay buffer and enter blackout.};
-        #showme {dp clip [title] - Save a 60 second clip marker.};
+        #showme {dp unmask - Clear the mask. After a panic use dp unmask confirm.};
+        #showme {dp panic - Request a purge of unpublished delayed output.};
+        #showme {dp clip [title] - Request a 60 second clip.};
         #showme {dp stop - Stop broadcasting.};
-        #showme {dp delay <seconds> - Set preferred stream delay.}
-    };
-    #elseif {"$mudcast_cmd" == "live"}
-    {
-        #if {"$mudcast_arg" != ""}
-        {
-            #var {mudcast_title} {$mudcast_arg}
-        };
-        #if {"$mudcast_state" == "live"}
-        {
-            #showme {[MUDcast] Already live at $mudcast_watch_url.}
-        };
-        #else
-        {
-            #send {\xFF\xFA\xC9MUDcast.Pair {}\xFF\xF0\};
-            #showme {[MUDcast] Requested pairing code.}
-        }
-    };
-    #elseif {"$mudcast_cmd" == "start"}
-    {
-        #if {"$mudcast_arg" != ""}
-        {
-            #var {mudcast_title} {$mudcast_arg}
-        };
-        #send {\xFF\xFA\xC9MUDcast.Start {"delay_sec":$mudcast_delay_pref,"title":"$mudcast_title","allow_clips":true,"include_party_chat":false}\xFF\xF0\};
-        #showme {[MUDcast] Start requested with ${mudcast_delay_pref}s delay.}
-    };
-    #elseif {"$mudcast_cmd" == "mask"}
-    {
-        #if {"$mudcast_mask" == "map"}
-        {
-            #var {mudcast_mask} {none}
-        };
-        #else
-        {
-            #var {mudcast_mask} {map}
-        };
-        #send {\xFF\xFA\xC9MUDcast.Mask {"mode":"$mudcast_mask"}\xFF\xF0\};
-        #showme {[MUDcast] Mask set to $mudcast_mask.}
-    };
-    #elseif {"$mudcast_cmd" == "blackout"}
-    {
-        #if {"$mudcast_mask" == "blackout"}
-        {
-            #var {mudcast_mask} {none}
-        };
-        #else
-        {
-            #var {mudcast_mask} {blackout}
-        };
-        #send {\xFF\xFA\xC9MUDcast.Mask {"mode":"$mudcast_mask"}\xFF\xF0\};
-        #showme {[MUDcast] Mask set to $mudcast_mask.}
-    };
-    #elseif {"$mudcast_cmd" == "unmask"}
-    {
-        #var {mudcast_mask} {none};
-        #send {\xFF\xFA\xC9MUDcast.Mask {"mode":"none"}\xFF\xF0\};
-        #showme {[MUDcast] Mask cleared.}
+        #showme {dp delay <seconds> - Set the delay for your next stream.}
     };
     #elseif {"$mudcast_cmd" == "panic"}
     {
         #var {mudcast_mask} {blackout};
+        #var {mudcast_panic} {1};
+        #var {mudcast_pending} {0};
         #send {\xFF\xFA\xC9MUDcast.Panic {}\xFF\xF0\};
-        #showme {[MUDcast] Panic sent. Delay buffer purged and blackout active.}
-    };
-    #elseif {"$mudcast_cmd" == "clip"}
-    {
-        #send {\xFF\xFA\xC9MUDcast.Clip {"seconds":60,"title":"$mudcast_arg"}\xFF\xF0\};
-        #showme {[MUDcast] Clip requested.}
-    };
-    #elseif {"$mudcast_cmd" == "stop"}
-    {
-        #send {\xFF\xFA\xC9MUDcast.Stop {}\xFF\xF0\};
-        #showme {[MUDcast] Stop requested.}
-    };
-    #elseif {"$mudcast_cmd" == "delay"}
-    {
-        #if {"$mudcast_arg" != ""}
+        #if {$mudcast_gmcp == 1}
         {
-            #var {mudcast_delay_pref} {$mudcast_arg};
-            #showme {[MUDcast] Preferred delay set to ${mudcast_delay_pref} seconds.}
+            #showme {[MUDcast] Panic requested, NOT CONFIRMED. GMCP MUDcast 1 has no purge acknowledgement. Earlier delayed text may still publish. Check the watch page. Published text cannot be recalled.}
         };
         #else
         {
-            #showme {[MUDcast] Current preferred delay is ${mudcast_delay_pref} seconds.}
+            #showme {[MUDcast] Panic NOT CONFIRMED and probably NOT DELIVERED. No MUDcast GMCP connection is known in this session.}
+        }
+    };
+    #elseif {$mudcast_gmcp != 1}
+    {
+        #if {"$mudcast_cmd" == "delay" || "$mudcast_cmd" == "clips"}
+        {
+            #showme {[MUDcast] Connect to a MUD with MUDcast support first, then repeat this setting.}
+        };
+        #else
+        {
+            #showme {[MUDcast] Not sent. No MUDcast GMCP connection in this session.}
+        }
+    };
+    #elseif {"$mudcast_cmd" == "live"}
+    {
+        #if {"$mudcast_state" == "live"}
+        {
+            #showme {[MUDcast] Already live at $mudcast_watch_url}
+        };
+        #else
+        {
+            #send {\xFF\xFA\xC9MUDcast.Pair {}\xFF\xF0\};
+            #showme {[MUDcast] Pairing code requested. Nothing is streaming yet.}
+        }
+    };
+    #elseif {"$mudcast_cmd" == "start"}
+    {
+        #if {$mudcast_panic == 1}
+        {
+            #showme {[MUDcast] Panic is unconfirmed. Check the watch page, then dp unmask confirm before starting.}
+        };
+        #else
+        {
+            #var {mudcast_title} {};
+            #if {"$mudcast_arg" != ""}
+            {
+                #regex {$mudcast_arg} {{^[A-Za-z0-9 .,!?'_-]*$}}
+                {
+                    #var {mudcast_title} {$mudcast_arg}
+                }
+                {
+                    #showme {[MUDcast] Title has unsupported characters and will not be sent.}
+                }
+            };
+            #var {mudcast_pending} {1};
+            #showme {[MUDcast] Review before streaming. The MUD server chooses which of your game output is public.};
+            #showme {[MUDcast] Title: $mudcast_title. Delay: $mudcast_delay_pref seconds. Clips: $mudcast_clips. Party chat: excluded by request.};
+            #showme {[MUDcast] Type dp confirm to request the stream.}
+        }
+    };
+    #elseif {"$mudcast_cmd" == "confirm"}
+    {
+        #if {$mudcast_pending != 1}
+        {
+            #showme {[MUDcast] Nothing to confirm. Use dp start first.}
+        };
+        #else
+        {
+            #var {mudcast_pending} {0};
+            #send {\xFF\xFA\xC9MUDcast.Start {"delay_sec":$mudcast_delay_pref,"title":"$mudcast_title","allow_clips":$mudcast_clips,"include_party_chat":false}\xFF\xF0\};
+            #showme {[MUDcast] Start requested. Wait for the Live message.}
+        }
+    };
+    #elseif {"$mudcast_cmd" == "clips"}
+    {
+        #if {"$mudcast_arg" == "on"}
+        {
+            #var {mudcast_clips} {true};
+            #var {mudcast_pending} {0};
+            #showme {[MUDcast] Clips on for your next stream.}
+        };
+        #elseif {"$mudcast_arg" == "off"}
+        {
+            #var {mudcast_clips} {false};
+            #var {mudcast_pending} {0};
+            #showme {[MUDcast] Clips off for your next stream.}
+        };
+        #else
+        {
+            #showme {[MUDcast] Use dp clips on or dp clips off.}
+        }
+    };
+    #elseif {"$mudcast_cmd" == "mask"}
+    {
+        #if {"$mudcast_mask" == "blackout"}
+        {
+            #showme {[MUDcast] Blackout is active. Use dp unmask first.}
+        };
+        #else
+        {
+            #if {"$mudcast_mask" == "map"}
+            {
+                #var {mudcast_mask} {none}
+            };
+            #else
+            {
+                #var {mudcast_mask} {map}
+            };
+            #send {\xFF\xFA\xC9MUDcast.Mask {"mode":"$mudcast_mask"}\xFF\xF0\};
+            #showme {[MUDcast] Mask $mudcast_mask requested.}
+        }
+    };
+    #elseif {"$mudcast_cmd" == "blackout"}
+    {
+        #if {$mudcast_panic == 1}
+        {
+            #showme {[MUDcast] Panic is unconfirmed. Blackout stays. Use dp unmask confirm only after checking the watch page.}
+        };
+        #else
+        {
+            #if {"$mudcast_mask" == "blackout"}
+            {
+                #var {mudcast_mask} {none}
+            };
+            #else
+            {
+                #var {mudcast_mask} {blackout}
+            };
+            #send {\xFF\xFA\xC9MUDcast.Mask {"mode":"$mudcast_mask"}\xFF\xF0\};
+            #showme {[MUDcast] Mask $mudcast_mask requested.}
+        }
+    };
+    #elseif {"$mudcast_cmd" == "unmask"}
+    {
+        #if {$mudcast_panic == 1 && "$mudcast_arg" != "confirm"}
+        {
+            #showme {[MUDcast] Panic is unconfirmed. Unmasking could expose output. Check the watch page, then type dp unmask confirm.}
+        };
+        #else
+        {
+            #var {mudcast_panic} {0};
+            #var {mudcast_mask} {none};
+            #send {\xFF\xFA\xC9MUDcast.Mask {"mode":"none"}\xFF\xF0\};
+            #showme {[MUDcast] Unmask requested.}
+        }
+    };
+    #elseif {"$mudcast_cmd" == "clip"}
+    {
+        #if {"$mudcast_clips" != "true" || "$mudcast_mask" == "blackout"}
+        {
+            #showme {[MUDcast] Clip not requested. Clips are off or blackout is active.}
+        };
+        #else
+        {
+            #regex {$mudcast_arg} {{^[A-Za-z0-9 .,!?'_-]*$}}
+            {
+                #send {\xFF\xFA\xC9MUDcast.Clip {"seconds":60,"title":"$mudcast_arg"}\xFF\xF0\};
+                #showme {[MUDcast] Clip requested. It is not saved until a link appears.}
+            }
+            {
+                #showme {[MUDcast] Clip not requested. Title has unsupported characters.}
+            }
+        }
+    };
+    #elseif {"$mudcast_cmd" == "stop"}
+    {
+        #var {mudcast_pending} {0};
+        #send {\xFF\xFA\xC9MUDcast.Stop {}\xFF\xF0\};
+        #showme {[MUDcast] Stop requested, not yet confirmed. Delayed output may still publish.}
+    };
+    #elseif {"$mudcast_cmd" == "delay"}
+    {
+        #if {"$mudcast_arg" == ""}
+        {
+            #showme {[MUDcast] Preferred delay is ${mudcast_delay_pref} seconds.}
+        };
+        #else
+        {
+            #regex {$mudcast_arg} {{^[0-9]+$}}
+            {
+                #var {mudcast_delay_pref} {$mudcast_arg};
+                #var {mudcast_pending} {0};
+                #showme {[MUDcast] Delay for your next stream set to ${mudcast_delay_pref} seconds.}
+            }
+            {
+                #showme {[MUDcast] Delay must be whole seconds.}
+            }
         }
     };
     #else
@@ -194,5 +335,20 @@
         #showme {[MUDcast] Unknown command $mudcast_cmd. Type dp help for commands.}
     }
 }
+
+#nop {Accessible shortcuts for mudcast proxy mode. The proxy swallows these lines.}
+#nop {After mcpanic, only the proxy message "PANIC confirmed" means the hub purged.}
+#alias {mclive} {#send {##live %0}}
+#alias {mcstatus} {#send {##status}}
+#alias {mcpanic} {#send {##panic}}
+#alias {mcstop} {#send {##stop}}
+#alias {mcblackout} {#send {##blackout}}
+#alias {mcunmask} {#send {##unmask}}
+#alias {mcmask} {#send {##mask}}
+#alias {mcclip} {#send {##clip %0}}
+#alias {mcpreview} {#send {##preview %0}}
+#alias {mctest} {#send {##test %0}}
+#alias {mcrehearsal} {#send {##rehearsal %0}}
+#alias {mchelp} {#send {##help}}
 
 #showme {[MUDcast] TinTin++ script loaded. Type dp help for commands.}

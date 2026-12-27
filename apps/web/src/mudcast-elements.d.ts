@@ -7,6 +7,7 @@ declare module "svelte/elements" {
       theme?: string;
       "stream-id"?: string;
       "hub-url"?: string;
+      "external-clip-controls"?: boolean;
     };
   }
 }

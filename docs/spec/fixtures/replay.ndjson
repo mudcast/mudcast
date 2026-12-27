@@ -1,0 +1,4 @@
+{"version":3,"format":"mcast","protocol":"mcsp/0.2","title":"A walk to market","mud":"lantern.example","broadcaster":"example","character":"Pippin","broadcaster_type":"ai","capabilities":{"privacy_mode":"none","verified_mud":false,"profiles":["basic"]},"term":{"cols":80,"rows":24,"source_encoding":"utf-8"},"started_at":"2026-12-27T00:00:00Z"}
+[0,"o","Café square\n"]
+[150,"a",{"step":1,"choice":"east"}]
+[400,"o","The market is closed.\n"]

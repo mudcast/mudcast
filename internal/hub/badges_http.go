@@ -5,6 +5,7 @@ import (
 	"html"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/mudcast/mudcast/internal/directory"
 )
@@ -16,6 +17,12 @@ import (
 // Query parameters:
 //   - style: "flat" (default GitHub README shield) or "broadcast" (tally-lamp pill)
 //   - label: optional left-side label override (default "MUDcast", max 24 chars)
+//
+// The SVG root carries data-mudcast-status (live|verified|pending|listed|
+// unlisted) and data-last-crawled attributes, and a <desc> with the crawl
+// state. "pending" means the MUD is listed but has never been MSSP-crawled
+// (LastCrawled is zero); the hub cannot distinguish that from crawling being
+// disabled operator-side, so both surface as pending with last_crawled: never.
 func (h *Hub) handleMUDBadgeSVG(w http.ResponseWriter, r *http.Request) {
 	slug := strings.TrimSpace(r.PathValue("slug"))
 	if slug == "" || len(slug) > 96 || strings.ContainsAny(slug, "/\\ \t\r\n") {
@@ -32,39 +39,94 @@ func (h *Hub) handleMUDBadgeSVG(w http.ResponseWriter, r *http.Request) {
 	if label == "" {
 		label = "MUDcast"
 	}
-	if len(label) > 24 {
-		label = label[:24]
+	// Truncate by rune and drop controls: either would yield invalid XML.
+	label = sanitizePairingText(strings.ToValidUTF8(label, ""), 24)
+
+	needle := strings.ToLower(slug)
+	hostOf := func(s string) string {
+		host, _ := splitMUDAddr(strings.ToLower(strings.TrimSpace(s)))
+		return host
 	}
 
-	// Count live published streams matching this slug or MUD domain/name.
+	var muds []directory.MUDRecord
+	if h.directory != nil {
+		if list, err := h.directory.ListMUDs(directory.MUDFilter{}); err == nil {
+			muds = list
+		}
+	}
+
+	// Target listing for this badge: slug match wins, then domain/host match.
+	var target *directory.MUDRecord
+	for i := range muds {
+		if strings.EqualFold(muds[i].Slug, needle) {
+			target = &muds[i]
+			break
+		}
+	}
+	if target == nil {
+		for i := range muds {
+			if muds[i].Domain != "" && hostOf(muds[i].Domain) == hostOf(needle) {
+				target = &muds[i]
+				break
+			}
+		}
+	}
+
+	// Slugs matched when the needle itself is resolved as a client claim
+	// (e.g. needle is a domain while the stream claims its slug).
+	needleSlugs := map[string]bool{}
+	for _, rec := range matchListedMUDs(muds, needle) {
+		needleSlugs[strings.ToLower(rec.Slug)] = true
+	}
+
+	// A stream's MUD claim decides; its free-form name and slug only count
+	// without one. Directory tiers resolve slug, domain, Telnet/TelnetTLS
+	// host[:port] (proxy sends host, Mudlet sends host:port), then name.
+	matches := func(mud, streamSlug, mudName string) bool {
+		if mud == "" {
+			return strings.EqualFold(streamSlug, needle) || strings.EqualFold(slugifyMUD(mudName), needle)
+		}
+		if strings.EqualFold(mud, needle) {
+			return true
+		}
+		for _, rec := range matchListedMUDs(muds, mud) {
+			if strings.EqualFold(rec.Slug, needle) || strings.EqualFold(rec.Domain, needle) || needleSlugs[strings.ToLower(rec.Slug)] {
+				return true
+			}
+		}
+		// Unlisted fallback: no directory record owns this slug, so a live
+		// stream claiming the matching host (first DNS label) lights the
+		// badge. Blocked when a record owns the slug but the claim does
+		// not resolve to it, to avoid false matches.
+		if target == nil {
+			host := hostOf(mud)
+			if i := strings.Index(host, "."); i >= 0 {
+				host = host[:i]
+			}
+			if host != "" && (strings.EqualFold(host, needle) || strings.EqualFold(slugifyMUD(host), needle)) {
+				return true
+			}
+		}
+		return false
+	}
+
 	liveCount := 0
 	liveViewers := 0
-	needle := strings.ToLower(slug)
 	for _, s := range h.Streams() {
-		if s.State != "live" {
-			continue
-		}
-		if strings.EqualFold(s.MUD, needle) || strings.EqualFold(s.Slug, needle) || strings.EqualFold(slugifyMUD(s.MUDName), needle) {
+		if s.State == "live" && matches(s.MUD, s.Slug, s.MUDName) {
 			liveCount++
 			liveViewers += s.ViewerCount
 		}
 	}
 
-	verified := false
-	if h.directory != nil {
-		if rec, ok, err := h.directory.GetMUD(slug); err == nil && ok {
-			verified = rec.Verified
-		} else if muds, err := h.directory.ListMUDs(directory.MUDFilter{}); err == nil {
-			for _, rec := range muds {
-				if strings.EqualFold(rec.Slug, needle) || strings.EqualFold(rec.Domain, needle) {
-					verified = rec.Verified
-					break
-				}
-			}
-		}
+	verified := target != nil && target.Verified
+	crawled := target != nil && !target.LastCrawled.IsZero()
+	lastCrawled := ""
+	if crawled {
+		lastCrawled = target.LastCrawled.UTC().Format(time.RFC3339)
 	}
 
-	var statusText, statusColor string
+	var statusText, statusColor, statusKey string
 	isLive := liveCount > 0
 	switch {
 	case isLive && liveCount == 1:
@@ -74,6 +136,7 @@ func (h *Hub) handleMUDBadgeSVG(w http.ResponseWriter, r *http.Request) {
 			statusText = "LIVE · 1 stream"
 		}
 		statusColor = "#d93829"
+		statusKey = "live"
 	case isLive:
 		if liveViewers > 0 {
 			statusText = fmt.Sprintf("LIVE · %d streams (%d watching)", liveCount, liveViewers)
@@ -81,19 +144,42 @@ func (h *Hub) handleMUDBadgeSVG(w http.ResponseWriter, r *http.Request) {
 			statusText = fmt.Sprintf("LIVE · %d streams", liveCount)
 		}
 		statusColor = "#d93829"
+		statusKey = "live"
 	case verified:
 		statusText = "verified · watch live"
 		statusColor = "#1f7a53"
+		statusKey = "verified"
+	case target != nil && !crawled:
+		statusText = "pending · never crawled"
+		statusColor = "#8a6d00"
+		statusKey = "pending"
+	case target != nil:
+		statusText = "watch live"
+		statusColor = "#3b4754"
+		statusKey = "listed"
 	default:
 		statusText = "watch live"
 		statusColor = "#3b4754"
+		statusKey = "unlisted"
+	}
+
+	desc := "status: " + statusKey
+	if crawled {
+		desc += "; last_crawled: " + lastCrawled
+	} else if target != nil {
+		desc += "; last_crawled: never"
+	} else {
+		desc += "; last_crawled: unknown (unlisted)"
+	}
+	if target != nil && !target.PolicyCheckedAt.IsZero() {
+		desc += "; policy_checked_at: " + target.PolicyCheckedAt.UTC().Format(time.RFC3339)
 	}
 
 	var svg string
 	if style == "broadcast" {
-		svg = renderBroadcastBadgeSVG(label, statusText, statusColor, isLive)
+		svg = renderBroadcastBadgeSVG(label, statusText, statusColor, isLive, statusKey, lastCrawled, desc)
 	} else {
-		svg = renderFlatBadgeSVG(label, statusText, statusColor, isLive)
+		svg = renderFlatBadgeSVG(label, statusText, statusColor, isLive, statusKey, lastCrawled, desc)
 	}
 
 	w.Header().Set("Content-Type", "image/svg+xml; charset=utf-8")
@@ -118,7 +204,7 @@ func estimateBadgeTextWidth(s string) int {
 	return len(s)*7 + 16
 }
 
-func renderFlatBadgeSVG(label, status, color string, isLive bool) string {
+func renderFlatBadgeSVG(label, status, color string, isLive bool, statusKey, lastCrawled, desc string) string {
 	leftW := estimateBadgeTextWidth(label)
 	dotPad := 0
 	if isLive {
@@ -132,14 +218,16 @@ func renderFlatBadgeSVG(label, status, color string, isLive bool) string {
 	escLabel := html.EscapeString(label)
 	escStatus := html.EscapeString(status)
 	aria := html.EscapeString(label + ": " + status)
+	escDesc := html.EscapeString(desc)
 
 	dotSVG := ""
 	if isLive {
 		dotSVG = fmt.Sprintf(`<circle cx="%d" cy="10" r="3.2" fill="#ffffff"/>`, leftW+10)
 	}
 
-	return fmt.Sprintf(`<svg xmlns="http://www.w3.org/2000/svg" width="%d" height="20" role="img" aria-label="%s">
+	return fmt.Sprintf(`<svg xmlns="http://www.w3.org/2000/svg" width="%d" height="20" role="img" aria-label="%s" data-mudcast-status="%s" data-last-crawled="%s">
   <title>%s</title>
+  <desc>%s</desc>
   <clipPath id="r"><rect width="%d" height="20" rx="3" fill="#fff"/></clipPath>
   <g clip-path="url(#r)">
     <rect width="%d" height="20" fill="#181c22"/>
@@ -151,7 +239,7 @@ func renderFlatBadgeSVG(label, status, color string, isLive bool) string {
     <text x="%d" y="14" font-weight="700">%s</text>
   </g>
 </svg>`,
-		totalW, aria, aria,
+		totalW, aria, html.EscapeString(statusKey), html.EscapeString(lastCrawled), aria, escDesc,
 		totalW,
 		leftW,
 		leftW, rightW, color,
@@ -161,21 +249,23 @@ func renderFlatBadgeSVG(label, status, color string, isLive bool) string {
 	)
 }
 
-func renderBroadcastBadgeSVG(label, status, color string, isLive bool) string {
+func renderBroadcastBadgeSVG(label, status, color string, isLive bool, statusKey, lastCrawled, desc string) string {
 	leftW := estimateBadgeTextWidth(label) + 14
 	rightW := estimateBadgeTextWidth(status) + 10
 	totalW := leftW + rightW
 	aria := html.EscapeString(label + " — " + status)
 	escLabel := html.EscapeString(label)
 	escStatus := html.EscapeString(status)
+	escDesc := html.EscapeString(desc)
 
 	lampFill := "#3fb950"
 	if isLive {
 		lampFill = "#ff4d42"
 	}
 
-	return fmt.Sprintf(`<svg xmlns="http://www.w3.org/2000/svg" width="%d" height="28" role="img" aria-label="%s">
+	return fmt.Sprintf(`<svg xmlns="http://www.w3.org/2000/svg" width="%d" height="28" role="img" aria-label="%s" data-mudcast-status="%s" data-last-crawled="%s">
   <title>%s</title>
+  <desc>%s</desc>
   <rect x="0.5" y="0.5" width="%d" height="27" rx="4" fill="#111419" stroke="#2c3340"/>
   <rect x="%d" y="1" width="%d" height="26" rx="3" fill="%s"/>
   <circle cx="13" cy="14" r="4" fill="%s"/>
@@ -184,7 +274,7 @@ func renderBroadcastBadgeSVG(label, status, color string, isLive bool) string {
     <text x="%d" y="18" fill="#ffffff" font-weight="700" text-anchor="middle">%s</text>
   </g>
 </svg>`,
-		totalW, aria, aria,
+		totalW, aria, html.EscapeString(statusKey), html.EscapeString(lastCrawled), aria, escDesc,
 		totalW-1,
 		leftW, rightW-1, color,
 		lampFill,

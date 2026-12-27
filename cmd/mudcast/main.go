@@ -27,6 +27,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 	switch args[0] {
 	case "proxy":
 		return runProxy(args[1:], stdout, stderr)
+	case "rehearsal":
+		return runRehearsal(args[1:], os.Stdin, stdout, stderr)
 	case "keygen":
 		return runKeygen(args[1:], stdout, stderr)
 	case "version", "-v", "--version":
@@ -47,6 +49,8 @@ func printUsage(w io.Writer) {
 
 Usage:
   mudcast proxy [flags] <host:port>
+  mudcast proxy --rehearsal [--privacy-profile <name>]  (classify stdin lines; sends nothing)
+  mudcast rehearsal [--privacy-profile <name>] [line ...]
   mudcast keygen [--kid <id>]
   mudcast version
   mudcast help
@@ -56,6 +60,12 @@ Run "mudcast <subcommand> -h" for subcommand flags.
 }
 
 func runProxy(args []string, stdout, stderr io.Writer) int {
+	// Dry-run mode needs no upstream argument, listener, MUD or hub:
+	// `mudcast proxy --rehearsal -privacy-profile groupchat < lines.txt`.
+	if rest, rehearsal := extractRehearsalFlag(args); rehearsal {
+		return runRehearsal(rest, os.Stdin, stdout, stderr)
+	}
+
 	fs := flag.NewFlagSet("proxy", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 
@@ -68,7 +78,11 @@ func runProxy(args []string, stdout, stderr io.Writer) int {
 	fs.StringVar(&cfg.Char, "char", "", "character name")
 	fs.StringVar(&cfg.Title, "title", "", "stream title")
 	fs.IntVar(&cfg.DelaySec, "delay", defaultDelaySec, "stream publication delay in seconds")
-	fs.StringVar(&cfg.Encoding, "encoding", defaultEncoding, "upstream text encoding (latin1 or utf-8)")
+	fs.StringVar(&cfg.Encoding, "encoding", defaultEncoding, "upstream text encoding (latin1, utf-8 or cp1252)")
+	fs.BoolVar(&cfg.AllowClips, "allow-clips", false, "let viewers save clips of the published stream")
+	fs.BoolVar(&cfg.AllowVOD, "allow-vod", false, "permit VOD retention")
+	fs.BoolVar(&cfg.NoGMCP, "no-gmcp", false, "never broadcast GMCP (room, vitals, status)")
+	fs.StringVar(&cfg.PrivacyProfile, "privacy-profile", "", "privacy profile: generic (default; auto-selected by -mud slug), groupchat, clan")
 	cfg.StatusOut = stderr
 
 	fs.Usage = func() {
@@ -102,8 +116,8 @@ func runProxy(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 
-	_, _ = fmt.Fprintf(stdout, "mudcast proxy listening on %s -> %s (tls=%v hub=%s delay=%ds encoding=%s)\n",
-		ln.Addr().String(), p.cfg.UpstreamAddr, p.cfg.TLS, p.cfg.HubURL, p.cfg.DelaySec, p.cfg.Encoding)
+	_, _ = fmt.Fprintf(stdout, "mudcast proxy listening on %s -> %s (tls=%v hub=%s delay=%ds encoding=%s privacy_profile=%s)\n",
+		ln.Addr().String(), p.cfg.UpstreamAddr, p.cfg.TLS, p.cfg.HubURL, p.cfg.DelaySec, p.cfg.Encoding, p.cfg.PrivacyProfile)
 	_, _ = fmt.Fprintln(stdout, "Connect your MUD client to the listen address and type ##live to pair and start broadcasting (##help for commands).")
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

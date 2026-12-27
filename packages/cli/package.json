@@ -1,0 +1,20 @@
+{
+  "name": "mudcast",
+  "version": "0.4.0-dev",
+  "private": true,
+  "description": "Self-contained MUDcast CLI (local Telnet/TLS broadcaster proxy). No Go toolchain needed.",
+  "type": "module",
+  "license": "Apache-2.0",
+  "bin": {
+    "mudcast": "bin/mudcast.mjs"
+  },
+  "files": [
+    "bin/",
+    "native/",
+    "SHA256SUMS",
+    "THIRD_PARTY_LICENSES.txt"
+  ],
+  "engines": {
+    "node": ">=20"
+  }
+}

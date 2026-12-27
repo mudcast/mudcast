@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	mudcast "github.com/mudcast/mudcast/sdk/go"
 )
@@ -40,10 +41,22 @@ type ProxyConfig struct {
 	DelaySec     int
 	Encoding     string
 
+	// Sharing is opt-in; GMCP (allowlisted packages only) can be excluded.
+	AllowClips bool
+	AllowVOD   bool
+	NoGMCP     bool
+
+	// PrivacyProfile selects extra private-channel vocabulary on top of the
+	// heuristic base (generic, groupchat, clan). Empty auto-selects from
+	// MUD by slug, falling back to generic. withDefaults rewrites it to the
+	// resolved name.
+	PrivacyProfile string
+
 	// Optional overrides for testing.
 	HTTPClient   *http.Client
 	PollInterval time.Duration
 	PromptFlush  time.Duration
+	PanicTimeout time.Duration
 	StatusOut    io.Writer
 }
 
@@ -58,6 +71,16 @@ func (c *ProxyConfig) withDefaults() (ProxyConfig, error) {
 	cfg.HubURL = strings.TrimRight(strings.TrimSpace(cfg.HubURL), "/")
 	if _, err := ingestWSURL(cfg.HubURL); err != nil {
 		return cfg, fmt.Errorf("invalid -hub URL %q: %w", cfg.HubURL, err)
+	}
+	if u, err := url.Parse(cfg.HubURL); err == nil && u.User != nil {
+		return cfg, fmt.Errorf("invalid -hub URL %q: credentials in the hub URL are not allowed", cfg.HubURL)
+	}
+	if err := checkHubTransport(cfg.HubURL); err != nil {
+		return cfg, fmt.Errorf("invalid -hub URL %q: %w", cfg.HubURL, err)
+	}
+	cfg.HTTPClient = secureHTTPClient(cfg.HTTPClient)
+	if cfg.PanicTimeout <= 0 {
+		cfg.PanicTimeout = 10 * time.Second
 	}
 
 	host, port, err := net.SplitHostPort(strings.TrimSpace(cfg.UpstreamAddr))
@@ -76,6 +99,11 @@ func (c *ProxyConfig) withDefaults() (ProxyConfig, error) {
 		return cfg, fmt.Errorf("unsupported -encoding %q (use latin1 or utf-8)", cfg.Encoding)
 	}
 	cfg.Encoding = enc
+	profile, err := resolvePrivacyProfile(cfg.MUD, cfg.PrivacyProfile)
+	if err != nil {
+		return cfg, fmt.Errorf("invalid -privacy-profile: %w", err)
+	}
+	cfg.PrivacyProfile = profile.Name
 	if cfg.PromptFlush <= 0 {
 		cfg.PromptFlush = defaultPromptWait
 	}
@@ -120,6 +148,39 @@ func ingestWSURL(hubURL string) (string, error) {
 	u.RawQuery = ""
 	u.Fragment = ""
 	return u.String(), nil
+}
+
+// checkHubTransport requires TLS for any hub that is not on the loopback
+// interface: pairing codes and bearer tokens must not cross a network in clear.
+func checkHubTransport(hubURL string) error {
+	u, err := url.Parse(hubURL)
+	if err != nil {
+		return err
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "https", "wss":
+		return nil
+	}
+	host := u.Hostname()
+	if ip := net.ParseIP(host); strings.EqualFold(host, "localhost") || (ip != nil && ip.IsLoopback()) {
+		return nil
+	}
+	return errors.New("remote hubs require https:// (plaintext is allowed only for loopback)")
+}
+
+// secureHTTPClient refuses redirects that would downgrade to remote plaintext.
+func secureHTTPClient(base *http.Client) *http.Client {
+	c := http.Client{Timeout: 15 * time.Second}
+	if base != nil {
+		c = *base
+	}
+	c.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if len(via) >= 5 {
+			return errors.New("too many redirects")
+		}
+		return checkHubTransport(req.URL.String())
+	}
+	return &c
 }
 
 // Proxy accepts local MUD client connections, relays transparently to an upstream MUD,
@@ -204,29 +265,40 @@ func (p *Proxy) dialUpstream(ctx context.Context) (net.Conn, error) {
 	return netDialer.DialContext(ctx, "tcp", p.cfg.UpstreamAddr)
 }
 
-type emitterActionKind int
+// hubProducer is the part of mudcast.Producer the proxy uses.
+type hubProducer interface {
+	EmitOutput(ctx context.Context, raw []byte, pane string) error
+	EmitGMCP(ctx context.Context, pkg string, data any, pane string) error
+	EmitMarker(ctx context.Context, label, kind string) error
+	EmitMask(ctx context.Context, mode string) error
+	EmitPanic(ctx context.Context, reason string) error
+	Close(ctx context.Context, reason string) error
+	Done() <-chan struct{}
+	Err() error
+}
+
+// capturedEvent is a sanitized event tagged with the capture epoch it was read in.
+// Panic and stop advance the epoch, which voids everything still queued.
+type capturedEvent struct {
+	ev    FilterEvent
+	epoch uint64
+}
+
+type controlAction struct {
+	mask  string // mask change when non-empty
+	clip  string // clip marker label otherwise
+	prod  hubProducer
+	epoch uint64
+}
+
+type panicState int
 
 const (
-	actRawBytes emitterActionKind = iota
-	actSetProducer
-	actClearProducer
-	actMask
-	actMarker
-	actPanic
-	actStop
+	panicNone panicState = iota
+	panicPending
+	panicUnconfirmed
+	panicConfirmed
 )
-
-type emitterAction struct {
-	kind     emitterActionKind
-	raw      []byte
-	prod     *mudcast.Producer
-	gen      uint64
-	mask     string
-	label    string
-	markKind string
-	reason   string
-	done     chan struct{}
-}
 
 type proxySession struct {
 	ctx      context.Context
@@ -236,18 +308,45 @@ type proxySession struct {
 	upstream net.Conn
 
 	clientWriteMu sync.Mutex
-	emitCh        chan emitterAction
+	eventCh       chan capturedEvent
+	ctrlCh        chan controlAction
+	quit          chan struct{}
+	background    sync.WaitGroup // panic requests and producer shutdown
+
+	// filterMu guards the filter and prompt timer. Lock order: filterMu, ctrlMu.
+	filterMu    sync.Mutex
+	filter      *TelnetFilter
+	promptTimer *time.Timer
+	congested   bool
+	lostWarned  bool // filterMu; set once the player has been told capture is paused
 
 	ctrlMu        sync.Mutex
 	gen           uint64
+	epoch         uint64
 	pairingActive bool
 	pairingCancel context.CancelFunc
 	userCode      string
 	verifyURI     string
 	live          bool
+	prod          hubProducer
+	ingestToken   string
 	streamID      string
 	watchURL      string
+	delaySec      int
 	mask          string
+	panicState    panicState
+	restartWarned bool
+}
+
+// newFilterForConfig builds the session filter from (possibly unresolved)
+// config. Real proxy runs go through withDefaults, which already rejected
+// unknown profiles; a hand-built config in tests falls back to generic.
+func newFilterForConfig(cfg ProxyConfig) *TelnetFilter {
+	f, err := NewTelnetFilterWithProfile(cfg.Encoding, cfg.MUD, cfg.PrivacyProfile)
+	if err != nil {
+		return NewTelnetFilter(cfg.Encoding)
+	}
+	return f
 }
 
 func newProxySession(parentCtx context.Context, cfg ProxyConfig, client, upstream net.Conn) *proxySession {
@@ -258,7 +357,10 @@ func newProxySession(parentCtx context.Context, cfg ProxyConfig, client, upstrea
 		cfg:      cfg,
 		client:   client,
 		upstream: upstream,
-		emitCh:   make(chan emitterAction, emitQueueCap),
+		eventCh:  make(chan capturedEvent, emitQueueCap),
+		ctrlCh:   make(chan controlAction, 16),
+		quit:     make(chan struct{}),
+		filter:   newFilterForConfig(cfg),
 		mask:     mudcast.MaskNone,
 	}
 }
@@ -304,12 +406,40 @@ func (s *proxySession) run() {
 	}
 	s.ctrlMu.Unlock()
 
-	close(s.emitCh)
+	s.filterMu.Lock()
+	if s.promptTimer != nil {
+		s.promptTimer.Stop()
+	}
+	s.filterMu.Unlock()
+
+	close(s.quit)
 	<-emitterDone
+	s.background.Wait()
+
+	s.ctrlMu.Lock()
+	prod := s.prod
+	s.prod, s.live = nil, false
+	s.ctrlMu.Unlock()
+	closeProducer(prod, "disconnect")
+}
+
+func closeProducer(prod hubProducer, reason string) {
+	if prod == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	_ = prod.Close(ctx, reason)
 }
 
 func (s *proxySession) sendLocal(format string, args ...any) {
-	msg := fmt.Sprintf(format, args...)
+	// Hub-supplied strings must not inject terminal control sequences.
+	msg := strings.Map(func(r rune) rune {
+		if r != '\n' && r != '\r' && unicode.IsControl(r) {
+			return -1
+		}
+		return r
+	}, fmt.Sprintf(format, args...))
 	msg = strings.ReplaceAll(msg, "\r\n", "\n")
 	msg = strings.ReplaceAll(msg, "\n", "\r\n")
 	if !strings.HasSuffix(msg, "\r\n") {
@@ -342,13 +472,9 @@ func (s *proxySession) pumpServerToClient() {
 			if werr := s.writeClientRaw(chunk); werr != nil {
 				return
 			}
-			cp := make([]byte, n)
-			copy(cp, chunk)
-			select {
-			case s.emitCh <- emitterAction{kind: actRawBytes, raw: cp}:
-			default:
-				// Never block the TCP relay if the hub WebSocket stalls.
-			}
+			// Parse every byte here, before anything can be dropped, so Telnet
+			// framing and ECHO state never desynchronize when the hub stalls.
+			s.capture(chunk)
 		}
 		if err != nil {
 			return
@@ -373,129 +499,162 @@ func (s *proxySession) pumpClientToServer() {
 	}
 }
 
-func (s *proxySession) emitterLoop() {
-	filter := NewTelnetFilter(s.cfg.Encoding)
-	var activeProd *mudcast.Producer
-	var activeGen uint64
+// capture runs the privacy filter and queues what may be broadcast.
+func (s *proxySession) capture(chunk []byte) {
+	s.filterMu.Lock()
+	dropped := s.queueLocked(s.filter.Feed(chunk))
+	// A lost-framing transition must be visible, not silent: capture has
+	// stopped publishing and the player may believe they are still live.
+	lostNow := s.filter.Lost() && !s.lostWarned
+	if lostNow {
+		s.lostWarned = true
+	}
+	if s.promptTimer != nil {
+		s.promptTimer.Stop()
+	}
+	if s.filter.HasPendingLine() {
+		s.promptTimer = time.AfterFunc(s.cfg.PromptFlush, s.flushIdlePrompt)
+	}
+	s.filterMu.Unlock()
+	if lostNow {
+		s.sendLocal("[mudcast] capture paused: compression/framing lost; NOTHING is being broadcast")
+	}
+	s.reportCongestion(dropped)
+}
 
-	promptTimer := time.NewTimer(s.cfg.PromptFlush)
-	if !promptTimer.Stop() {
+func (s *proxySession) flushIdlePrompt() {
+	s.filterMu.Lock()
+	dropped := s.queueLocked(s.filter.FlushIdle())
+	s.filterMu.Unlock()
+	s.reportCongestion(dropped)
+}
+
+// queueLocked never blocks. It reports true when congestion first drops events.
+// The caller holds filterMu.
+func (s *proxySession) queueLocked(events []FilterEvent) bool {
+	s.ctrlMu.Lock()
+	defer s.ctrlMu.Unlock()
+	// The local gate closes before the hub hears about blackout or panic.
+	if !s.live || s.mask == mudcast.MaskBlackout {
+		return false
+	}
+	for _, ev := range events {
+		if ev.Kind == EventGMCP && (s.cfg.NoGMCP || (s.mask == mudcast.MaskMap && ev.Pkg == "Room.Info")) {
+			continue
+		}
 		select {
-		case <-promptTimer.C:
+		case s.eventCh <- capturedEvent{ev: ev, epoch: s.epoch}:
+			s.congested = false
+		default:
+			first := !s.congested
+			s.congested = true
+			return first
+		}
+	}
+	return false
+}
+
+func (s *proxySession) reportCongestion(dropped bool) {
+	if dropped {
+		s.sendLocal("[mudcast] Hub is slow: some output is not being broadcast. Your MUD connection is unaffected.")
+	}
+}
+
+func (s *proxySession) emitterLoop() {
+	for {
+		// Controls go ahead of queued output.
+		select {
+		case act := <-s.ctrlCh:
+			s.sendControl(act)
+			continue
 		default:
 		}
-	}
-	defer promptTimer.Stop()
-
-	resetPromptTimer := func() {
-		if !promptTimer.Stop() {
-			select {
-			case <-promptTimer.C:
-			default:
-			}
-		}
-		if filter.HasPendingLine() {
-			promptTimer.Reset(s.cfg.PromptFlush)
-		}
-	}
-
-	emitEvents := func(events []FilterEvent) {
-		if activeProd == nil || len(events) == 0 {
-			return
-		}
-		for _, ev := range events {
-			emitCtx, cancel := context.WithTimeout(s.ctx, 5*time.Second)
-			var err error
-			switch ev.Kind {
-			case EventOutput:
-				err = activeProd.EmitOutput(emitCtx, ev.Raw, "")
-			case EventGMCP:
-				err = activeProd.EmitGMCP(emitCtx, ev.Pkg, ev.Data, "")
-			}
-			cancel()
-			if err != nil {
-				return
-			}
-		}
-	}
-
-	closeActive := func(reason string) {
-		if activeProd == nil {
-			return
-		}
-		closeCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		_ = activeProd.Close(closeCtx, reason)
-		cancel()
-		activeProd = nil
-	}
-
-	for {
 		select {
-		case act, ok := <-s.emitCh:
-			if !ok {
-				closeActive("disconnect")
-				return
-			}
-			switch act.kind {
-			case actRawBytes:
-				events := filter.Feed(act.raw)
-				emitEvents(events)
-				resetPromptTimer()
-
-			case actSetProducer:
-				closeActive("stopped")
-				activeProd = act.prod
-				activeGen = act.gen
-
-			case actClearProducer:
-				if act.gen == activeGen {
-					activeProd = nil
-				}
-
-			case actMask:
-				if activeProd != nil && act.gen == activeGen {
-					emitCtx, cancel := context.WithTimeout(s.ctx, 5*time.Second)
-					_ = activeProd.EmitMask(emitCtx, act.mask)
-					cancel()
-				}
-
-			case actMarker:
-				if activeProd != nil && act.gen == activeGen {
-					emitCtx, cancel := context.WithTimeout(s.ctx, 5*time.Second)
-					_ = activeProd.EmitMarker(emitCtx, act.label, act.markKind)
-					cancel()
-				}
-
-			case actPanic:
-				if activeProd != nil && act.gen == activeGen {
-					emitCtx, cancel := context.WithTimeout(s.ctx, 5*time.Second)
-					_ = activeProd.EmitPanic(emitCtx, act.reason)
-					cancel()
-				}
-
-			case actStop:
-				if act.gen == activeGen {
-					closeActive("stopped")
-				}
-				if act.done != nil {
-					close(act.done)
-				}
-			}
-
-		case <-promptTimer.C:
-			events := filter.FlushPrompt()
-			emitEvents(events)
+		case <-s.quit:
+			return
+		case act := <-s.ctrlCh:
+			s.sendControl(act)
+		case item := <-s.eventCh:
+			s.sendEvent(item)
 		}
 	}
 }
 
-func (s *proxySession) enqueueControl(act emitterAction) bool {
-	select {
-	case s.emitCh <- act:
-		return true
-	case <-s.ctx.Done():
-		return false
+func (s *proxySession) sendEvent(item capturedEvent) {
+	s.ctrlMu.Lock()
+	prod, stale := s.prod, item.epoch != s.epoch
+	s.ctrlMu.Unlock()
+	if prod == nil || stale {
+		return
 	}
+	ctx, cancel := context.WithTimeout(s.ctx, 5*time.Second)
+	defer cancel()
+	switch item.ev.Kind {
+	case EventOutput:
+		_ = prod.EmitOutput(ctx, item.ev.Raw, "")
+	case EventGMCP:
+		_ = prod.EmitGMCP(ctx, item.ev.Pkg, item.ev.Data, "")
+	}
+}
+
+func (s *proxySession) sendControl(act controlAction) {
+	s.ctrlMu.Lock()
+	stale := act.epoch != s.epoch
+	delay := s.delaySec
+	watchURL := s.watchURL
+	if watchURL == "" && s.streamID != "" {
+		watchURL = resolveWatchURL(s.cfg.HubURL, "", s.streamID)
+	}
+	s.ctrlMu.Unlock()
+	if stale || act.prod == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(s.ctx, 5*time.Second)
+	defer cancel()
+
+	if act.mask == "" {
+		if err := act.prod.EmitMarker(ctx, act.clip, "clip"); err != nil {
+			s.sendLocal("[mudcast] Clip marker was NOT sent: %v", err)
+			return
+		}
+		// The proxy cannot save a clip locally: the marker only takes effect
+		// at the publication horizon, and saving happens on the watch page.
+		s.sendLocal("[mudcast] Clip marker sent (%q). It is not saved — save it from the viewer's published window after the %ds delay: %s", act.clip, delay, watchURL)
+		return
+	}
+
+	if err := act.prod.EmitMask(ctx, act.mask); err != nil {
+		s.sendLocal("[mudcast] Mask %s was NOT sent to the hub: %v. Local capture stays at its more private setting.", act.mask, err)
+		return
+	}
+	// A less private mask takes effect locally only after it was sent to the hub.
+	s.filterMu.Lock()
+	s.ctrlMu.Lock()
+	if act.epoch == s.epoch && maskRank(act.mask) < maskRank(s.mask) {
+		s.filter.DiscardLine()
+		s.mask = act.mask
+		// The player lifted the panic blackout; the mask toggles work normally again.
+		if act.mask == mudcast.MaskNone && s.panicState == panicConfirmed {
+			s.panicState = panicNone
+		}
+	}
+	s.ctrlMu.Unlock()
+	s.filterMu.Unlock()
+	note := ""
+	if act.mask == mudcast.MaskMap {
+		note = " (Room.Info is withheld; terminal text, including room names, is still shared)"
+	}
+	s.sendLocal("[mudcast] Mask mode: %s%s", act.mask, note)
+}
+
+func maskRank(mask string) int {
+	switch mask {
+	case mudcast.MaskBlackout:
+		return 2
+	case mudcast.MaskMap:
+		return 1
+	}
+	return 0
 }
 
 func (s *proxySession) handleLocalCommand(rawLine string) {
@@ -523,6 +682,17 @@ func (s *proxySession) handleLocalCommand(rawLine string) {
 		s.cmdClip(arg)
 	case "stop":
 		s.cmdStop()
+	case "revoke":
+		s.cmdRevoke()
+	case "status":
+		s.cmdStatus()
+	case "preview":
+		s.sendConsent(s.streamTitle(arg))
+		s.sendLocal("[mudcast] Preview only: nothing was sent.")
+	case "test":
+		s.cmdTest(arg)
+	case "rehearsal", "rehearse":
+		s.cmdRehearsal(arg)
 	case "help", "":
 		s.cmdHelp()
 	default:
@@ -533,13 +703,18 @@ func (s *proxySession) handleLocalCommand(rawLine string) {
 func (s *proxySession) cmdHelp() {
 	s.sendLocal("%s", strings.Join([]string{
 		"[mudcast] Local commands (swallowed before reaching the MUD):",
+		"  ##preview [title]  Show what would be public; sends nothing",
+		"  ##test <line>      Classify a line PRIVATE (filtered) or PUBLIC (unclassified)",
+		"  ##rehearsal <line>  Same classification with the blanket heuristic warning",
 		"  ##live [title]     Start device pairing and go live",
 		"  ##mask             Toggle room/map masking (map / none)",
 		"  ##blackout         Toggle full blackout masking (blackout / none)",
 		"  ##unmask           Clear masking (none)",
-		"  ##panic            Purge unpublished delay buffer and enter blackout",
-		"  ##clip [title]     Save a clip marker and show clip URL",
+		"  ##panic            Stop capture now and ask the hub to purge unpublished output",
+		"  ##clip [title]     Send a clip marker (needs --allow-clips)",
+		"  ##status           Show live, mask, delay and panic state",
 		"  ##stop             Stop streaming or cancel pairing",
+		"  ##revoke           Revoke your ingest token at the hub (pair again to resume)",
 		"  ##help             Show this help",
 	}, "\n"))
 }
@@ -559,6 +734,17 @@ func (s *proxySession) cmdLive(titleArg string) {
 		s.sendLocal("[mudcast] Pairing already in progress. Enter code %s at %s", code, uri)
 		return
 	}
+	if s.panicState == panicPending {
+		s.ctrlMu.Unlock()
+		s.sendLocal("[mudcast] A panic is still awaiting hub confirmation. Try ##live again after it reports.")
+		return
+	}
+	if s.panicState == panicUnconfirmed && !s.restartWarned {
+		s.restartWarned = true
+		s.ctrlMu.Unlock()
+		s.sendLocal("[mudcast] WARNING: your last panic was never confirmed; earlier output may still publish. Type ##live again to start anyway.")
+		return
+	}
 	s.gen++
 	myGen := s.gen
 	s.pairingActive = true
@@ -566,17 +752,8 @@ func (s *proxySession) cmdLive(titleArg string) {
 	s.pairingCancel = pairCancel
 	s.ctrlMu.Unlock()
 
-	title := strings.TrimSpace(titleArg)
-	if title == "" {
-		title = strings.TrimSpace(s.cfg.Title)
-	}
-	if title == "" {
-		mudLabel := s.cfg.MUDName
-		if mudLabel == "" {
-			mudLabel = s.cfg.MUD
-		}
-		title = fmt.Sprintf("%s via mudcast proxy", mudLabel)
-	}
+	title := s.streamTitle(titleArg)
+	s.sendConsent(title)
 
 	reqCtx, reqCancel := context.WithTimeout(pairCtx, 10*time.Second)
 	codeResp, err := mudcast.RequestDeviceCode(reqCtx, s.cfg.HTTPClient, s.cfg.HubURL, mudcast.DeviceCodeRequest{
@@ -585,6 +762,16 @@ func (s *proxySession) cmdLive(titleArg string) {
 		Character:       s.cfg.Char,
 		Title:           title,
 		BroadcasterType: mudcast.BroadcasterHuman,
+		// Client-reported disclosure for the hub pairing page, matching
+		// sendConsent and the ingest hello below. The proxy holds no
+		// origin attestation, so VerifiedMUD stays false (the hub also
+		// forces it false for every device-code request).
+		DelaySec:    s.cfg.DelaySec,
+		PrivacyMode: mudcast.PrivacyHeuristic,
+		VerifiedMUD: false,
+		AllowClips:  s.cfg.AllowClips,
+		AllowVOD:    s.cfg.AllowVOD,
+		GMCP:        !s.cfg.NoGMCP,
 	})
 	reqCancel()
 	if err != nil {
@@ -608,6 +795,85 @@ func (s *proxySession) cmdLive(titleArg string) {
 	s.sendLocal("[mudcast] Waiting for approval...")
 
 	go s.pollAndConnect(pairCtx, myGen, title, codeResp)
+}
+
+func (s *proxySession) streamTitle(titleArg string) string {
+	if title := strings.TrimSpace(titleArg); title != "" {
+		return title
+	}
+	if title := strings.TrimSpace(s.cfg.Title); title != "" {
+		return title
+	}
+	mudLabel := s.cfg.MUDName
+	if mudLabel == "" {
+		mudLabel = s.cfg.MUD
+	}
+	return fmt.Sprintf("%s via mudcast proxy", mudLabel)
+}
+
+// classifySessionLine rehearses one line against this session's filter
+// (base heuristic plus its privacy profile). profilePattern is immutable, so
+// no filterMu is needed here.
+func (s *proxySession) classifySessionLine(line string) (LineVerdict, string) {
+	if s.filter != nil {
+		return s.filter.ClassifyLine(line)
+	}
+	return classifyLine(line, nil)
+}
+
+func (s *proxySession) privacyProfileName() string {
+	if s.filter != nil {
+		return s.filter.PrivacyProfileName()
+	}
+	if s.cfg.PrivacyProfile != "" {
+		return s.cfg.PrivacyProfile
+	}
+	return "generic"
+}
+
+// verdictLine formats one rehearsal verdict. PUBLIC lines are explicitly
+// marked unclassified: the heuristic not recognizing a line is not proof the
+// line is safe to publish.
+func verdictLine(prefix string, verdict LineVerdict, reason string) string {
+	if verdict == VerdictPrivate {
+		return fmt.Sprintf("[mudcast] %s: PRIVATE (%s) — this line would be FILTERED while live and unmasked.", prefix, reason)
+	}
+	return fmt.Sprintf("[mudcast] %s: PUBLIC (unclassified) — this line would be SHARED while live and unmasked. Unclassified text can still be private.", prefix)
+}
+
+// cmdTest rehearses the line filter without capturing or sending anything.
+func (s *proxySession) cmdTest(line string) {
+	if line == "" {
+		s.sendLocal("[mudcast] Usage: ##test <line>")
+		return
+	}
+	verdict, reason := s.classifySessionLine(line)
+	s.sendLocal("%s", verdictLine("Test", verdict, reason))
+}
+
+// cmdRehearsal is ##test with the blanket consent warning: classifying a
+// line selects nothing and proves nothing about unrecognized private chat.
+func (s *proxySession) cmdRehearsal(line string) {
+	if line == "" {
+		s.sendLocal("[mudcast] Usage: ##rehearsal <line>")
+		return
+	}
+	s.sendLocal("[mudcast] Rehearsal only (privacy profile %q): nothing was sent. Privacy filtering is heuristic: unrecognized private chat CAN be broadcast. Published output cannot be recalled.", s.privacyProfileName())
+	verdict, reason := s.classifySessionLine(line)
+	s.sendLocal("%s", verdictLine("Rehearsal", verdict, reason))
+}
+
+// sendConsent states what becomes public before the player approves pairing.
+func (s *proxySession) sendConsent(title string) {
+	onOff := map[bool]string{true: "ALLOWED", false: "off"}
+	char := s.cfg.Char
+	if char == "" {
+		char = "(not shared)"
+	}
+	s.sendLocal("[mudcast] Before you approve, this will be public on %s:", s.cfg.HubURL)
+	s.sendLocal("[mudcast]   MUD %s, character %s, title %q, delay %ds, clips %s, VOD %s, GMCP %s.",
+		s.cfg.MUD, char, title, s.cfg.DelaySec, onOff[s.cfg.AllowClips], onOff[s.cfg.AllowVOD], onOff[!s.cfg.NoGMCP])
+	s.sendLocal("[mudcast]   Privacy filtering is heuristic: unrecognized private chat CAN be broadcast. Published output cannot be recalled.")
 }
 
 func (s *proxySession) clearPairing(myGen uint64) {
@@ -688,6 +954,12 @@ func (s *proxySession) pollAndConnect(pairCtx context.Context, myGen uint64, tit
 		}
 	}
 
+	s.ctrlMu.Lock()
+	if s.gen == myGen {
+		s.ingestToken = tokResp.AccessToken
+	}
+	s.ctrlMu.Unlock()
+
 	wsURL, err := ingestWSURL(s.cfg.HubURL)
 	if err != nil {
 		s.sendLocal("[mudcast] Invalid hub URL: %v", err)
@@ -714,8 +986,8 @@ func (s *proxySession) pollAndConnect(pairCtx context.Context, myGen uint64, tit
 			Profiles:      []string{mudcast.ProfileBasic},
 		},
 		Retention: mudcast.RetentionPolicy{
-			AllowClips: true,
-			AllowVOD:   true,
+			AllowClips: s.cfg.AllowClips,
+			AllowVOD:   s.cfg.AllowVOD,
 		},
 		Term: mudcast.TermConfig{
 			Cols:           80,
@@ -739,26 +1011,8 @@ func (s *proxySession) pollAndConnect(pairCtx context.Context, myGen uint64, tit
 	welcome := prod.Welcome()
 	watchURL := resolveWatchURL(s.cfg.HubURL, welcome.WatchURL, welcome.StreamID)
 
-	s.ctrlMu.Lock()
-	if pairCtx.Err() != nil || s.gen != myGen {
-		s.ctrlMu.Unlock()
-		closeCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		_ = prod.Close(closeCtx, "stopped")
-		cancel()
-		return
-	}
-	s.pairingActive = false
-	s.pairingCancel = nil
-	s.live = true
-	s.streamID = welcome.StreamID
-	s.watchURL = watchURL
-	s.mask = mudcast.MaskNone
-	s.ctrlMu.Unlock()
-
-	if !s.enqueueControl(emitterAction{kind: actSetProducer, prod: prod, gen: myGen}) {
-		closeCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		_ = prod.Close(closeCtx, "stopped")
-		cancel()
+	if pairCtx.Err() != nil || !s.goLive(myGen, prod, welcome.StreamID, watchURL, welcome.EffectiveDelay) {
+		closeProducer(prod, "stopped")
 		return
 	}
 
@@ -767,7 +1021,32 @@ func (s *proxySession) pollAndConnect(pairCtx context.Context, myGen uint64, tit
 	go s.watchProducerDone(prod, myGen)
 }
 
-func (s *proxySession) watchProducerDone(prod *mudcast.Producer, myGen uint64) {
+// goLive installs prod and opens capture, discarding any partial line.
+func (s *proxySession) goLive(myGen uint64, prod hubProducer, streamID, watchURL string, delaySec int) bool {
+	s.filterMu.Lock()
+	defer s.filterMu.Unlock()
+	s.ctrlMu.Lock()
+	defer s.ctrlMu.Unlock()
+	if s.gen != myGen || s.ctx.Err() != nil {
+		return false
+	}
+	s.filter.DiscardLine()
+	s.lostWarned = false // warn again if this new live session's capture pauses
+	s.epoch++
+	s.pairingActive = false
+	s.pairingCancel = nil
+	s.live = true
+	s.prod = prod
+	s.streamID = streamID
+	s.watchURL = watchURL
+	s.delaySec = delaySec
+	s.mask = mudcast.MaskNone
+	s.panicState = panicNone
+	s.restartWarned = false
+	return true
+}
+
+func (s *proxySession) watchProducerDone(prod hubProducer, myGen uint64) {
 	select {
 	case <-s.ctx.Done():
 		return
@@ -778,74 +1057,160 @@ func (s *proxySession) watchProducerDone(prod *mudcast.Producer, myGen uint64) {
 	wasUnexpected := s.live && s.gen == myGen
 	if wasUnexpected {
 		s.live = false
+		s.prod = nil
 		s.gen++
+		s.epoch++
 	}
 	s.ctrlMu.Unlock()
 
 	if wasUnexpected {
-		_ = s.enqueueControl(emitterAction{kind: actClearProducer, gen: myGen})
+		reason := ""
 		if err := prod.Err(); err != nil {
-			s.sendLocal("[mudcast] Hub disconnected (%v). Stream ended; type ##live to reconnect.", err)
-		} else {
-			s.sendLocal("[mudcast] Hub disconnected. Stream ended; type ##live to reconnect.")
+			reason = fmt.Sprintf(" (%v)", err)
 		}
+		s.sendLocal("[mudcast] Hub disconnected%s. Stream ended; output already sent may still publish. Type ##live to reconnect.", reason)
 	}
 }
 
 func (s *proxySession) cmdMask(target string, toggle bool) {
+	s.filterMu.Lock()
 	s.ctrlMu.Lock()
-	if !s.live {
-		s.ctrlMu.Unlock()
-		s.sendLocal("[mudcast] Not live. Type ##live to start streaming.")
-		return
+	refusal := ""
+	switch {
+	case !s.live:
+		refusal = "Not live. Type ##live to start streaming."
+	case s.panicState == panicPending || s.panicState == panicUnconfirmed:
+		refusal = "Mask is locked in blackout until the hub confirms your panic. Type ##panic to retry."
 	}
 	next := target
 	if toggle && s.mask == target {
 		next = mudcast.MaskNone
 	}
-	s.mask = next
-	myGen := s.gen
+	// After a confirmed panic only an explicit ##unmask may lift blackout:
+	// toggle commands must not reopen capture by accident.
+	if refusal == "" && s.panicState == panicConfirmed && s.mask == mudcast.MaskBlackout &&
+		next != mudcast.MaskBlackout && !(target == mudcast.MaskNone && !toggle) {
+		refusal = "Blackout from your confirmed panic stays until you type ##unmask."
+	}
+	if refusal != "" {
+		s.ctrlMu.Unlock()
+		s.filterMu.Unlock()
+		s.sendLocal("[mudcast] %s", refusal)
+		return
+	}
+	// A more private mask gates local capture at once and voids queued output,
+	// so pre-mask text cannot reach the hub behind the mask change.
+	if maskRank(next) > maskRank(s.mask) {
+		s.filter.DiscardLine()
+		s.mask = next
+		s.epoch++
+	}
+	act := controlAction{mask: next, prod: s.prod, epoch: s.epoch}
 	s.ctrlMu.Unlock()
+	s.filterMu.Unlock()
+	s.enqueueControl(act)
+}
 
-	if s.enqueueControl(emitterAction{kind: actMask, mask: next, gen: myGen}) {
-		s.sendLocal("[mudcast] Mask mode: %s", next)
+// enqueueControl never blocks the player's input.
+func (s *proxySession) enqueueControl(act controlAction) {
+	select {
+	case s.ctrlCh <- act:
+	default:
+		s.sendLocal("[mudcast] Hub is not keeping up; command NOT sent. Try again, or use ##panic.")
 	}
 }
 
+// cmdPanic closes local capture immediately and sends the panic ahead of any
+// queued output. Success is reported only when the producer confirms it.
 func (s *proxySession) cmdPanic() {
+	s.filterMu.Lock()
 	s.ctrlMu.Lock()
 	if !s.live {
+		pairing := s.pairingActive
 		s.ctrlMu.Unlock()
-		s.sendLocal("[mudcast] Not live. Type ##live to start streaming.")
+		s.filterMu.Unlock()
+		if pairing {
+			s.cmdStop()
+			return
+		}
+		s.sendLocal("[mudcast] Not live, so no purge can be requested. Output sent by an earlier stream may still publish.")
 		return
 	}
+	s.filter.DiscardLine()
 	s.mask = mudcast.MaskBlackout
-	myGen := s.gen
-	s.ctrlMu.Unlock()
-
-	if s.enqueueControl(emitterAction{kind: actPanic, reason: "user panic", gen: myGen}) {
-		s.sendLocal("[mudcast] PANIC: unpublished delay buffer purged; stream is now in blackout. Type ##unmask when safe.")
+	s.epoch++
+	if s.panicState == panicPending {
+		s.ctrlMu.Unlock()
+		s.filterMu.Unlock()
+		s.sendLocal("[mudcast] PANIC already requested; still awaiting hub confirmation.")
+		return
 	}
+	s.panicState = panicPending
+	prod := s.prod
+	s.background.Add(1)
+	s.ctrlMu.Unlock()
+	s.filterMu.Unlock()
+
+	s.sendLocal("[mudcast] PANIC requested: local capture stopped. NOT yet confirmed; earlier output may still publish.")
+
+	go func() {
+		defer s.background.Done()
+		ctx, cancel := context.WithTimeout(context.Background(), s.cfg.PanicTimeout)
+		defer cancel()
+		err := prod.EmitPanic(ctx, "user panic")
+
+		s.ctrlMu.Lock()
+		if err == nil {
+			s.panicState = panicConfirmed
+		} else {
+			s.panicState = panicUnconfirmed
+		}
+		s.ctrlMu.Unlock()
+
+		if err != nil {
+			s.sendLocal("[mudcast] PANIC NOT CONFIRMED: %v. Earlier buffered output may still publish. Type ##panic to retry.", err)
+			return
+		}
+		s.sendLocal("[mudcast] PANIC confirmed: hub purged unpublished output and is in blackout. Published output cannot be recalled. Type ##unmask when safe.")
+	}()
 }
 
 func (s *proxySession) cmdClip(title string) {
-	s.ctrlMu.Lock()
-	if !s.live {
-		s.ctrlMu.Unlock()
-		s.sendLocal("[mudcast] Not live. Type ##live to start streaming.")
-		return
-	}
-	streamID := s.streamID
-	myGen := s.gen
-	s.ctrlMu.Unlock()
-
 	label := strings.TrimSpace(title)
 	if label == "" {
 		label = "Highlight"
 	}
-	if s.enqueueControl(emitterAction{kind: actMarker, label: label, markKind: "clip", gen: myGen}) {
-		clipURL := s.cfg.HubURL + "/v1/streams/" + url.PathEscape(streamID) + "/clip.mcast"
-		s.sendLocal("[mudcast] Clip marker saved (%q): %s", label, clipURL)
+	s.ctrlMu.Lock()
+	live, blackout := s.live, s.mask == mudcast.MaskBlackout
+	act := controlAction{clip: label, prod: s.prod, epoch: s.epoch}
+	s.ctrlMu.Unlock()
+	switch {
+	case !live:
+		s.sendLocal("[mudcast] Not live. Type ##live to start streaming.")
+	case blackout:
+		// The hub suppresses markers under blackout, so do not report one as sent.
+		s.sendLocal("[mudcast] Clip marker not sent: blackout is active.")
+	case !s.cfg.AllowClips:
+		s.sendLocal("[mudcast] Clips are off. Restart the proxy with --allow-clips to permit them.")
+	default:
+		s.enqueueControl(act)
+	}
+}
+
+func (s *proxySession) cmdStatus() {
+	s.ctrlMu.Lock()
+	live, pairing, mask, delay, watch, ps := s.live, s.pairingActive, s.mask, s.delaySec, s.watchURL, s.panicState
+	s.ctrlMu.Unlock()
+	switch {
+	case live:
+		s.sendLocal("[mudcast] Live at %s. Mask %s, delay %ds.", watch, mask, delay)
+	case pairing:
+		s.sendLocal("[mudcast] Waiting for pairing approval. Nothing is being broadcast.")
+	default:
+		s.sendLocal("[mudcast] Not live. Nothing is being captured.")
+	}
+	if ps == panicPending || ps == panicUnconfirmed {
+		s.sendLocal("[mudcast] Last panic is NOT confirmed by the hub.")
 	}
 }
 
@@ -868,20 +1233,77 @@ func (s *proxySession) cmdStop() {
 		s.sendLocal("[mudcast] Not currently streaming.")
 		return
 	}
-	myGen := s.gen
-	s.live = false
+	if s.panicState == panicPending {
+		// Closing now could cut off the panic before it is acknowledged.
+		s.ctrlMu.Unlock()
+		s.sendLocal("[mudcast] Capture is already stopped. Panic is awaiting confirmation; type ##stop again after it reports.")
+		return
+	}
+	prod := s.prod
+	s.live, s.prod = false, nil
 	s.gen++
+	s.epoch++
+	s.background.Add(1)
 	s.ctrlMu.Unlock()
 
-	done := make(chan struct{})
-	if s.enqueueControl(emitterAction{kind: actStop, gen: myGen, done: done}) {
-		select {
-		case <-done:
-		case <-time.After(3 * time.Second):
-		case <-s.ctx.Done():
-		}
-		s.sendLocal("[mudcast] Stream stopped.")
+	go func() {
+		defer s.background.Done()
+		closeProducer(prod, "stopped")
+		s.sendLocal("[mudcast] Stream stopped. Output already sent may still publish after the delay. Type ##revoke to also revoke the 24-hour token at the hub.")
+	}()
+}
+
+// cmdRevoke revokes the session's ingest token at the hub. Unlike
+// ##stop (which only ends this session and leaves the 24-hour token
+// usable), revocation kills the token and stops the stream hub-side.
+// The token travels only in the Authorization header, never in a URL.
+func (s *proxySession) cmdRevoke() {
+	s.ctrlMu.Lock()
+	if s.pairingActive {
+		s.ctrlMu.Unlock()
+		s.sendLocal("[mudcast] Pairing is still in progress and no token has been issued yet. Type ##stop to cancel it.")
+		return
 	}
+	token := s.ingestToken
+	if token == "" {
+		s.ctrlMu.Unlock()
+		s.sendLocal("[mudcast] No ingest token to revoke. Type ##live to pair first. (##stop alone does not revoke the 24-hour token.)")
+		return
+	}
+	if s.panicState == panicPending {
+		s.ctrlMu.Unlock()
+		s.sendLocal("[mudcast] A panic is awaiting hub confirmation. Wait for it to report, then type ##revoke; revoking now could cut the panic off.")
+		return
+	}
+	var prod hubProducer
+	if s.live {
+		prod = s.prod
+		s.live, s.prod = false, nil
+		s.gen++
+		s.epoch++
+	}
+	s.background.Add(1)
+	s.ctrlMu.Unlock()
+
+	go func() {
+		defer s.background.Done()
+		if prod != nil {
+			closeProducer(prod, "stopped")
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		err := mudcast.RevokeDeviceToken(ctx, s.cfg.HTTPClient, s.cfg.HubURL, token)
+		cancel()
+		if err != nil {
+			s.sendLocal("[mudcast] Token revocation FAILED: %v. The token may still be valid at the hub until it expires (24 hours after approval); type ##revoke to retry.", err)
+			return
+		}
+		s.ctrlMu.Lock()
+		if s.ingestToken == token {
+			s.ingestToken = ""
+		}
+		s.ctrlMu.Unlock()
+		s.sendLocal("[mudcast] Ingest token revoked at the hub. This stream can no longer publish; type ##live to pair again.")
+	}()
 }
 
 func resolveWatchURL(hubURL, watchURL, streamID string) string {
@@ -903,6 +1325,7 @@ type clientLineState int
 
 const (
 	clLineStart clientLineState = iota
+	clLeadWS
 	clSawOneHash
 	clLocalCmd
 	clPassthrough
@@ -925,6 +1348,7 @@ type clientLineFilter struct {
 	iacCmd    byte
 	skipLF    bool
 	cmdBuf    []byte
+	leadBuf   []byte
 	outBuf    bytes.Buffer
 }
 
@@ -954,6 +1378,11 @@ func (f *clientLineFilter) feed(chunk []byte) error {
 				f.state = clIAC
 			case '\r', '\n':
 				f.outBuf.WriteByte(b)
+			case ' ', '\t':
+				// Leading blanks may precede a local command (" ##panic");
+				// hold them until the line's intent is known.
+				f.leadBuf = append(f.leadBuf, b)
+				f.state = clLeadWS
 			case '#':
 				f.state = clSawOneHash
 			default:
@@ -961,12 +1390,38 @@ func (f *clientLineFilter) feed(chunk []byte) error {
 				f.state = clPassthrough
 			}
 
+		case clLeadWS:
+			switch {
+			case b == ' ' || b == '\t':
+				f.leadBuf = append(f.leadBuf, b)
+			case b == '#':
+				f.state = clSawOneHash
+			case b == telnetIAC:
+				f.outBuf.Write(f.leadBuf)
+				f.leadBuf = f.leadBuf[:0]
+				f.iacReturn = clPassthrough
+				f.state = clIAC
+			case b == '\r' || b == '\n':
+				f.outBuf.Write(f.leadBuf)
+				f.leadBuf = f.leadBuf[:0]
+				f.outBuf.WriteByte(b)
+				f.state = clLineStart
+			default:
+				f.outBuf.Write(f.leadBuf)
+				f.leadBuf = f.leadBuf[:0]
+				f.outBuf.WriteByte(b)
+				f.state = clPassthrough
+			}
+
 		case clSawOneHash:
 			if b == '#' {
 				f.cmdBuf = f.cmdBuf[:0]
+				f.leadBuf = f.leadBuf[:0]
 				f.state = clLocalCmd
 				continue
 			}
+			f.outBuf.Write(f.leadBuf)
+			f.leadBuf = f.leadBuf[:0]
 			f.outBuf.WriteByte('#')
 			switch b {
 			case telnetIAC:
@@ -1090,7 +1545,14 @@ func (f *clientLineFilter) flushOut() error {
 }
 
 func (f *clientLineFilter) flushEOF() error {
+	if f.state == clLeadWS {
+		f.outBuf.Write(f.leadBuf)
+		f.leadBuf = f.leadBuf[:0]
+		f.state = clLineStart
+	}
 	if f.state == clSawOneHash {
+		f.outBuf.Write(f.leadBuf)
+		f.leadBuf = f.leadBuf[:0]
 		f.outBuf.WriteByte('#')
 		f.state = clLineStart
 	}

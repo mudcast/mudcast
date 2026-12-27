@@ -26,4 +26,6 @@ Because **MUDcast** streams structured UTF-8 text alongside semantic GMCP state 
 
 ## Community Testing & Collaboration
 
-Before freezing `MCSP v1`, we want real-world testing and co-design feedback from blind and low-vision MUD players using **NVDA**, **JAWS**, **VoiceOver**, and **Orca** across desktop and mobile. If you'd like to help test, report friction, or contribute accessibility improvements, open an issue in [`github.com/mudcast/mudcast`](https://github.com/mudcast/mudcast/issues).
+Before any `MCSP v1` freeze, we want real-world testing and co-design feedback from blind and low-vision MUD players using **NVDA**, **JAWS**, **VoiceOver**, and **Orca** across desktop and mobile. **As of the v0.2 release candidate that sign-off has not been completed** — the contract above describes intended behaviour, not validated behaviour, so report findings as observations.
+
+If you'd like to help test, report friction, or contribute accessibility improvements, open an issue in [`github.com/mudcast/mudcast`](https://github.com/mudcast/mudcast/issues) with a minimal synthetic reproduction; never attach private MUD logs or other players' messages.

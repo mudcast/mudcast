@@ -9,10 +9,10 @@ Because MUDcast streams **real UTF-8 text** alongside structured GMCP state (`Ch
 
 ---
 
-## Core Accessibility Guarantees
+## Core Accessibility Requirements
 
 1. **Real, selectable UTF-8 text:** Terminal output is never rendered as `<canvas>` bitmaps. Every line in `<mudcast-player>` is selectable, copyable, and navigable by NVDA, JAWS, VoiceOver, and Orca.
-2. **Controlled screen-reader pacing (zero speech-queue flooding):** Naively attaching `aria-live="polite"` to a fast-scrolling combat log overwhelms screen readers. `<mudcast-player>` separates the scrollable `role="log"` from a controlled live-region announcer with three explicit modes (**Off**, **Rooms &amp; Highlights**, **All lines**) plus **Pause &amp; Catch-Up** buffering.
+2. **Controlled screen-reader pacing (limits speech-queue flooding):** Naively attaching `aria-live="polite"` to a fast-scrolling combat log overwhelms screen readers. `<mudcast-player>` separates the scrollable `role="log"` from a controlled live-region announcer with three explicit modes (**Off**, **Rooms &amp; Highlights**, **All lines**) plus **Pause &amp; Catch-Up** buffering.
 3. **Spoken status on demand:** Typed GMCP frames let blind spectators query vitals, location, or AI decisions at any instant via keyboard shortcuts without scraping scrolling text.
 4. **Low-vision &amp; anti-halation ergonomics:**
    - **Dark Mode** (`#0f172a` ground, `#f8fafc` ink) — WCAG AA (&ge; 4.5:1)
@@ -41,11 +41,13 @@ Because MUDcast streams **real UTF-8 text** alongside structured GMCP state (`Ch
 
 Screen-reader players running **TinTin++** (`tt++ -G -s`) can broadcast in two ways:
 
-1. **Any MUD via `mudcast proxy`:** Connect TinTin++ to `127.0.0.1:4000`. `mudcast proxy` declines MCCP1/2/3 compression cleanly so TinTin++ never encounters `#COMPRESSION ERROR`, suppresses password echo via RFC 857 `IAC WILL ECHO`, and prints plain, screen-reader-clean `[mudcast]` status lines.
+1. **Any MUD via `mudcast proxy`:** Connect TinTin++ to `127.0.0.1:7777`. `mudcast proxy` declines MCCP1/2/3 compression cleanly so TinTin++ never encounters `#COMPRESSION ERROR`, suppresses password echo via RFC 857 `IAC WILL ECHO`, and prints plain, screen-reader-clean `[mudcast]` status lines.
 2. **Native `GMCP MUDcast 1` via `integrations/tintin/mudcast.tin`:** Zero ASCII box-art, concise `[MUDcast]` status announcements, and simple `dp live`, `dp mask`, `dp blackout`, `dp panic`, `dp clip`, and `dp stop` aliases.
 
 ---
 
 ## Community Co-Design & Testing
+
+Validation with blind screen-reader users is still pending.
 
 Before freezing `MCSP v1.0`, MUDcast is collecting real-world testing and co-design feedback from blind and low-vision MUD players using **NVDA**, **JAWS**, **VoiceOver**, and **Orca**. If you encounter friction or want to help test, please open an issue at [`github.com/mudcast/mudcast/issues`](https://github.com/mudcast/mudcast/issues).

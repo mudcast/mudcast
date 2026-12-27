@@ -1,7 +1,7 @@
 # MUDcast — Architecture & Protocol Specification (v0.2 Draft)
 
 > [!IMPORTANT]
-> **Status:** Green light for prototyping (`MCSP v0.2` draft). **Protocol v1 freeze is intentionally held** until Milestone 0.4 (a second, unrelated MUD broadcasting independently) and Milestone 1.0 (conformance suite).
+> **Status:** `MCSP v0.2` release candidate, not yet shipped. `mudcast gateway`, `evennia-mudcast`, the C helper and signed federation are design targets, not implemented in this repository. **Protocol v1 freeze is intentionally held** until Milestone 0.4 (a second, unrelated MUD broadcasting independently) and Milestone 1.0 (conformance suite).
 >
 > **Core Architectural Principle:** The **MUDcast Protocol** is strictly independent of **MUDcast (`mudcast.org`)**. Anyone can build a competing directory, a standalone viewer, or a self-hosted streaming server without permission or lock-in.
 
@@ -73,7 +73,7 @@ effective_delay = max(mud_policy_min_delay, streamer_delay)
 - **Ingest ring `[t_pub, t_now]`:** Holds unpublished frames in memory only. **No consumer may read ahead of `t_pub`.**
 - **Published horizon `<= t_pub`:** Every consumer-facing surface advances strictly from frames as they cross `t_pub`:
   - Live viewer WebSocket fanout
-  - Late-joiner `init` snapshots (scrollback + `gmcp_published` + recent AI decisions)
+  - Late-joiner `init` snapshots (scrollback + `gmcp_latest` + recent AI decisions)
   - Directory live metadata (current room/zone, active status, thumbnails)
   - Clips, bookmarks, markers, and reconnects
 - **Why:** Prevents late-joiner / directory-preview leaks where a spectator discovers a player's *current* location while watching their 90-second-delayed feed.
@@ -86,20 +86,20 @@ effective_delay = max(mud_policy_min_delay, streamer_delay)
 2. **Filter Before Everything:** Privacy filtering runs *at the producer* before buffering, recording, snapshotting, or transmission. Filtered content never enters `mudcast-server`.
 3. **Sensitive Input & Echo Handling:**
    - `stdin` (player keystrokes) is never captured by default.
-   - Native SDK hard-gates output to `CON_PLAYING` and drops `Secret` entry prompts (login, creation, password change).
+   - Native adapters MUST gate output to `CON_PLAYING` and drop `Secret` prompts (login, creation, password change). The transport SDK cannot infer these classifications. See the [deny-by-default Go example](../../examples/native/capture.go).
    - Gateway/proxy integrations pause ingest during `IAC WILL ECHO`..`IAC WONT ECHO` ([RFC 857](https://www.rfc-editor.org/rfc/rfc857)) plus prompt heuristics as defense-in-depth — explicitly documented as heuristic, not a universal password detector.
 4. **Delay-Window Panic Button (`dp panic` / `##panic`):**
    - Immediately **purges the entire unpublished delay ring `[t_pub, t_now]`** on the hub and enters blackout mode until resumed.
-   - If a streamer accidentally displays sensitive info on a 90-second delay, they have 90 seconds to wipe it before a single byte reaches viewers or clip storage.
+   - The hub must process the panic before the content becomes eligible for publication. Clients MUST stop local capture immediately and report a purge as confirmed only after a matching acknowledgement. Lost connections and timeouts leave the purge unconfirmed. Already delivered content cannot be recalled.
 5. **Two Masking Levels:**
-   - **`dp mask` (Light):** Redacts `Room.Info` / map coordinates while keeping scrolling text flowing.
+   - **`dp mask` (Light):** Redacts `Room.Info` / map coordinates and suppresses `a` agent frames entirely, while keeping scrolling text flowing. Agent decisions can name the hidden room in free text, so a structured-package-only redaction is not enough.
    - **`dp blackout` (Full):** Replaces both terminal output and GMCP state with a blackout state (prevents location leaks via room names, descriptions, NPCs, or navigation messages) without dropping the stream.
 6. **Explicit Retention & Party Consent:**
    - Stream session headers declare `retention: { allow_clips: bool, allow_vod: bool }`.
    - Party-member communication (`gsay` / group chat) is excluded by default and treated separately (`include_party_chat: false` default) so non-consenting party members aren't broadcast without explicit opt-in.
 7. **Hard Viewer Chat Boundary & Admin Kill-Switch:**
    - Viewer chat lives strictly on the web layer — never bridged into the MUD game world.
-   - Verified MUD admins hold a kill-switch to revoke/unlist any stream claiming their MUD.
+   - A verified domain owner can publish `policy.stop_streams` (an array of stream IDs) in the well-known document and request re-verification via `POST /v1/muds/verify` with `{"domain":"yourmud.example"}`. The reference hub disconnects matching broadcasts claiming that listing's slug or domain, invalidates grants and rejects those IDs while the rule remains. A display name alone confers no authority. For ambiguous claims and existing saved clips, contact the host operator.
 
 ---
 
@@ -114,7 +114,7 @@ Dark Pawns (and other MUDs) do **not** need web SSO or user accounts.
 ### 5.2 Server-Initiated Device Pairing ([RFC 8628](https://www.rfc-editor.org/rfc/rfc8628) — Zero Credentials Over Telnet)
 Persistent bearer tokens must **never** be transmitted over an ordinary Telnet session ([RFC 6750](https://www.rfc-editor.org/rfc/rfc6750)). Instead:
 
-1. Player triggers pairing via client-swallowed command (`dp live` in Mudlet → `GMCP MUDcast.Pair {}`, or "Go Live" in `/play`). **No secret is sent from client to MUD.**
+1. Player triggers pairing via client-swallowed command (`dp live` in `mudcast.tin` → `GMCP MUDcast.Pair {}`, or "Go Live" in `/play`). **No secret is sent from client to MUD.**
 2. **MUD server → Hub (HTTPS):** Server calls `POST https://mudcast.org/v1/device/code` and receives `{device_code, user_code: "K7P-9X2", verification_uri, interval, expires_in}`.
 3. **MUD server → Client (GMCP):** Server sends `MUDcast.PairCode {"code":"K7P-9X2","verify_url":"https://mudcast.org/pair","expires_in":300}` (a short-lived, public display code).
 4. **Broadcaster → Hub (Browser):** Broadcaster opens `mudcast.org/pair`, signs in (Google/Discord/GitHub), and approves `K7P-9X2`.
@@ -154,7 +154,7 @@ Hosted statically at `https://<mud-domain>/.well-known/mudcast.json`:
 Producers asserting verified MUD identity include an optional `attestation` object in their `hello` message (`domain`, `mud`, optional `character`, `broadcaster_type`, `min_delay_sec`, `issued_at`, `kid`, and base64url Ed25519 `sig`). The hub fetches `https://<domain>/.well-known/mudcast.json`, verifies the signature against the matching `kid`, enforces `max(policy.min_delay_sec, attestation.min_delay_sec)`, and only then marks `capabilities.verified_mud: true`.
 
 ### 5.4 Human & AI Broadcasters (Pawn Crossover)
-Every stream declares `broadcaster_type: "human" | "ai"`. AI streams include optional `agent` metadata (`name`, `model`, `harness`, `goal`) and optional `"a"` decision-trace frames, with transparent **Human** / **AI Agent** badges and directory filters.
+Every stream declares `broadcaster_type: "human" | "ai"`. AI streams include optional `agent` metadata (`name`, `model`, `harness`, `goal`); `harness` MUST be one of `scripted-demo` | `autonomous` | `human-intervention` (consumers MUST tolerate legacy free text) and optional `"a"` decision-trace frames (whose `choice`/`candidates`/`goal`/`note` and the `agent.goal` metadata MUST NOT carry the hidden room/zone or unpublished map knowledge; consumers MUST withhold `agent.goal` under `mask=map`/`blackout`), with transparent **Human** / **AI Agent** badges and directory filters.
 
 ---
 
@@ -171,28 +171,37 @@ Every stream declares `broadcaster_type: "human" | "ai"`. AI streams include opt
 Negotiated explicitly during handshake (`"profiles": ["basic"]`).
 
 ### 6.3 Delivery, Ordering & Recovery Semantics (Required Before v1 Freeze)
+**Normative language:** In sections 6.3-6.4, MUST/MUST NOT/SHOULD/MAY are normative (RFC 2119). JSON examples elsewhere are illustrative, except the golden files under `fixtures/` (`batch.json`, `envelopes.json`, `scenarios.json`, `replay.ndjson`), which are normative wire forms. The frame-vocabulary bullets in 6.4 that use MUST/MUST NOT (notably the `a` bullet) are normative; other 6.4 prose is illustrative.
+
 Every ingest and viewer session enforces:
-- **Handshake (`hello` / `welcome`):** Protocol version, capability profiles (`basic` | `terminal`), stream ID, session ID, max payload/snapshot limits.
+- **Handshake (`hello` / `welcome`):** Protocol version, capability profiles (`basic` | `terminal`), stream ID, session ID, max payload/snapshot limits. A hub MUST reject an unsupported `hello.protocol` with an `unsupported_protocol` error (see `fixtures/envelopes.json`) instead of answering a normal `welcome`; a client MUST reject a `welcome` whose `protocol` is present and unsupported.
 - **Monotonic sequence numbers (`seq`):** Strictly increasing integer per `(stream_id, pane)`.
-- **Batch idempotency (`batch_id`):** Every HTTPS batch carries a client-generated `batch_id` + `first_seq`..`last_seq`. Retried batches are deduplicated idempotently — two identical combat lines (`You hit the guard hard.`) with different `seq` are both rendered, while a retried HTTP POST with the same `seq` is silently acked.
-- **Resumption:** Producers and viewers reconnect with `resume_from_seq`; hub either replays missed frames from the ring or sends a fresh delayed `init` snapshot if the gap exceeds retention.
-- **Heartbeats & timeouts:** 15s ping/pong, 45s producer disconnect grace period (stream transitions to `reconnecting` before closing cleanly with `x`).
-- **Backpressure & limits:** Hard caps on frame size (`32 KB`), sustained rate (`64 KB/s` per pane), snapshot size (`64 KB` gzipped), and slow-viewer drop/resync policy (if a viewer's outbound queue overflows, drop intermediate deltas and issue a fresh `init` snapshot).
-- **Unknown frames & errors:** Structured `{code, message, retryable}` error frames; viewers ignore unknown optional frame codes cleanly.
+- **Batch idempotency:** A JSON POST contains `batch_id`, `stream_id`, `session_id`, optional `hello` and `frames`. Retry the identical body with the same nonempty batch ID. Sequence bounds come from the frames. The JSON response carries `batch_id`, `accepted`, `deduplicated`, `highest_seq` and `effective_delay_sec`. A producer must correlate its own batch before clearing in-flight state. An unrelated callback cannot confirm a purge.
+- **Resumption:** Retain the same session ID. A producer can include `resume_from_seq` in hello. A WebSocket welcome can carry `last_seq`, the high-water mark across panes (omitted when zero). Continue above that value; one session-wide counter across panes satisfies the per-pane ordering rule. This single-cursor resume is by design in v0.2; `last_seq_by_pane` is reserved for a future per-pane resume and v0.2 hubs omit it. An HTTP batch response reports the same mark as `highest_seq`. A viewer reconnect receives a new delayed init. Per-frame replay on viewer reconnect is outside the v0.2 contract.
+- **WebSocket acknowledgements:** The reference hub sends an `ack` with the frame’s `code` and `seq` after applying status (`s`), exit (`x`) or panic (`p`). It also acknowledges duplicates with `deduplicated: true`. A status acknowledgement can include `effective_delay_sec`. Producers must keep reading responses and match the code and sequence before treating a panic as confirmed.
+- **Loss reporting:** An optional `dropped_frames` on a WebSocket or batch acknowledgement counts cumulative refusals for the stream. The optional batch field `dropped` counts frames in that request that were neither accepted nor deduplicated, including those held for retry after an earlier refusal. A partial HTTP 429 response may include these counts. Follow the batch retry rule above.
+- **Panic confirmation:** On WebSocket ingest the hub sends `{"type":"ack","code":"p","seq":7}` only after applying panic 7. An older hub that does not acknowledge cannot confirm a purge. A panic is applied even when its `seq` is at or below the pane's high-water mark. An HTTP producer should use a separate panic batch with a fresh, nonempty ID and require a matching successful response whose `accepted + deduplicated` covers every frame.
+- **Heartbeat:** Use the advertised heartbeat interval. A producer sends `{"type":"ping"}` and receives `{"type":"pong"}`. Revalidate bearer grants on active ingest.
+- **Backpressure:** Respect the negotiated frame limit. Slow viewers must be resynchronized from the delayed snapshot. Never discard a privacy control to make room for output. A 64 KiB/s per-pane rate, 64 KiB compressed snapshots and 45-second disconnect grace are v1 interoperability targets pending conformance testing.
+- **Unknown frames & errors:** Errors are sent as `{"type":"error","error":{"type":"error","code":"...","message":"...","retryable":false,"seq":7}}`; `seq` names the offending producer frame and is omitted if unknown. Viewers ignore unknown optional frame codes cleanly.
+- **Viewer envelopes:** `type` is `init` (with `init`), `frame` (with `frame`), `viewers` (with `viewer_count`), `error` or `pong`. An `init` replaces all viewer state and may arrive again when a new session takes over the stream. `init.last_seq` is the published cursor: skip later `main`-pane frames with `0 < seq <= last_seq`. A frame with `seq` 0 is unnumbered (such as the hub's immediate blackout status): always apply it and do not move the cursor.
+- **Credentials:** Send bearer tokens and device codes only over `https`/`wss` (loopback excepted), and do not follow redirects with them.
 
 ### 6.4 Frame Vocabulary & `.mcast` Replay Format
-Frames carry `[seq, dt_ms, code, payload, pane?]` (where `pane` defaults to `"main"`):
-- `init` — Delayed `t_pub` snapshot: metadata, capabilities, `term`, `gmcp_published`, last 150 lines of SGR-clean scrollback, recent `"a"` agent decisions.
+The first ingest WebSocket message is `{"type":"hello","hello":{...}}`. Subsequent events use `{"type":"frame","frame":{"seq":1,"dt_ms":0,"code":"o","data":"Hello\n"}}`. The same frame **objects** appear in HTTP batches. Optional `pane` defaults to `"main"`. See the [complete batch fixture](fixtures/batch.json).
+
+The following codes describe events. The viewer init is a separate envelope.
+- `init` — Delayed `t_pub` snapshot: metadata, capabilities, `term`, `gmcp_latest`, last 150 lines of SGR-clean scrollback, recent `"a"` agent decisions.
 - `o` — Output text (UTF-8 with ANSI SGR).
 - `g` — GMCP state update (`{"pkg": "Char.Vitals", "data": {...}}`).
 - `m` — Marker / bookmark (`{"label": "...", "kind": "clip"|"chapter"}`).
 - `r` — Resize (`"80x28"`).
-- `a` — Optional AI decision trace (`{"choice": "...", "candidates": [...], "note": "..."}`).
-- `s` — Stream state (`{"mask": "none"|"map"|"blackout", "delay_sec": 90}`).
+- `a` — Optional AI decision trace. Minimal form: `{"step": 1, "choice": "..."}`. (**Normative:**) `choice`, opt-in `candidates`/`goal`/`note`/`ts`, and the `agent.goal` stream metadata MUST NOT carry hidden reasoning, private prompts, raw tool output, credentials, other players' text, or unpublished map knowledge — including the current room/zone name while `mask=map`/`blackout` may apply. (**Normative stricter map rule:**) under `mask=map` a hub MUST suppress `a` frames entirely — at ingest, in the pending delay ring (dropping frames queued before a tightening), at publication/fanout, in `init`/`recent_agent`, in `.mcast` clip export, and in any spoken/agent view — and MUST clear previously published `recent_agent` when the published mask becomes `map`; consumers MUST likewise drop `a` frames and clear agent history while `map` is in force, and MUST withhold `agent.goal`. Under `mask=map`, `o` text and non-`Room.Info` GMCP still flow, so producers MUST NOT move agent-only hidden-room knowledge into `o`/`m`/`g` frames to evade this rule.
+- `s` — Stream state (`{"mask": "none"|"map"|"blackout", "delay_sec": 90}`). Omitted `delay_sec` means unchanged; explicit `"delay_sec": 0` requests zero streamer delay (hub minimum still applies).
 - `p` — Panic purge notice (internal ingest control: wipes `[t_pub, t_now]` ring).
 - `x` — End of stream (`{"reason": "stopped"|"disconnect"|"revoked"}`).
 
-`.mcast` files store a JSON header line followed by delta-timestamped NDJSON frames (`asciicast v3` semantics) so clipping and trimming require zero timestamp rewriting.
+`.mcast` files store a version 3 JSON header followed by one `[dt_ms, code, data, pane?]` array per line. The first element is the elapsed time in milliseconds since the preceding event. Replay order is line order. Ingest sequence numbers are not required in a clip. See the [paired replay fixture](fixtures/replay.ndjson). Golden files: `fixtures/batch.json`, `fixtures/replay.ndjson`, `fixtures/envelopes.json`, `fixtures/scenarios.json` (virtual clock in-fixture). From the repository root, run `go test ./internal/hub -run TestCommunityFixture`, `node --test docs/spec/fixtures/conformance.test.mjs docs/spec/fixtures/standalone-consumer.test.mjs`, `(cd examples/sdk-consumer && go test ./...)`, and `node --test integrations/integrations.test.mjs` (Lua).
 
 ### 6.5 `GMCP MUDcast 1` (Zero-Command Client ↔ Server Control)
 Uses Telnet Option 201 (`IAC SB 201 ... IAC SE`), preserving Dark Pawns R1/R2:
@@ -230,7 +239,7 @@ When nobody is live, the widget seamlessly falls back to featured `.mcast` raid/
 
 ---
 
-## 8. Milestone-Driven Roadmap (0.1 → 1.0)
+## 9. Milestone-Driven Roadmap (0.1 → 1.0)
 
 | Milestone | Acceptance Criterion |
 |---|---|

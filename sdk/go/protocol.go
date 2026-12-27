@@ -57,11 +57,19 @@ type RetentionPolicy struct {
 	AllowVOD   bool `json:"allow_vod"`
 }
 
+// Agent harness values (AgentMeta.Harness). Producers should use one of
+// these; consumers must tolerate other (legacy free-text) values.
+const (
+	AgentHarnessScriptedDemo      = "scripted-demo"
+	AgentHarnessAutonomous        = "autonomous"
+	AgentHarnessHumanIntervention = "human-intervention"
+)
+
 // AgentMeta provides optional metadata for autonomous or semi-autonomous AI broadcasters.
 type AgentMeta struct {
 	Name    string `json:"name"`
 	Model   string `json:"model,omitempty"`
-	Harness string `json:"harness,omitempty"`
+	Harness string `json:"harness,omitempty"` // AgentHarness* value preferred; see constants above
 	Goal    string `json:"goal,omitempty"`
 }
 
@@ -115,15 +123,23 @@ type HelloMessage struct {
 
 // WelcomeMessage is returned by the hub after accepting a HelloMessage.
 type WelcomeMessage struct {
-	Type             string `json:"type"` // "welcome"
-	Protocol         string `json:"protocol"`
-	StreamID         string `json:"stream_id"`
-	SessionID        string `json:"session_id"`
-	EffectiveDelay   int    `json:"effective_delay_sec"`
-	WatchURL         string `json:"watch_url,omitempty"`
-	MaxFrameBytes    int    `json:"max_frame_bytes"`
-	HeartbeatSec     int    `json:"heartbeat_sec"`
+	Type             string   `json:"type"` // "welcome"
+	Protocol         string   `json:"protocol"`
+	StreamID         string   `json:"stream_id"`
+	SessionID        string   `json:"session_id"`
+	EffectiveDelay   int      `json:"effective_delay_sec"`
+	WatchURL         string   `json:"watch_url,omitempty"`
+	MaxFrameBytes    int      `json:"max_frame_bytes"`
+	HeartbeatSec     int      `json:"heartbeat_sec"`
 	AcceptedProfiles []string `json:"accepted_profiles"`
+	// LastSeq is the highest frame seq the hub has already ingested for a resumed
+	// session (across panes). Producers continue numbering above it.
+	// MCSP v0.2 resume is single-cursor by design: one session-wide counter
+	// across panes satisfies the per-pane ordering rule (spec section 6.3).
+	LastSeq uint64 `json:"last_seq,omitempty"`
+	// LastSeqByPane is reserved for a future per-pane resume. v0.2 hubs omit
+	// it; when present the SDK folds its maximum into the session cursor.
+	LastSeqByPane map[string]uint64 `json:"last_seq_by_pane,omitempty"`
 }
 
 // ErrorMessage carries structured protocol errors.
@@ -132,6 +148,37 @@ type ErrorMessage struct {
 	Code      string `json:"code"`
 	Message   string `json:"message"`
 	Retryable bool   `json:"retryable"`
+	Seq       uint64 `json:"seq,omitempty"` // producer frame that caused the error, if known
+	// DroppedFrames is the hub's cumulative refused-frame count for the
+	// stream at the time of this error (the same counter as
+	// GET /v1/ingest/stats). Omitted when zero. Additive in v0.2 wire
+	// use: older producers ignore it, and hub errors for streams with
+	// no drops are unchanged.
+	DroppedFrames uint64 `json:"dropped_frames,omitempty"`
+}
+
+// AckMessage is sent hub->producer over the ingest WebSocket once a frame
+// has been applied. The reference hub acks critical frames ("p" panic,
+// "s" status/mask/delay, "x" exit) after applying them, and acks any
+// frame it deduplicates (seq at or below the pane cursor) instead of
+// silently dropping it. For "p" the ack means the unpublished ring is
+// purged and the stream is in blackout. Accepted non-critical frames
+// ("o"/"g"/"a"/"m"/"r") are not acked. Seq echoes the producer frame.
+type AckMessage struct {
+	Type string `json:"type"` // "ack"
+	Code string `json:"code"` // "p" | "s" | "x" (or the deduplicated frame's code)
+	Seq  uint64 `json:"seq"`  // producer's seq of the acknowledged frame
+	// Deduplicated is true when the frame was not newly applied because
+	// its seq was already ingested for the pane. For a critical frame
+	// this still confirms the earlier application stands.
+	Deduplicated bool `json:"deduplicated,omitempty"`
+	// DroppedFrames is the hub's cumulative refused-frame count for the
+	// stream at ack time (same counter as GET /v1/ingest/stats).
+	DroppedFrames uint64 `json:"dropped_frames,omitempty"`
+	// EffectiveDelaySec is the hub ingest delay after a status frame
+	// (hub/MUD minimum already applied). The reference hub sets it on
+	// "s" acks only, so the golden panic ack shape is unchanged.
+	EffectiveDelaySec int `json:"effective_delay_sec,omitempty"`
 }
 
 // Frame is a single ordered MCSP v0.2 event.
@@ -164,6 +211,11 @@ type MarkerPayload struct {
 }
 
 // AgentTracePayload is the data payload for CodeAgentTrace ("a") frames.
+// The minimal form is Step + Choice only. Candidates, Goal and Note are
+// opt-in: producers must never put hidden reasoning, private prompts, raw
+// tool output, credentials, other players' text, or unpublished map
+// knowledge (including the current room/zone name while map masking may
+// apply) in them. See MCSP sections 6.3-6.4.
 type AgentTracePayload struct {
 	Step       int      `json:"step,omitempty"`
 	Choice     string   `json:"choice"`
@@ -174,10 +226,51 @@ type AgentTracePayload struct {
 }
 
 // StatusPayload is the data payload for CodeStatus ("s") frames.
+// DelaySec presence matters: omitted means "delay unchanged", while an
+// explicit 0 means "request no streamer delay" (the hub still applies any
+// MUD/hub minimum). Set DelaySecSet (or use DelayPayload) to send an
+// explicit value, including zero; a nonzero DelaySec is always sent.
 type StatusPayload struct {
-	Mask     string `json:"mask,omitempty"` // none | map | blackout
-	DelaySec int    `json:"delay_sec,omitempty"`
-	State    string `json:"state,omitempty"` // live | reconnecting | stopped
+	Mask        string `json:"mask,omitempty"` // none | map | blackout
+	DelaySec    int    `json:"delay_sec,omitempty"`
+	DelaySecSet bool   `json:"-"`               // emit delay_sec even when DelaySec is 0
+	State       string `json:"state,omitempty"` // live | reconnecting | stopped
+}
+
+// DelayPayload returns a status payload explicitly requesting seconds
+// (including 0). The hub applies max(mud_policy_min_delay, seconds).
+func DelayPayload(seconds int) StatusPayload {
+	return StatusPayload{DelaySec: seconds, DelaySecSet: true}
+}
+
+type statusWire struct {
+	Mask     string `json:"mask,omitempty"`
+	DelaySec *int   `json:"delay_sec,omitempty"`
+	State    string `json:"state,omitempty"`
+}
+
+// MarshalJSON emits delay_sec only when explicitly set or nonzero.
+func (s StatusPayload) MarshalJSON() ([]byte, error) {
+	w := statusWire{Mask: s.Mask, State: s.State}
+	if s.DelaySecSet || s.DelaySec != 0 {
+		v := s.DelaySec
+		w.DelaySec = &v
+	}
+	return json.Marshal(w)
+}
+
+// UnmarshalJSON records whether delay_sec was present, including explicit 0.
+func (s *StatusPayload) UnmarshalJSON(data []byte) error {
+	var w statusWire
+	if err := json.Unmarshal(data, &w); err != nil {
+		return err
+	}
+	*s = StatusPayload{Mask: w.Mask, State: w.State}
+	if w.DelaySec != nil {
+		s.DelaySec = *w.DelaySec
+		s.DelaySecSet = true
+	}
+	return nil
 }
 
 // PanicPayload is the data payload for CodePanic ("p") frames.
@@ -199,11 +292,11 @@ type IngestEnvelope struct {
 
 // BatchRequest is posted to /v1/ingest/batch for HTTP micro-batching (e.g. Mudlet postHTTP).
 type BatchRequest struct {
-	BatchID   string       `json:"batch_id"`
-	StreamID  string       `json:"stream_id"`
-	SessionID string       `json:"session_id"`
+	BatchID   string        `json:"batch_id"`
+	StreamID  string        `json:"stream_id"`
+	SessionID string        `json:"session_id"`
 	Hello     *HelloMessage `json:"hello,omitempty"`
-	Frames    []Frame      `json:"frames"`
+	Frames    []Frame       `json:"frames"`
 }
 
 // BatchAck is returned by /v1/ingest/batch.
@@ -213,6 +306,21 @@ type BatchAck struct {
 	Deduplicated   int    `json:"deduplicated"`
 	HighestSeq     uint64 `json:"highest_seq"`
 	EffectiveDelay int    `json:"effective_delay_sec"`
+	// Dropped counts frames in this batch that were neither accepted
+	// nor deduplicated: rejected (queue-full / per-pane-rate) or held
+	// behind an earlier rejection in the same batch for retry. The
+	// reference hub sets it on acks produced by batch processing,
+	// including partial-error (HTTP 429) responses, which carry the
+	// ack counts alongside the error body. It is 0 on a fully covered
+	// ack and on pre-ingest rejections (auth, stale session, not
+	// found) where no frames were attempted. Suppressed-under-mask
+	// frames count as accepted, as before.
+	Dropped int `json:"dropped,omitempty"`
+	// DroppedFrames is the hub's cumulative refused-frame count for
+	// the stream at ack time (the same counter as
+	// GET /v1/ingest/stats). It does not reset when a retry later
+	// succeeds. Omitted when zero.
+	DroppedFrames uint64 `json:"dropped_frames,omitempty"`
 }
 
 // InitSnapshot is delivered to late-joining viewers strictly at the delayed publication horizon t_pub.
@@ -240,41 +348,41 @@ type WatchEnvelope struct {
 
 // StreamSummary is returned by GET /v1/streams strictly from published (<= t_pub) state.
 type StreamSummary struct {
-	StreamID        string          `json:"stream_id"`
-	Slug            string          `json:"slug,omitempty"`
-	Title           string          `json:"title"`
-	MUD             string          `json:"mud"`
-	MUDName         string          `json:"mud_name,omitempty"`
-	PlayURL         string          `json:"play_url,omitempty"`
-	Broadcaster     string          `json:"broadcaster"`
-	BroadcasterType string          `json:"broadcaster_type"`
-	Character       string          `json:"character,omitempty"`
-	Agent           *AgentMeta      `json:"agent,omitempty"`
-	Capabilities    Capabilities    `json:"capabilities"`
-	EffectiveDelay  int             `json:"effective_delay_sec"`
-	State           string          `json:"state"`
-	ViewerCount     int             `json:"viewer_count"`
-	RoomName        string          `json:"room_name,omitempty"`
-	ZoneName        string          `json:"zone_name,omitempty"`
-	StartedAt       time.Time       `json:"started_at"`
+	StreamID        string       `json:"stream_id"`
+	Slug            string       `json:"slug,omitempty"`
+	Title           string       `json:"title"`
+	MUD             string       `json:"mud"`
+	MUDName         string       `json:"mud_name,omitempty"`
+	PlayURL         string       `json:"play_url,omitempty"`
+	Broadcaster     string       `json:"broadcaster"`
+	BroadcasterType string       `json:"broadcaster_type"`
+	Character       string       `json:"character,omitempty"`
+	Agent           *AgentMeta   `json:"agent,omitempty"`
+	Capabilities    Capabilities `json:"capabilities"`
+	EffectiveDelay  int          `json:"effective_delay_sec"`
+	State           string       `json:"state"`
+	ViewerCount     int          `json:"viewer_count"`
+	RoomName        string       `json:"room_name,omitempty"`
+	ZoneName        string       `json:"zone_name,omitempty"`
+	StartedAt       time.Time    `json:"started_at"`
 }
 
 // McastHeader is the first line of a .mcast NDJSON replay/clip file.
 type McastHeader struct {
-	Version         int             `json:"version"`
-	Format          string          `json:"format"` // "mcast"
-	Protocol        string          `json:"protocol"`
-	MUD             string          `json:"mud"`
-	MUDName         string          `json:"mud_name,omitempty"`
-	PlayURL         string          `json:"play_url,omitempty"`
-	Broadcaster     string          `json:"broadcaster"`
-	BroadcasterType string          `json:"broadcaster_type"`
-	Character       string          `json:"character,omitempty"`
-	Agent           *AgentMeta      `json:"agent,omitempty"`
-	Capabilities    Capabilities    `json:"capabilities"`
-	Term            TermConfig      `json:"term"`
-	StartedAt       time.Time       `json:"started_at"`
-	Title           string          `json:"title"`
+	Version         int          `json:"version"`
+	Format          string       `json:"format"` // "mcast"
+	Protocol        string       `json:"protocol"`
+	MUD             string       `json:"mud"`
+	MUDName         string       `json:"mud_name,omitempty"`
+	PlayURL         string       `json:"play_url,omitempty"`
+	Broadcaster     string       `json:"broadcaster"`
+	BroadcasterType string       `json:"broadcaster_type"`
+	Character       string       `json:"character,omitempty"`
+	Agent           *AgentMeta   `json:"agent,omitempty"`
+	Capabilities    Capabilities `json:"capabilities"`
+	Term            TermConfig   `json:"term"`
+	StartedAt       time.Time    `json:"started_at"`
+	Title           string       `json:"title"`
 }
 
 // cp1252Table maps Windows-1252 bytes 0x80..0x9F to their Unicode code points.
@@ -319,7 +427,7 @@ var cp1252Table = [32]rune{
 // When sourceEncoding is "cp1252", bytes 0x80..0x9F are mapped via the Windows-1252 table.
 func NormalizeUTF8(raw []byte, sourceEncoding string) string {
 	enc := strings.ToLower(strings.TrimSpace(sourceEncoding))
-	if enc == "cp1252" {
+	if enc == "cp1252" || enc == "windows-1252" {
 		var b strings.Builder
 		b.Grow(len(raw))
 		for _, c := range raw {

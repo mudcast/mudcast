@@ -1,8 +1,12 @@
 import { defineConfig } from 'astro/config';
 import starlight from '@astrojs/starlight';
 
+// Served by the hub as part of the single static site: https://mudcast.org/docs/
+// `base` is fixed here (not on the CLI) so every output URL is /docs/-prefixed.
+// Raw root-relative links in markdown are rewritten by scripts/stage-site.mjs.
 export default defineConfig({
-  site: 'https://docs.mudcast.org',
+  site: 'https://mudcast.org',
+  base: '/docs/',
   integrations: [
     starlight({
       title: 'MUDcast Docs',

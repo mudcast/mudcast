@@ -225,6 +225,7 @@ func TestProxyEndToEnd(t *testing.T) {
 		MUDName:      "MockMUD",
 		Char:         "Zax",
 		Title:        "Default Title",
+		AllowClips:   true,
 		DelaySec:     0,
 		Encoding:     "latin1",
 		PollInterval: 20 * time.Millisecond,
@@ -412,9 +413,15 @@ func TestProxyEndToEnd(t *testing.T) {
 	if _, err := io.WriteString(clientConn, "##clip Goblin Victory\r\n"); err != nil {
 		t.Fatalf("write ##clip: %v", err)
 	}
-	clipOut := collector.WaitFor(t, "/clip.mcast")
-	if !strings.Contains(clipOut, hubSrv.URL+"/v1/streams/"+streamID+"/clip.mcast") {
-		t.Fatalf("unexpected clip URL output:\n%s", clipOut)
+	clipOut := collector.WaitFor(t, "not saved")
+	if !strings.Contains(clipOut, "save it from the viewer's published window") {
+		t.Fatalf("clip output must point at the viewer's published window:\n%s", clipOut)
+	}
+	if !strings.Contains(clipOut, hubSrv.URL+"/?stream="+streamID) {
+		t.Fatalf("unexpected clip watch URL output:\n%s", clipOut)
+	}
+	if strings.Contains(clipOut, "/clip.mcast") {
+		t.Fatalf("clip output must not point at the raw .mcast export:\n%s", clipOut)
 	}
 
 	// Test ##blackout and ##unmask.
@@ -441,7 +448,7 @@ func TestProxyEndToEnd(t *testing.T) {
 	if _, err := io.WriteString(clientConn, "##panic\r\n"); err != nil {
 		t.Fatalf("write ##panic: %v", err)
 	}
-	collector.WaitFor(t, "PANIC: unpublished delay buffer purged")
+	collector.WaitFor(t, "PANIC confirmed")
 	waitEventually(t, "hub blackout after panic", func() bool {
 		s, _ := h.Snapshot(streamID)
 		return s.Mask == mudcast.MaskBlackout
@@ -507,6 +514,7 @@ func TestProxyPanicPurgesDelayRing(t *testing.T) {
 		UpstreamAddr: mudSrv.Addr(),
 		HubURL:       hubSrv.URL,
 		DelaySec:     30,
+		AllowClips:   true,
 		PollInterval: 20 * time.Millisecond,
 		PromptFlush:  30 * time.Millisecond,
 		StatusOut:    io.Discard,
@@ -555,7 +563,7 @@ func TestProxyPanicPurgesDelayRing(t *testing.T) {
 	if _, err := io.WriteString(clientConn, "##panic\r\n"); err != nil {
 		t.Fatalf("write ##panic: %v", err)
 	}
-	collector.WaitFor(t, "PANIC:")
+	collector.WaitFor(t, "PANIC confirmed")
 
 	waitEventually(t, "hub blackout from panic", func() bool {
 		s, _ := h.Snapshot(streamID)

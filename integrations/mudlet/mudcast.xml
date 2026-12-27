@@ -52,7 +52,7 @@
 				<script>mudcast.command(matches[2])</script>
 				<command></command>
 				<packageName></packageName>
-				<regex>^(?:mc|mudcast)(?:\s+(.*\S))?\s*$</regex>
+				<regex>(?i)^(?:mc|mudcast)(?:\s+(.*\S))?\s*$</regex>
 			</Alias>
 		</AliasGroup>
 	</AliasPackage>
@@ -77,12 +77,14 @@
 --   * Honest capability reporting: verified_mud = false, privacy_mode = &#34;heuristic&#34;,
 --     delay_enforced = false, profiles = [&#34;basic&#34;].
 --   * Privacy filtering runs locally before buffering or transmission.
---   * Panic immediately wipes the local unsent queue, enters blackout, and sends a
---     CodePanic (&#34;p&#34;) frame to purge the hub&#39;s unpublished delay ring [t_pub, t_now].
+--   * Nothing is sent until the player reviews a preview and types &#39;mc confirm&#39;.
+--     GMCP, character name, clips, and VOD are all off by default.
+--   * Panic immediately stops local capture and sends a CodePanic (&#34;p&#34;) frame. The
+--     purge is reported only after the hub acknowledges that exact batch.
 
 mudcast = mudcast or {}
 
-mudcast.version = &#34;0.2.0&#34;
+mudcast.version = &#34;0.3.0&#34;
 mudcast.protocol = &#34;mcsp/0.2&#34;
 
 -- User-configurable defaults (preserved across reloads)
@@ -91,17 +93,24 @@ if mudcast.delay_sec == nil then mudcast.delay_sec = 30 end
 mudcast.privacy_mode = &#34;heuristic&#34; -- Client-side capture is always heuristic
 if mudcast.mask == nil then mudcast.mask = &#34;none&#34; end
 if mudcast.batch_interval_ms == nil then mudcast.batch_interval_ms = 250 end
-if mudcast.allow_clips == nil then mudcast.allow_clips = true end
+if mudcast.allow_clips == nil then mudcast.allow_clips = false end
 if mudcast.allow_vod == nil then mudcast.allow_vod = false end
+if mudcast.share_gmcp == nil then mudcast.share_gmcp = false end
+if mudcast.character == nil then mudcast.character = &#34;&#34; end -- public name, never auto-filled
 if mudcast.include_party_chat == nil then mudcast.include_party_chat = false end
 if mudcast.title == nil then mudcast.title = &#34;&#34; end
 
 -- Heuristic privacy filter patterns (matched against lowercased plain line).
 -- Users may extend these tables in their own Mudlet scripts.
-mudcast.privacy_patterns = mudcast.privacy_patterns or {
+local DEFAULT_PRIVACY_PATTERNS = {
   -- Private tells, whispers, pages, telepathy
   &#34;tells you&#34;,
+  &#34;tells your &#34;,
   &#34;tell you&#34;,
+  &#34;tell from&#34;,
+  &#34;sends you a tell&#34;,
+  &#34;send you a tell&#34;,
+  &#34;receive a tell&#34;,
   &#34;^you tell &#34;,
   &#34;whispers to you&#34;,
   &#34;whispers:&#34;,
@@ -116,7 +125,10 @@ mudcast.privacy_patterns = mudcast.privacy_patterns or {
   &#34;%[tell%]&#34;,
   -- Password, passphrase, email, and credential prompts
   &#34;password:&#34;,
-  &#34;passphrase:&#34;,
+  &#34;password%s*%?&#34;,
+  &#34;password%s*&gt;&#34;,
+  &#34;type your password&#34;,
+  &#34;passphrase&#34;,
   &#34;enter your password&#34;,
   &#34;enter password&#34;,
   &#34;new password&#34;,
@@ -128,14 +140,44 @@ mudcast.privacy_patterns = mudcast.privacy_patterns or {
   &#34;mc_ingest_&#34;,
   &#34;email address:&#34;,
   &#34;e%-mail:&#34;,
+  &#34;email%s*[:%?]%s*$&#34;,
+  &#34;e%-mail%s*[:%?]%s*$&#34;,
+  &#34;passcode&#34;,
+  &#34;%f[%a]pin%s*[:%?]%s*$&#34;,
+  &#34;whispers&#34;,
+  &#34;you reply&#34;,
+  &#34;replies to you&#34;,
+  -- Outgoing private forms + non-English tell/whisper forms (mirrors cmd/mudcast heuristic)
+  &#34;you whisper&#34;,
+  &#34;you message&#34;,
+  &#34;you send &#34;,
+  &#34;du sagst&#34;,
+  &#34;sagt dir&#34;,
+  &#34;flüstert dir&#34;,
+  &#34;te dice&#34;,
+  &#34;te dit&#34;,
+  &#34;ti dice&#34;,
+  &#34;le dices&#34;,
+  &#34;le dici&#34;,
+  &#34;chuchote&#34;,
+  &#34;susurra&#34;,
+  &#34;sussurra&#34;,
 }
 
 -- Party / group chat patterns (excluded by default per MCSP v0.2 section 4.6).
-mudcast.party_chat_patterns = mudcast.party_chat_patterns or {
+local DEFAULT_PARTY_PATTERNS = {
   &#34;tells the group&#34;,
   &#34;^you tell the group&#34;,
   &#34;tells the party&#34;,
   &#34;^you tell the party&#34;,
+  &#34;tell the group&#34;,
+  &#34;tell the party&#34;,
+  &#34;says to the group&#34;,
+  &#34;says to the party&#34;,
+  &#34;group says&#34;,
+  &#34;party says&#34;,
+  &#34;^group:&#34;,
+  &#34;^party:&#34;,
   &#34;%(group%)&#34;,
   &#34;%[group%]&#34;,
   &#34;%(party%)&#34;,
@@ -143,40 +185,76 @@ mudcast.party_chat_patterns = mudcast.party_chat_patterns or {
   &#34;^%(gtell%)&#34;,
   &#34;^%[gtell%]&#34;,
   &#34;gsays&#34;,
+  &#34;tells the clan&#34;,
+  &#34;tells the guild&#34;,
+  &#34;%[clan%]&#34;,
+  &#34;%[guild%]&#34;,
+  &#34;%(clan%)&#34;,
+  &#34;%(guild%)&#34;,
+  &#34;%[raid%]&#34;,
+  &#34;%(raid%)&#34;,
+  &#34;clan says&#34;,
+  &#34;guild says&#34;,
+  &#34;raid says&#34;,
+  &#34;gtell&#34;,
+  &#34;says? to the raid&#34;,
+  &#34;say to the group&#34;,
+  &#34;say to the party&#34;,
+  &#34;tells the raid&#34;,
+  &#34;^clan:&#34;,
+  &#34;^guild:&#34;,
+  &#34;^raid:&#34;,
+  &#34;party:&#34;, &#34;group:&#34;, &#34;party—&#34;, &#34;group—&#34;,
+  &#34;%[fellowship%]&#34;, &#34;%(fellowship%)&#34;, &#34;^fellowship:&#34;, &#34;fellowship—&#34;,
+  &#34;%[cohort%]&#34;, &#34;%(cohort%)&#34;, &#34;^cohort:&#34;, &#34;cohort—&#34;,
+  &#34;%[alliance%]&#34;, &#34;%(alliance%)&#34;, &#34;^alliance:&#34;, &#34;alliance—&#34;,
+  &#34;%[company%]&#34;, &#34;%(company%)&#34;, &#34;^company:&#34;, &#34;company—&#34;,
+  &#34;%[squad%]&#34;, &#34;%(squad%)&#34;, &#34;^squad:&#34;, &#34;squad—&#34;,
+  &#34;%[team%]&#34;, &#34;%(team%)&#34;, &#34;^team:&#34;, &#34;team—&#34;,
 }
+
+-- An upgrade in a running profile keeps the old table, so add missing defaults.
+local function withDefaults(list, defaults)
+  local seen = {}
+  for _, p in ipairs(list) do seen[p] = true end
+  for _, p in ipairs(defaults) do
+    if not seen[p] then list[#list + 1] = p end
+  end
+  return list
+end
+mudcast.party_chat_patterns = withDefaults(mudcast.party_chat_patterns or {}, DEFAULT_PARTY_PATTERNS)
+mudcast.privacy_patterns = withDefaults(mudcast.privacy_patterns or {}, DEFAULT_PRIVACY_PATTERNS)
 
 local MAX_FRAME_BYTES = 32 * 1024
 local MAX_QUEUE_FRAMES = 500
 local MAX_BATCH_RETRIES = 3
+local MAX_PANIC_TRIES = 5
+local ACK_TIMEOUT_SEC = 8
+local STOP_TIMEOUT_SEC = 10
+local MAX_CONTINUATION_LINES = 5
+
+-- Only these GMCP fields ever leave the client (and only after &#39;mc gmcp on&#39;).
+local GMCP_FIELDS = {
+  [&#34;Char.Vitals&#34;] = { &#34;hp&#34;, &#34;maxhp&#34;, &#34;max_hp&#34;, &#34;mp&#34;, &#34;maxmp&#34;, &#34;mana&#34;, &#34;maxmana&#34;, &#34;max_mana&#34;,
+    &#34;mv&#34;, &#34;maxmv&#34;, &#34;max_mv&#34;, &#34;move&#34;, &#34;maxmove&#34;, &#34;moves&#34;, &#34;maxmoves&#34;, &#34;sp&#34;, &#34;maxsp&#34;, &#34;ep&#34;, &#34;maxep&#34; },
+  [&#34;Char.Status&#34;] = { &#34;level&#34;, &#34;class&#34;, &#34;race&#34;, &#34;position&#34; },
+  [&#34;Room.Info&#34;] = { &#34;num&#34;, &#34;vnum&#34;, &#34;name&#34;, &#34;zone&#34;, &#34;area&#34;, &#34;environment&#34;, &#34;terrain&#34;, &#34;exits&#34; },
+}
 
 -- Internal runtime state (preserved across hot reloads if already initialized)
 mudcast._state = mudcast._state or {
   status = &#34;stopped&#34;, -- &#34;stopped&#34; | &#34;pairing&#34; | &#34;live&#34;
-  device_code = nil,
-  user_code = nil,
-  verify_url = nil,
   pair_expires_at = 0,
   pair_interval = 2,
-  pair_timer_id = nil,
-  access_token = nil,
-  broadcaster = nil,
-  stream_id = nil,
-  session_id = nil,
-  watch_url = nil,
   effective_delay_sec = 0,
   seq = 0,
   batch_seq = 0,
   last_frame_ms = 0,
   hello_acked = false,
   queue = {},
-  in_flight = nil,
-  flush_timer_id = nil,
   handlers = {},
-  last_pair_url = nil,
-  last_clip_url = nil,
   mud = &#34;&#34;,
   mud_name = &#34;&#34;,
-  character = &#34;&#34;,
   frames_sent = 0,
   lines_filtered = 0,
   pending_stop = false,
@@ -189,26 +267,18 @@ local state = mudcast._state
 --------------------------------------------------------------------------------
 
 local function escCecho(s)
-  return tostring(s or &#34;&#34;):gsub(&#34;&lt;&#34;, &#34;&#34;):gsub(&#34;&gt;&#34;, &#34;&#34;)
+  return (tostring(s or &#34;&#34;):gsub(&#34;&lt;&#34;, &#34;&#34;):gsub(&#34;&gt;&#34;, &#34;&#34;))
 end
 
-local function info(msg)
+local function say(color, msg)
   if type(cecho) == &#34;function&#34; then
-    cecho(&#34;\n&lt;ansi_white&gt;[ MUDcast ] &#34; .. escCecho(msg) .. &#34;&lt;reset&gt;\n&#34;)
+    cecho(&#34;\n&lt;&#34; .. color .. &#34;&gt;[ MUDcast ] &#34; .. escCecho(msg) .. &#34;&lt;reset&gt;\n&#34;)
   end
 end
 
-local function warn(msg)
-  if type(cecho) == &#34;function&#34; then
-    cecho(&#34;\n&lt;yellow&gt;[ MUDcast ] &#34; .. escCecho(msg) .. &#34;&lt;reset&gt;\n&#34;)
-  end
-end
-
-local function errMsg(msg)
-  if type(cecho) == &#34;function&#34; then
-    cecho(&#34;\n&lt;red&gt;[ MUDcast ] &#34; .. escCecho(msg) .. &#34;&lt;reset&gt;\n&#34;)
-  end
-end
+local function info(msg) say(&#34;ansi_white&#34;, msg) end
+local function warn(msg) say(&#34;yellow&#34;, msg) end
+local function errMsg(msg) say(&#34;red&#34;, msg) end
 
 local function nowMs()
   if type(getEpoch) == &#34;function&#34; then
@@ -231,31 +301,46 @@ local function trim(s)
   return tostring(s or &#34;&#34;):match(&#34;^%s*(.-)%s*$&#34;)
 end
 
---- Validate a hub base URL (strictly http:// or https://, no whitespace/control chars).
+--- Parse an http(s) URL. Plaintext http is accepted for loopback hosts only.
+local function checkUrl(u)
+  if u == &#34;&#34; or u:find(&#34;[%c%s\\]&#34;) then
+    return false
+  end
+  local scheme, rest = u:match(&#34;^(https?)://(.+)$&#34;)
+  if not scheme then
+    return false
+  end
+  local authority = rest:match(&#34;^([^/?#]*)&#34;)
+  if authority == &#34;&#34; or authority:find(&#34;@&#34;, 1, true) then
+    return false
+  end
+  local host, port = authority:match(&#34;^%[([%x:%.]+)%](.*)$&#34;)
+  if not host then
+    host, port = authority:match(&#34;^([^:%[%]]+)(.*)$&#34;)
+  end
+  if not host or (port ~= &#34;&#34; and not port:match(&#34;^:%d+$&#34;)) then
+    return false
+  end
+  host = host:lower()
+  local loopback = host == &#34;localhost&#34; or host == &#34;::1&#34; or host:match(&#34;^127%.%d+%.%d+%.%d+$&#34;) ~= nil
+  return scheme == &#34;https&#34; or loopback
+end
+
+--- Validate a hub base URL (https://, or http:// for loopback development only).
 function mudcast.validateHubUrl(raw)
   local u = trim(raw)
   if u == &#34;&#34; then
     return nil, &#34;Hub URL cannot be empty.&#34;
   end
-  if u:find(&#34;[%c%s]&#34;) then
-    return nil, &#34;Hub URL cannot contain spaces or control characters.&#34;
+  if not checkUrl(u) or u:find(&#34;[?#]&#34;) then
+    return nil, &#34;Hub URL must be https:// (http:// only for localhost or 127.0.0.1), without credentials, query, or spaces.&#34;
   end
-  local scheme, rest = u:match(&#34;^(https?)://(.+)$&#34;)
-  if not scheme or not rest or rest == &#34;&#34; or rest:sub(1, 1) == &#34;/&#34; then
-    return nil, &#34;Hub URL must start with https:// or http:// (e.g. https://mudcast.org).&#34;
-  end
-  u = u:gsub(&#34;/+$&#34;, &#34;&#34;)
-  return u, nil
+  return (u:gsub(&#34;/+$&#34;, &#34;&#34;)), nil
 end
 
 --- Check whether a URL returned by a hub is safe to pass to openUrl().
 function mudcast.isSafeWebUrl(raw)
-  local u = trim(raw)
-  if u == &#34;&#34; or u:find(&#34;[%c%s]&#34;) then
-    return false
-  end
-  local scheme, rest = u:match(&#34;^(https?)://(.+)$&#34;)
-  return scheme ~= nil and rest ~= nil and rest ~= &#34;&#34; and rest:sub(1, 1) ~= &#34;/&#34;
+  return checkUrl(trim(raw))
 end
 
 local function jsonEncode(tbl)
@@ -284,10 +369,17 @@ local function killTimerSafe(id)
   end
 end
 
+local function after(sec, fn)
+  if type(tempTimer) == &#34;function&#34; then
+    return tempTimer(sec, fn)
+  end
+end
+
 local function newSessionId()
   return string.format(&#34;mudlet-%d-%06d&#34;, os.time(), math.random(0, 999999))
 end
 
+-- Deliberately reads no profile or character name.
 local function resolveConnectionMeta()
   local host, port = &#34;&#34;, nil
   if type(getConnectionInfo) == &#34;function&#34; then
@@ -306,42 +398,37 @@ local function resolveConnectionMeta()
     mud = &#34;unknown-mud&#34;
   end
 
-  local mudName = host ~= &#34;&#34; and host or &#34;Unknown MUD&#34;
-
-  local charName = &#34;&#34;
-  if type(gmcp) == &#34;table&#34; and type(gmcp.Char) == &#34;table&#34; then
-    if type(gmcp.Char.Status) == &#34;table&#34; and type(gmcp.Char.Status.name) == &#34;string&#34; then
-      charName = gmcp.Char.Status.name
-    elseif type(gmcp.Char.Base) == &#34;table&#34; and type(gmcp.Char.Base.name) == &#34;string&#34; then
-      charName = gmcp.Char.Base.name
-    end
-  end
-  if charName == &#34;&#34; and type(getProfileName) == &#34;function&#34; then
-    local ok, prof = pcall(getProfileName)
-    if ok and type(prof) == &#34;string&#34; then
-      charName = prof
-    end
-  end
-
-  return mud, mudName, charName
+  return mud, host ~= &#34;&#34; and host or &#34;Unknown MUD&#34;
 end
 
 --------------------------------------------------------------------------------
 -- ANSI SGR Reconstruction &amp; Control Sequence Sanitization
 --------------------------------------------------------------------------------
 
---- Strip OSC (including OSC 52), DCS, APC, PM, and non-SGR CSI control sequences.
+--- Strip OSC (including OSC 52), DCS, APC, PM, non-SGR CSI, and other controls.
 function mudcast.stripUnsafeEscapes(s)
   if type(s) ~= &#34;string&#34; or s == &#34;&#34; then
     return &#34;&#34;
   end
   -- OSC: ESC ] ... BEL or ESC \
-  s = s:gsub(&#34;\27%].-\7&#34;, &#34;&#34;)
-  s = s:gsub(&#34;\27%].-\27\\&#34;, &#34;&#34;)
+  s = s:gsub(&#34;\27%][^\7\27]*\7&#34;, &#34;&#34;)
+  s = s:gsub(&#34;\27%][^\7\27]*\27\\&#34;, &#34;&#34;)
   -- DCS / APC / PM / SOS: ESC [P_^X] ... ESC \
   s = s:gsub(&#34;\27[P_%^X].-\27\\&#34;, &#34;&#34;)
-  -- Non-SGR CSI: ESC [ params final (where final is not &#39;m&#39;)
-  s = s:gsub(&#34;\27%[[0-9;:%?]*([%z\1-\108\110-\127])&#34;, &#34;&#34;)
+  -- Unterminated string sequences swallow the rest of the line.
+  s = s:gsub(&#34;\27[%]P_%^X].*$&#34;, &#34;&#34;)
+  -- CSI: keep SGR only.
+  s = s:gsub(&#34;\27%[([0-?]*)([ -/]*)([@-~])&#34;, function(params, inter, final)
+    if final == &#34;m&#34; and inter == &#34;&#34; and params:match(&#34;^[%d;:]*$&#34;) then
+      return &#34;\27[&#34; .. params .. &#34;m&#34;
+    end
+    return &#34;&#34;
+  end)
+  -- Stray ESC, other C0 controls (tab, CR, LF kept), and UTF-8 encoded C1.
+  s = s:gsub(&#34;\27([^%[])&#34;, &#34;%1&#34;)
+  s = s:gsub(&#34;\27$&#34;, &#34;&#34;)
+  s = s:gsub(&#34;[%z\1-\8\11\12\14-\26\28-\31\127]&#34;, &#34;&#34;)
+  s = s:gsub(&#34;\194[\128-\159]&#34;, &#34;&#34;)
   return s
 end
 
@@ -387,7 +474,7 @@ function mudcast.isPrivateLine(plainLine)
   if type(plainLine) ~= &#34;string&#34; or plainLine == &#34;&#34; then
     return false
   end
-  local lower = plainLine:lower()
+  local lower = plainLine:lower():gsub(&#34;%s+&#34;, &#34; &#34;)
   for _, pat in ipairs(mudcast.privacy_patterns) do
     if lower:find(pat) then
       return true
@@ -428,13 +515,23 @@ function mudcast.captureCurrentLine()
     end
   end
 
-  ansi = mudcast.stripUnsafeEscapes(ansi)
-  return plain, ansi
+  return plain, mudcast.stripUnsafeEscapes(ansi)
 end
 
 --------------------------------------------------------------------------------
 -- Frame Queueing &amp; Batch Ingest (/v1/ingest/batch)
+--
+-- Ordering invariant: at most one normal batch is in flight, so controls can never
+-- overtake older data. Only panic bypasses it, with a higher seq, so the hub
+-- discards any older batch that arrives afterwards. Nothing else is posted while
+-- a panic is unresolved, otherwise the hub could deduplicate the panic itself.
 --------------------------------------------------------------------------------
+
+local scheduleStopTimeout, resetSessionState, batchFailed
+
+local function panicUnresolved()
+  return state.panic ~= nil and state.panic.status ~= &#34;confirmed&#34;
+end
 
 local function buildHello()
   local cols, rows = 80, 28
@@ -445,18 +542,20 @@ local function buildHello()
     end
   end
 
+  local consent = state.consent or {}
+  local title = consent.title or &#34;&#34;
   return {
     type = &#34;hello&#34;,
     protocol = mudcast.protocol,
     meta = {
       stream_id = state.stream_id,
       session_id = state.session_id,
-      title = mudcast.title ~= &#34;&#34; and mudcast.title or (state.mud_name .. &#34; (Mudlet)&#34;),
+      title = title ~= &#34;&#34; and title or (state.mud_name .. &#34; (Mudlet)&#34;),
       mud = state.mud,
       mud_name = state.mud_name,
       broadcaster = state.broadcaster or &#34;&#34;,
       broadcaster_type = &#34;human&#34;,
-      character = state.character,
+      character = consent.character or &#34;&#34;,
       capabilities = {
         verified_mud = false,
         privacy_mode = &#34;heuristic&#34;,
@@ -464,102 +563,79 @@ local function buildHello()
         profiles = { &#34;basic&#34; },
       },
       retention = {
-        allow_clips = mudcast.allow_clips == true,
-        allow_vod = mudcast.allow_vod == true,
+        allow_clips = consent.allow_clips == true,
+        allow_vod = consent.allow_vod == true,
       },
       term = {
         cols = cols,
         rows = rows,
         source_encoding = &#34;utf-8&#34;,
       },
-      delay_sec = math.max(0, math.floor(tonumber(mudcast.delay_sec) or 30)),
+      delay_sec = state.effective_delay_sec,
     },
   }
 end
 
-function mudcast._enqueueFrame(code, data)
-  if state.status ~= &#34;live&#34; then
-    return false
-  end
-
+local function addFrame(code, data)
   local t = nowMs()
   local dt = 0
   if state.last_frame_ms &gt; 0 then
-    dt = t - state.last_frame_ms
-    if dt &lt; 0 then dt = 0 end
+    dt = math.max(0, t - state.last_frame_ms)
   end
   state.last_frame_ms = t
   state.seq = state.seq + 1
+  return { seq = state.seq, dt_ms = dt, code = code, data = data }
+end
 
-  -- Enforce 32 KB frame payload cap for output strings
+function mudcast._enqueueFrame(code, data)
+  if state.status ~= &#34;live&#34; or panicUnresolved() then
+    return false
+  end
+
+  -- Enforce 32 KB frame payload cap, cutting on a UTF-8 boundary.
   if code == &#34;o&#34; and type(data) == &#34;string&#34; and #data &gt; MAX_FRAME_BYTES - 64 then
-    data = data:sub(1, MAX_FRAME_BYTES - 64) .. &#34;\27[0m\r\n&#34;
+    local cut = MAX_FRAME_BYTES - 64
+    while cut &gt; 0 and (data:byte(cut + 1) or 0) &gt;= 128 and (data:byte(cut + 1) or 0) &lt; 192 do
+      cut = cut - 1
+    end
+    data = mudcast.stripUnsafeEscapes(data:sub(1, cut)) .. &#34;\27[0m\r\n&#34;
   end
 
+  -- On overflow drop the oldest content frame, never a control frame.
   if #state.queue &gt;= MAX_QUEUE_FRAMES then
-    table.remove(state.queue, 1)
+    for i, f in ipairs(state.queue) do
+      if f.code == &#34;o&#34; or f.code == &#34;g&#34; then
+        table.remove(state.queue, i)
+        state.frames_dropped = (state.frames_dropped or 0) + 1
+        break
+      end
+    end
   end
 
-  state.queue[#state.queue + 1] = {
-    seq = state.seq,
-    dt_ms = dt,
-    code = code,
-    data = data,
-  }
+  state.queue[#state.queue + 1] = addFrame(code, data)
   return true
 end
 
-local function scheduleFlushTimer()
-  killTimerSafe(state.flush_timer_id)
-  state.flush_timer_id = nil
-  if state.status ~= &#34;live&#34; then
-    return
+local function enqueueStatus(extra)
+  local data = { mask = mudcast.mask, delay_sec = state.effective_delay_sec }
+  for k, v in pairs(extra or {}) do
+    data[k] = v
   end
-  local sec = math.max(0.05, (tonumber(mudcast.batch_interval_ms) or 250) / 1000)
-  if type(tempTimer) == &#34;function&#34; then
-    state.flush_timer_id = tempTimer(sec, function()
-      state.flush_timer_id = nil
-      mudcast.flush(false)
-      if state.status == &#34;live&#34; then
-        scheduleFlushTimer()
-      end
-    end)
-  end
+  return mudcast._enqueueFrame(&#34;s&#34;, data)
 end
 
-local function postBatchPayload(batchObj)
-  local url = mudcast.hub_url .. &#34;/v1/ingest/batch&#34;
-  local headers = {
-    [&#34;Content-Type&#34;] = &#34;application/json&#34;,
-  }
+local function postJson(path, obj)
+  local headers = { [&#34;Content-Type&#34;] = &#34;application/json&#34; }
   if state.access_token and state.access_token ~= &#34;&#34; then
     headers[&#34;Authorization&#34;] = &#34;Bearer &#34; .. state.access_token
   end
-  local body = jsonEncode(batchObj)
-  postHTTP(body, url, headers)
+  postHTTP(jsonEncode(obj), (state.session_hub or mudcast.hub_url) .. path, headers)
 end
 
-function mudcast.flush(immediate)
-  if state.status ~= &#34;live&#34; and not state.pending_stop then
-    return
-  end
-  if state.in_flight ~= nil and not immediate then
-    return
-  end
-  if #state.queue == 0 and state.hello_acked then
-    return
-  end
-
-  local frames = state.queue
-  state.queue = {}
-
-  -- Ensure frames is always a non-empty JSON array when serializing with yajl.
-  local includeHello = not state.hello_acked
+local function newBatch(frames, includeHello, tag)
   state.batch_seq = state.batch_seq + 1
-  local batchId = string.format(&#34;%s-%d&#34;, state.session_id, state.batch_seq)
-
   local req = {
-    batch_id = batchId,
+    batch_id = string.format(&#34;%s-%s%d&#34;, state.session_id, tag or &#34;&#34;, state.batch_seq),
     stream_id = state.stream_id,
     session_id = state.session_id,
   }
@@ -569,32 +645,163 @@ function mudcast.flush(immediate)
   if #frames &gt; 0 then
     req.frames = frames
   end
+  return req
+end
 
-  state.in_flight = {
-    batch_id = batchId,
-    req = req,
+local function sendInFlight(inflight)
+  inflight.attempt = inflight.attempt + 1
+  inflight.waiting = true
+  local attempt = inflight.attempt
+  postJson(&#34;/v1/ingest/batch&#34;, inflight.req)
+  after(ACK_TIMEOUT_SEC, function()
+    if state.in_flight == inflight and inflight.attempt == attempt then
+      batchFailed(&#34;no acknowledgement&#34;)
+    end
+  end)
+end
+
+batchFailed = function(reason)
+  local inflight = state.in_flight
+  if not inflight or not inflight.waiting then
+    return
+  end
+  inflight.waiting = false
+  if inflight.retries &lt; MAX_BATCH_RETRIES then
+    inflight.retries = inflight.retries + 1
+    after(0.5 * inflight.retries, function()
+      if state.status == &#34;live&#34; and state.in_flight == inflight then
+        sendInFlight(inflight)
+      end
+    end)
+    return
+  end
+
+  state.in_flight = nil
+  if state.pending_stop then
+    resetSessionState()
+    warn(&#34;Stopped locally. The hub did NOT confirm the stop (&#34; .. reason .. &#34;). Buffered text may still publish.&#34;)
+    return
+  end
+  -- Fail closed: an undelivered control (mask, delay) must not be followed by data.
+  mudcast.mask = &#34;blackout&#34;
+  state.queue = {}
+  errMsg(&#34;Delivery failed (&#34; .. reason .. &#34;). Capture is now blacked out. Earlier buffered text may still publish. Use &#39;mc panic&#39; to purge, &#39;mc unmask&#39; to resume, or &#39;mc stop&#39;.&#34;)
+end
+
+function mudcast.flush()
+  if state.status ~= &#34;live&#34; or panicUnresolved() or state.in_flight ~= nil then
+    return
+  end
+  if #state.queue == 0 then
+    return
+  end
+
+  local frames = state.queue
+  state.queue = {}
+  local includeHello = not state.hello_acked
+  local inflight = {
+    req = newBatch(frames, includeHello),
     frame_count = #frames,
+    hello = includeHello,
     retries = 0,
+    attempt = 0,
   }
+  inflight.batch_id = inflight.req.batch_id
+  for _, f in ipairs(frames) do
+    if f.code == &#34;x&#34; then
+      inflight.exit = true
+    end
+  end
+  state.in_flight = inflight
+  sendInFlight(inflight)
+end
 
-  postBatchPayload(req)
+local function scheduleFlushTimer()
+  killTimerSafe(state.flush_timer_id)
+  state.flush_timer_id = nil
+  if state.status ~= &#34;live&#34; then
+    return
+  end
+  local sec = math.max(0.05, (tonumber(mudcast.batch_interval_ms) or 250) / 1000)
+  state.flush_timer_id = after(sec, function()
+    state.flush_timer_id = nil
+    mudcast.flush()
+    if state.status == &#34;live&#34; then
+      scheduleFlushTimer()
+    end
+  end)
+end
+
+local function sendExit()
+  mudcast._enqueueFrame(&#34;x&#34;, { reason = &#34;stopped&#34; })
+  mudcast.flush()
+  scheduleStopTimeout()
+end
+
+scheduleStopTimeout = function()
+  local session = state.session_id
+  after(STOP_TIMEOUT_SEC, function()
+    if state.pending_stop and state.session_id == session and not panicUnresolved() then
+      resetSessionState()
+      warn(&#34;Stopped locally. The hub did NOT confirm the stop.&#34;)
+    end
+  end)
+end
+
+local function sendPanic()
+  local p = state.panic
+  p.tries = p.tries + 1
+  local try = p.tries
+  -- A fresh batch ID and seq per attempt makes &#34;accepted &gt;= 1&#34; unambiguous.
+  local frame = addFrame(&#34;p&#34;, { reason = &#34;user_panic&#34; })
+  local req = newBatch({ frame }, not state.hello_acked or try &gt; 1, &#34;p&#34;)
+  p.ids[req.batch_id] = true
+  postJson(&#34;/v1/ingest/batch&#34;, req)
+  after(math.min(2 ^ try, ACK_TIMEOUT_SEC), function()
+    if state.panic ~= p or p.status ~= &#34;requested&#34; or p.tries ~= try then
+      return
+    end
+    if try &lt; MAX_PANIC_TRIES then
+      sendPanic()
+    else
+      p.status = &#34;unconfirmed&#34;
+      errMsg(&#34;PANIC NOT CONFIRMED. Earlier buffered text may still publish. Local capture stays off. Run &#39;mc panic&#39; to retry.&#34;)
+    end
+  end)
 end
 
 --------------------------------------------------------------------------------
 -- Capture Hooks: Lines &amp; GMCP
 --------------------------------------------------------------------------------
 
+local function capturing()
+  return state.status == &#34;live&#34; and not state.pending_stop
+    and mudcast.mask ~= &#34;blackout&#34; and not panicUnresolved()
+end
+
+-- A private message that opens a quote without closing it is assumed to wrap.
+local function opensQuote(plain)
+  local q = plain:match(&#34;[,:]?%s([&#39;\&#34;])&#34;)
+  return q ~= nil and not plain:match(q .. &#34;[%.%!%?]?%s*$&#34;)
+end
+
 --- Called by the catch-all Mudlet trigger on every incoming line.
 function mudcast.onLine()
-  if state.status ~= &#34;live&#34; then
-    return
-  end
-  if mudcast.mask == &#34;blackout&#34; then
+  if not capturing() then
     return
   end
 
   local plain, ansi = mudcast.captureCurrentLine()
+  if (state.private_lines_left or 0) &gt; 0 then
+    state.private_lines_left = state.private_lines_left - 1
+    if plain:match(&#34;[&#39;\&#34;][%.%!%?]?%s*$&#34;) then
+      state.private_lines_left = 0
+    end
+    state.lines_filtered = state.lines_filtered + 1
+    return
+  end
   if mudcast.isPrivateLine(plain) then
+    state.private_lines_left = opensQuote(plain) and MAX_CONTINUATION_LINES or 0
     state.lines_filtered = state.lines_filtered + 1
     return
   end
@@ -604,36 +811,31 @@ end
 
 --- Called by anonymous GMCP event handlers for standard packages.
 function mudcast._onGmcp(pkg)
-  if state.status ~= &#34;live&#34; then
+  if not capturing() or not (state.consent and state.consent.share_gmcp) then
     return
   end
-  if mudcast.mask == &#34;blackout&#34; then
+  if mudcast.mask == &#34;map&#34; and pkg:sub(1, 5) == &#34;Room.&#34; then
     return
   end
-  if mudcast.mask == &#34;map&#34; and (pkg == &#34;Room.Info&#34; or pkg:sub(1, 5) == &#34;Room.&#34;) then
-    return
-  end
-  if type(gmcp) ~= &#34;table&#34; then
-    return
-  end
-
+  local allowed = GMCP_FIELDS[pkg]
   local section, sub = pkg:match(&#34;^([^%.]+)%.(.+)$&#34;)
-  if not section or not sub then
+  if not allowed or type(gmcp) ~= &#34;table&#34; or type(gmcp[section]) ~= &#34;table&#34; then
     return
   end
-  local secTbl = gmcp[section]
-  if type(secTbl) ~= &#34;table&#34; then
+  local payload = gmcp[section][sub]
+  if type(payload) ~= &#34;table&#34; then
     return
   end
-  local payload = secTbl[sub]
-  if payload == nil then
-    return
+  local out, any = {}, false
+  for _, key in ipairs(allowed) do
+    if payload[key] ~= nil then
+      out[key] = payload[key]
+      any = true
+    end
   end
-
-  mudcast._enqueueFrame(&#34;g&#34;, {
-    pkg = pkg,
-    data = payload,
-  })
+  if any then
+    mudcast._enqueueFrame(&#34;g&#34;, { pkg = pkg, data = out })
+  end
 end
 
 --------------------------------------------------------------------------------
@@ -650,15 +852,29 @@ local function clearPairingState()
   state.pair_interval = 2
 end
 
-local function resetSessionState()
+resetSessionState = function()
+  -- Keep a finished session in memory so &#39;mc panic&#39; can still purge its delay ring.
+  if state.status == &#34;live&#34; and state.session_id and (state.effective_delay_sec or 0) &gt; 0 then
+    state.previous = {
+      stream_id = state.stream_id, session_id = state.session_id,
+      access_token = state.access_token, broadcaster = state.broadcaster,
+      session_hub = state.session_hub, mud = state.mud, mud_name = state.mud_name,
+      consent = state.consent, seq = state.seq, batch_seq = state.batch_seq,
+      last_frame_ms = state.last_frame_ms,
+      hello_acked = state.hello_acked, effective_delay_sec = state.effective_delay_sec,
+    }
+  end
   clearPairingState()
   killTimerSafe(state.flush_timer_id)
   state.flush_timer_id = nil
   state.status = &#34;stopped&#34;
+  state.confirm = nil
+  state.consent = nil
   state.access_token = nil
   state.broadcaster = nil
   state.stream_id = nil
   state.session_id = nil
+  state.session_hub = nil
   state.watch_url = nil
   state.effective_delay_sec = 0
   state.seq = 0
@@ -667,7 +883,11 @@ local function resetSessionState()
   state.hello_acked = false
   state.queue = {}
   state.in_flight = nil
+  state.panic = nil
+  state.clip_pending = false
+  state.private_lines_left = 0
   state.frames_sent = 0
+  state.frames_dropped = 0
   state.lines_filtered = 0
   state.pending_stop = false
   mudcast.mask = &#34;none&#34;
@@ -679,15 +899,13 @@ function mudcast._pollDeviceToken()
     return
   end
   if os.time() &gt;= state.pair_expires_at then
-    clearPairingState()
-    state.status = &#34;stopped&#34;
+    resetSessionState()
     warn(&#34;Pairing code expired. Run &#39;mc live&#39; to try again.&#34;)
     return
   end
 
-  local url = mudcast.hub_url .. &#34;/v1/device/token&#34;
-  local body = jsonEncode({ device_code = state.device_code })
-  postHTTP(body, url, { [&#34;Content-Type&#34;] = &#34;application/json&#34; })
+  postHTTP(jsonEncode({ device_code = state.device_code }), mudcast.hub_url .. &#34;/v1/device/token&#34;,
+    { [&#34;Content-Type&#34;] = &#34;application/json&#34; })
 end
 
 local function scheduleNextPoll()
@@ -695,9 +913,16 @@ local function scheduleNextPoll()
     return
   end
   killTimerSafe(state.pair_timer_id)
-  local delay = math.max(1, tonumber(state.pair_interval) or 2)
-  if type(tempTimer) == &#34;function&#34; then
-    state.pair_timer_id = tempTimer(delay, mudcast._pollDeviceToken)
+  state.pair_timer_id = after(math.max(1, tonumber(state.pair_interval) or 2), mudcast._pollDeviceToken)
+end
+
+local function showLink(label, url, field, hint)
+  if mudcast.isSafeWebUrl(url) and type(cechoLink) == &#34;function&#34; then
+    state[field] = url
+    cecho(&#34;&lt;ansi_white&gt;[ MUDcast ] &#34; .. label .. &#34;: &lt;reset&gt;&#34;)
+    cechoLink(&#34;&lt;cyan&gt;&#34; .. escCecho(url) .. &#34;&lt;reset&gt;\n&#34;, &#34;openUrl(mudcast._state.&#34; .. field .. &#34;)&#34;, hint, true)
+  else
+    info(label .. &#34;: &#34; .. tostring(url))
   end
 end
 
@@ -708,14 +933,20 @@ local function startBroadcastSession(tokenResp)
   state.broadcaster = tokenResp.broadcaster or &#34;&#34;
   state.stream_id = tokenResp.stream_id
   state.session_id = newSessionId()
-  state.effective_delay_sec = math.max(0, math.floor(tonumber(mudcast.delay_sec) or 30))
+  state.session_hub = mudcast.hub_url
+  state.effective_delay_sec = state.consent.delay_sec
   state.seq = 0
   state.batch_seq = 0
   state.last_frame_ms = nowMs()
   state.hello_acked = false
   state.queue = {}
   state.in_flight = nil
+  state.panic = nil
+  state.previous = nil
+  state.clip_pending = false
+  state.private_lines_left = 0
   state.frames_sent = 0
+  state.frames_dropped = 0
   state.lines_filtered = 0
   state.pending_stop = false
   mudcast.mask = &#34;none&#34;
@@ -723,25 +954,15 @@ local function startBroadcastSession(tokenResp)
   state.watch_url = mudcast.hub_url .. &#34;/?stream=&#34; .. urlEncode(state.stream_id)
 
   info(string.format(
-    &#34;LIVE as %s (%ds delay, heuristic privacy filter)&#34;,
+    &#34;Capture on as %s (%ds delay, heuristic privacy filter). Waiting for the hub to accept the stream.&#34;,
     state.broadcaster ~= &#34;&#34; and state.broadcaster or state.stream_id,
     state.effective_delay_sec
   ))
-  if mudcast.isSafeWebUrl(state.watch_url) and type(cechoLink) == &#34;function&#34; then
-    state.last_pair_url = state.watch_url
-    cecho(&#34;&lt;ansi_white&gt;[ MUDcast ] Watch: &lt;reset&gt;&#34;)
-    cechoLink(&#34;&lt;cyan&gt;&#34; .. escCecho(state.watch_url) .. &#34;&lt;reset&gt;\n&#34;, &#34;openUrl(mudcast._state.last_pair_url)&#34;, &#34;Open live stream in browser&#34;, true)
-  else
-    info(&#34;Watch URL: &#34; .. state.watch_url)
-  end
+  showLink(&#34;Watch&#34;, state.watch_url, &#34;last_watch_url&#34;, &#34;Open live stream in browser&#34;)
 
-  -- Emit initial status frame so the first batch always carries a valid non-empty frames array
-  mudcast._enqueueFrame(&#34;s&#34;, {
-    mask = mudcast.mask,
-    delay_sec = state.effective_delay_sec,
-    state = &#34;live&#34;,
-  })
-  mudcast.flush(true)
+  -- The first batch always carries a non-empty frames array.
+  enqueueStatus({ state = &#34;live&#34; })
+  mudcast.flush()
   scheduleFlushTimer()
 end
 
@@ -750,15 +971,66 @@ end
 --------------------------------------------------------------------------------
 
 local function isHubEndpoint(url, suffix)
-  if type(url) ~= &#34;string&#34; then
-    return false
-  end
-  local expected = mudcast.hub_url .. suffix
-  return url == expected
+  return url == (state.session_hub or mudcast.hub_url) .. suffix
 end
 
-function mudcast._onHttpDone(_, responseBody, url)
+local function isClipEndpoint(url)
+  return state.stream_id ~= nil and isHubEndpoint(url, &#34;/v1/streams/&#34; .. urlEncode(state.stream_id) .. &#34;/clips&#34;)
+end
+
+local function onBatchDone(resp)
+  if type(resp) ~= &#34;table&#34; or type(resp.batch_id) ~= &#34;string&#34; then
+    return
+  end
+  local p = state.panic
+  if p and p.ids[resp.batch_id] then
+    if p.status ~= &#34;confirmed&#34; and (tonumber(resp.accepted) or 0) &gt;= 1 then
+      p.status = &#34;confirmed&#34;
+      state.hello_acked = true
+      warn(&#34;Panic CONFIRMED by hub: unpublished delay buffer purged, blackout active. Text already published cannot be recalled. &#39;mc unmask&#39; resumes.&#34;)
+      if state.pending_stop then
+        sendExit()
+      end
+    end
+    return
+  end
+  local inflight = state.in_flight
+  -- Stale, reordered, or invalidated acknowledgements never clear newer work.
+  if not inflight or resp.batch_id ~= inflight.batch_id then
+    return
+  end
+  state.in_flight = nil
+  if inflight.hello and not state.hello_acked then
+    state.hello_acked = true
+    info(&#34;Hub accepted the stream.&#34;)
+  end
+  state.frames_sent = state.frames_sent + inflight.frame_count
+  if type(resp.effective_delay_sec) == &#34;number&#34; then
+    state.effective_delay_sec = resp.effective_delay_sec
+  end
+  if inflight.exit then
+    resetSessionState()
+    info(&#34;Stream stopped (hub acknowledged). Text already sent still publishes after its delay; &#39;mc panic&#39; purges it.&#34;)
+  elseif state.pending_stop then
+    mudcast.flush()
+  end
+end
+
+-- Mudlet passes (url, body) to sysPostHttpDone. The reverse order is also accepted.
+function mudcast._onHttpDone(_, url, responseBody)
+  if type(url) ~= &#34;string&#34; or not url:match(&#34;^https?://[^%s]+$&#34;) then
+    url, responseBody = responseBody, url
+  end
   if type(url) ~= &#34;string&#34; then
+    return
+  end
+
+  -- 0. POST /v1/device/revoke (204: token dead, stream stopped)
+  if state.revoke_pending and url == state.revoke_pending.url then
+    state.revoke_pending = nil
+    resetSessionState()
+    state.previous = nil -- the old token can no longer publish a panic
+    info(&#34;Ingest token revoked at the hub. The stream is stopped and the token cannot publish again; run &#39;mc live&#39; to pair again.&#34;)
     return
   end
 
@@ -769,31 +1041,23 @@ function mudcast._onHttpDone(_, responseBody, url)
     end
     local resp = jsonDecode(responseBody)
     if not resp or not resp.device_code or not resp.user_code then
-      clearPairingState()
-      state.status = &#34;stopped&#34;
+      resetSessionState()
       errMsg(&#34;Unexpected pairing response from hub.&#34;)
       return
     end
 
     state.device_code = resp.device_code
     state.user_code = resp.user_code
-    state.verify_url = resp.verification_uri_complete or resp.verification_uri or (mudcast.hub_url .. &#34;/pair&#34;)
+    state.verify_url = resp.verification_uri_complete or resp.verification_uri
+    if not mudcast.isSafeWebUrl(state.verify_url) then
+      state.verify_url = mudcast.hub_url .. &#34;/pair&#34;
+    end
     state.pair_interval = math.max(1, tonumber(resp.interval) or 2)
     state.pair_expires_at = os.time() + math.max(30, tonumber(resp.expires_in) or 300)
 
-    cecho(string.format(
-      &#34;\n&lt;ansi_white&gt;[ MUDcast ] Pairing code: &lt;yellow&gt;%s&lt;ansi_white&gt; (expires in %ds)&lt;reset&gt;\n&#34;,
-      escCecho(state.user_code),
-      math.floor(tonumber(resp.expires_in) or 300)
-    ))
-    if mudcast.isSafeWebUrl(state.verify_url) and type(cechoLink) == &#34;function&#34; then
-      state.last_pair_url = state.verify_url
-      cecho(&#34;&lt;ansi_white&gt;[ MUDcast ] Approve in browser: &lt;reset&gt;&#34;)
-      cechoLink(&#34;&lt;cyan&gt;&#34; .. escCecho(state.verify_url) .. &#34;&lt;reset&gt;\n&#34;, &#34;openUrl(mudcast._state.last_pair_url)&#34;, &#34;Open MUDcast pairing page&#34;, true)
-    else
-      info(&#34;Visit &#34; .. tostring(state.verify_url) .. &#34; and enter &#34; .. tostring(state.user_code))
-    end
-
+    info(string.format(&#34;Pairing code: %s (expires in %ds)&#34;, tostring(state.user_code),
+      math.floor(tonumber(resp.expires_in) or 300)))
+    showLink(&#34;Approve in browser&#34;, state.verify_url, &#34;last_pair_url&#34;, &#34;Open MUDcast pairing page&#34;)
     scheduleNextPoll()
     return
   end
@@ -817,50 +1081,30 @@ function mudcast._onHttpDone(_, responseBody, url)
       scheduleNextPoll()
       return
     end
-    clearPairingState()
-    state.status = &#34;stopped&#34;
+    resetSessionState()
     errMsg(&#34;Pairing failed: &#34; .. tostring(resp and (resp.error_description or resp.error) or &#34;invalid token response&#34;))
     return
   end
 
   -- 3. POST /v1/ingest/batch
   if isHubEndpoint(url, &#34;/v1/ingest/batch&#34;) then
-    local resp = jsonDecode(responseBody)
-    local inflight = state.in_flight
-    state.in_flight = nil
-    state.hello_acked = true
-    if inflight then
-      state.frames_sent = state.frames_sent + (inflight.frame_count or 0)
-    end
-    if resp and type(resp.effective_delay_sec) == &#34;number&#34; then
-      state.effective_delay_sec = resp.effective_delay_sec
-    end
-    if state.pending_stop then
-      resetSessionState()
-      info(&#34;Stream stopped.&#34;)
-    end
+    onBatchDone(jsonDecode(responseBody))
     return
   end
 
   -- 4. POST /v1/streams/&lt;id&gt;/clips
-  if state.stream_id and isHubEndpoint(url, &#34;/v1/streams/&#34; .. urlEncode(state.stream_id) .. &#34;/clips&#34;) then
+  if isClipEndpoint(url) then
+    state.clip_pending = false
     local resp = jsonDecode(responseBody)
-    if resp and resp.clip_url then
-      local fullUrl = resp.clip_url
-      if fullUrl:sub(1, 1) == &#34;/&#34; then
-        fullUrl = mudcast.hub_url .. fullUrl
-      end
-      if mudcast.isSafeWebUrl(fullUrl) and type(cechoLink) == &#34;function&#34; then
-        state.last_clip_url = fullUrl
-        cecho(&#34;\n&lt;ansi_white&gt;[ MUDcast ] Clip saved: &lt;reset&gt;&#34;)
-        cechoLink(&#34;&lt;cyan&gt;&#34; .. escCecho(fullUrl) .. &#34;&lt;reset&gt;\n&#34;, &#34;openUrl(mudcast._state.last_clip_url)&#34;, &#34;Open clip in browser&#34;, true)
-      else
-        info(&#34;Clip saved: &#34; .. fullUrl)
-      end
-    else
-      info(&#34;Clip marker recorded.&#34;)
+    local full = resp and resp.clip_url
+    if type(full) == &#34;string&#34; and full:match(&#34;^/[^/\\]&#34;) then
+      full = state.session_hub .. full
     end
-    return
+    if type(full) == &#34;string&#34; and mudcast.isSafeWebUrl(full) then
+      showLink(&#34;Clip saved&#34;, full, &#34;last_clip_url&#34;, &#34;Open clip in browser&#34;)
+    else
+      warn(&#34;Clip NOT confirmed: the hub returned no usable clip link.&#34;)
+    end
   end
 end
 
@@ -869,13 +1113,19 @@ function mudcast._onHttpError(_, errorText, url, responseBody)
     return
   end
 
+  -- 0. POST /v1/device/revoke failed: token may still be valid.
+  if state.revoke_pending and url == state.revoke_pending.url then
+    state.revoke_pending = nil
+    errMsg(&#34;Token revocation FAILED (&#34; .. tostring(errorText) .. &#34;). The token may still be valid until it expires (24 hours after approval); run &#39;mc revoke&#39; to retry.&#34;)
+    return
+  end
+
   -- 1. POST /v1/device/code
   if isHubEndpoint(url, &#34;/v1/device/code&#34;) then
     if state.status ~= &#34;pairing&#34; then
       return
     end
-    clearPairingState()
-    state.status = &#34;stopped&#34;
+    resetSessionState()
     errMsg(&#34;Failed to request pairing code from &#34; .. mudcast.hub_url .. &#34;: &#34; .. tostring(errorText))
     return
   end
@@ -889,77 +1139,91 @@ function mudcast._onHttpError(_, errorText, url, responseBody)
     if parsed and parsed.error then
       if parsed.error == &#34;authorization_pending&#34; then
         scheduleNextPoll()
-        return
       elseif parsed.error == &#34;slow_down&#34; then
         state.pair_interval = (tonumber(state.pair_interval) or 2) + 2
         scheduleNextPoll()
-        return
       else
-        clearPairingState()
-        state.status = &#34;stopped&#34;
+        resetSessionState()
         errMsg(&#34;Pairing ended (&#34; .. tostring(parsed.error) .. &#34;): &#34; .. tostring(parsed.error_description or &#34;&#34;))
-        return
       end
+      return
     end
 
-    -- Fallback for older Mudlet builds (&lt;4.16) that omit responseBody on 400 errors:
-    -- Keep polling on HTTP 400 / Bad Request until the pairing code expires.
+    -- Older Mudlet builds omit responseBody on 400: keep polling until expiry.
     local errLower = tostring(errorText or &#34;&#34;):lower()
     if os.time() &lt; state.pair_expires_at and (errLower:find(&#34;400&#34;) or errLower:find(&#34;bad request&#34;)) then
       scheduleNextPoll()
       return
     end
 
-    clearPairingState()
-    state.status = &#34;stopped&#34;
+    resetSessionState()
     errMsg(&#34;Pairing poll failed: &#34; .. tostring(errorText))
     return
   end
 
   -- 3. POST /v1/ingest/batch
   if isHubEndpoint(url, &#34;/v1/ingest/batch&#34;) then
+    if state.status ~= &#34;live&#34; then
+      return
+    end
     local errLower = tostring(errorText or &#34;&#34;):lower()
-    if errLower:find(&#34;401&#34;) or errLower:find(&#34;unauthorized&#34;) then
+    if errLower:find(&#34;401&#34;) or errLower:find(&#34;unauthorized&#34;) or errLower:find(&#34;requires authentication&#34;) then
+      local unresolved = panicUnresolved()
       resetSessionState()
-      errMsg(&#34;Ingest token rejected (401 Unauthorized). Stream stopped; run &#39;mc live&#39; to re-pair.&#34;)
+      state.previous = nil
+      errMsg(&#34;Ingest token rejected (401). Capture stopped; run &#39;mc live&#39; to re-pair.&#34;
+        .. (unresolved and &#34; PANIC NOT CONFIRMED: buffered text may still publish.&#34; or &#34;&#34;))
       return
     end
-
-    local inflight = state.in_flight
-    state.in_flight = nil
-    if state.pending_stop then
-      resetSessionState()
-      warn(&#34;Stream stopped (final batch failed: &#34; .. tostring(errorText) .. &#34;).&#34;)
-      return
+    -- Errors carry no batch ID. While panicking, its own retry timer decides.
+    if not panicUnresolved() then
+      batchFailed(tostring(errorText))
     end
-
-    if inflight and inflight.retries &lt; MAX_BATCH_RETRIES then
-      inflight.retries = inflight.retries + 1
-      state.in_flight = inflight
-      if type(tempTimer) == &#34;function&#34; then
-        tempTimer(0.5 * inflight.retries, function()
-          if state.status == &#34;live&#34; and state.in_flight == inflight then
-            postBatchPayload(inflight.req)
-          end
-        end)
-      end
-      return
-    end
-
-    warn(&#34;Batch delivery failed after retries: &#34; .. tostring(errorText))
     return
   end
 
   -- 4. POST /v1/streams/&lt;id&gt;/clips
-  if state.stream_id and isHubEndpoint(url, &#34;/v1/streams/&#34; .. urlEncode(state.stream_id) .. &#34;/clips&#34;) then
-    warn(&#34;Clip marker sent, but hub clip export returned an error: &#34; .. tostring(errorText))
-    return
+  if isClipEndpoint(url) then
+    state.clip_pending = false
+    warn(&#34;Clip NOT saved: hub returned an error: &#34; .. tostring(errorText))
   end
 end
 
 --------------------------------------------------------------------------------
 -- Public Commands
 --------------------------------------------------------------------------------
+
+local function parseDelay(raw)
+  local text = trim(raw)
+  if not text:match(&#34;^%d+$&#34;) or tonumber(text) &gt; 86400 then
+    return nil
+  end
+  return tonumber(text)
+end
+
+function mudcast.preview()
+  local c = state.consent or state.confirm
+  if not c then
+    info(&#34;Nothing is being shared. &#39;mc live&#39; shows exactly what would leave this client.&#34;)
+    return
+  end
+  local function yn(v) return v and &#34;ON&#34; or &#34;off&#34; end
+  local lines = {
+    &#34;REVIEW: what will leave your computer.&#34;,
+    &#34;Hub: &#34; .. mudcast.hub_url,
+    &#34;MUD: &#34; .. c.mud .. &#34; (&#34; .. c.mud_name .. &#34;)&#34;,
+    &#34;Title: &#34; .. (c.title ~= &#34;&#34; and c.title or (c.mud_name .. &#34; (Mudlet)&#34;)),
+    &#34;Character name: &#34; .. (c.character ~= &#34;&#34; and c.character or &#34;not shared&#34;),
+    &#34;Public name: chosen when you approve in the browser&#34;,
+    &#34;Delay: &#34; .. c.delay_sec .. &#34;s. Terminal width and line timing are also sent.&#34;,
+    &#34;Text: EVERY incoming line, with colors, unless the heuristic filter recognizes it. Unrecognized private text WILL be published.&#34;,
+    &#34;Party/group chat: &#34; .. (mudcast.include_party_chat and &#34;INCLUDED&#34; or &#34;excluded when recognized&#34;),
+    &#34;GMCP (vitals, level/class/race, room): &#34; .. yn(c.share_gmcp),
+    &#34;Clips that viewers can save: &#34; .. yn(c.allow_clips),
+    &#34;Video on demand: &#34; .. yn(c.allow_vod),
+  }
+  info(table.concat(lines, &#34;\n[ MUDcast ] &#34;))
+end
 
 function mudcast.live(delayArg)
   if state.status == &#34;live&#34; then
@@ -972,12 +1236,12 @@ function mudcast.live(delayArg)
   end
 
   if delayArg and trim(delayArg) ~= &#34;&#34; then
-    local d = tonumber(trim(delayArg))
-    if not d or d &lt; 0 then
-      errMsg(&#34;Delay must be a non-negative number of seconds (e.g. &#39;mc live 30&#39;).&#34;)
+    local d = parseDelay(delayArg)
+    if not d then
+      errMsg(&#34;Delay must be whole seconds from 0 to 86400 (e.g. &#39;mc live 60&#39;).&#34;)
       return
     end
-    mudcast.delay_sec = math.floor(d)
+    mudcast.delay_sec = d
   end
 
   local validHub, hubErr = mudcast.validateHubUrl(mudcast.hub_url)
@@ -987,31 +1251,92 @@ function mudcast.live(delayArg)
   end
   mudcast.hub_url = validHub
 
-  local mud, mudName, charName = resolveConnectionMeta()
-  state.mud = mud
-  state.mud_name = mudName
-  state.character = charName
+  local mud, mudName = resolveConnectionMeta()
+  state.confirm = {
+    mud = mud,
+    mud_name = mudName,
+    title = trim(mudcast.title),
+    character = trim(mudcast.character),
+    delay_sec = math.max(0, math.floor(tonumber(mudcast.delay_sec) or 30)),
+    share_gmcp = mudcast.share_gmcp == true,
+    allow_clips = mudcast.allow_clips == true,
+    allow_vod = mudcast.allow_vod == true,
+  }
+  mudcast.preview()
+  info(&#34;Type &#39;mc confirm&#39; to pair and start, or &#39;mc stop&#39; to cancel.&#34;)
+end
+
+function mudcast.confirm()
+  local c = state.confirm
+  if state.status ~= &#34;stopped&#34; or not c then
+    warn(&#34;Nothing to confirm. Run &#39;mc live&#39; first.&#34;)
+    return
+  end
+  state.confirm = nil
+  state.consent = c
+  state.previous = nil
+  state.session_hub = nil
   state.status = &#34;pairing&#34;
 
-  info(string.format(&#34;Requesting pairing code from %s (delay: %ds, heuristic filter)...&#34;, mudcast.hub_url, mudcast.delay_sec))
+  info(&#34;Requesting pairing code from &#34; .. mudcast.hub_url .. &#34;...&#34;)
 
-  local reqBody = jsonEncode({
-    mud = state.mud,
-    mud_name = state.mud_name,
-    character = state.character,
-    title = mudcast.title,
+  postHTTP(jsonEncode({
+    mud = c.mud,
+    mud_name = c.mud_name,
+    character = c.character,
+    title = c.title,
     broadcaster_type = &#34;human&#34;,
     client = &#34;mudlet&#34;,
-  })
-  postHTTP(reqBody, mudcast.hub_url .. &#34;/v1/device/code&#34;, {
+    -- Client-reported disclosure for the hub pairing page, matching
+    -- the preview above and the ingest hello. This client is always
+    -- heuristic and never origin-attested, so verified_mud stays false
+    -- (the hub also forces it false for every device-code request).
+    delay_sec = c.delay_sec,
+    privacy_mode = mudcast.privacy_mode,
+    verified_mud = false,
+    allow_clips = c.allow_clips,
+    allow_vod = c.allow_vod,
+    gmcp = c.share_gmcp,
+  }), mudcast.hub_url .. &#34;/v1/device/code&#34;, { [&#34;Content-Type&#34;] = &#34;application/json&#34; })
+end
+
+-- Revoke the ingest token at the hub. Unlike &#39;mc stop&#39; (which only
+-- ends this session and leaves the 24-hour token usable, e.g. for
+-- &#39;mc panic&#39; after stopping), revocation kills the token and stops
+-- the stream hub-side. The token travels only in the Authorization
+-- header, never in a URL.
+function mudcast.revoke()
+  if state.revoke_pending then
+    warn(&#34;Token revocation already in progress. Wait for the hub to answer.&#34;)
+    return
+  end
+  local token, hub
+  if state.status == &#34;live&#34; and state.access_token and state.access_token ~= &#34;&#34; then
+    token, hub = state.access_token, state.session_hub or mudcast.hub_url
+  elseif state.previous and state.previous.access_token and state.previous.access_token ~= &#34;&#34; then
+    token, hub = state.previous.access_token, state.previous.session_hub or mudcast.hub_url
+  else
+    warn(&#34;No ingest token to revoke. Run &#39;mc live&#39; to pair first. (&#39;mc stop&#39; alone does not revoke the 24-hour token.)&#34;)
+    return
+  end
+  local origin = hub:match(&#34;^(https?://[^/]+)&#34;)
+  if not origin then
+    errMsg(&#34;Cannot revoke: invalid hub URL.&#34;)
+    return
+  end
+  state.revoke_pending = { url = hub .. &#34;/v1/device/revoke&#34; }
+  postHTTP(&#34;&#34;, state.revoke_pending.url, {
     [&#34;Content-Type&#34;] = &#34;application/json&#34;,
+    [&#34;Authorization&#34;] = &#34;Bearer &#34; .. token,
+    [&#34;Origin&#34;] = origin,
   })
+  info(&#34;Revoking ingest token at the hub...&#34;)
 end
 
 function mudcast.stop()
-  if state.status == &#34;pairing&#34; then
+  if state.status == &#34;pairing&#34; or (state.status == &#34;stopped&#34; and state.confirm) then
     resetSessionState()
-    info(&#34;Pairing cancelled.&#34;)
+    info(&#34;Cancelled. Nothing is being shared.&#34;)
     return
   end
   if state.status ~= &#34;live&#34; then
@@ -1019,109 +1344,161 @@ function mudcast.stop()
     return
   end
 
-  state.pending_stop = true
+  if state.pending_stop then
+    local unresolved = panicUnresolved()
+    resetSessionState()
+    warn(&#34;Abandoned waiting for the hub.&#34;
+      .. (unresolved and &#34; PANIC NOT CONFIRMED: buffered text may still publish. &#39;mc panic&#39; retries.&#34; or &#34; Stop NOT confirmed.&#34;))
+    return
+  end
+
+  state.pending_stop = true -- capture is off from this moment
   killTimerSafe(state.flush_timer_id)
   state.flush_timer_id = nil
+  state.queue = {} -- unsent text is discarded, not released
 
-  mudcast._enqueueFrame(&#34;x&#34;, { reason = &#34;stopped&#34; })
-  mudcast.flush(true)
-
-  -- Safety fallback in case the HTTP ack never arrives
-  if type(tempTimer) == &#34;function&#34; then
-    tempTimer(3, function()
-      if state.pending_stop then
-        resetSessionState()
-        info(&#34;Stream stopped.&#34;)
-      end
-    end)
+  if panicUnresolved() then
+    warn(&#34;Capture stopped. Stop will be sent after the panic is confirmed. &#39;mc stop&#39; again abandons it.&#34;)
+    return
   end
+  info(&#34;Capture stopped. Waiting for the hub to acknowledge. Text already sent still publishes after its delay.&#34;)
+  sendExit()
+end
+
+local function requireLive()
+  if state.status ~= &#34;live&#34; or state.pending_stop then
+    warn(&#34;Not currently live. Start with &#39;mc live&#39;.&#34;)
+    return false
+  end
+  if panicUnresolved() then
+    warn(&#34;Panic is not confirmed yet. Capture stays off. Use &#39;mc panic&#39; to retry or &#39;mc stop&#39;.&#34;)
+    return false
+  end
+  return true
+end
+
+local function setMask(mask)
+  mudcast.mask = mask
+  if mask == &#34;blackout&#34; then
+    state.queue = {}
+  end
+  state.private_lines_left = 0
+  enqueueStatus()
+  mudcast.flush()
 end
 
 function mudcast.toggleMask()
-  if state.status ~= &#34;live&#34; then
-    warn(&#34;Not currently live. Start with &#39;mc live&#39;.&#34;)
+  if not requireLive() then
     return
   end
-  if mudcast.mask == &#34;map&#34; then
-    mudcast.mask = &#34;none&#34;
-  else
-    mudcast.mask = &#34;map&#34;
+  if mudcast.mask == &#34;blackout&#34; then
+    warn(&#34;Blackout is active. Use &#39;mc unmask&#39; first.&#34;)
+    return
   end
-  mudcast._enqueueFrame(&#34;s&#34;, {
-    mask = mudcast.mask,
-    delay_sec = state.effective_delay_sec,
-  })
-  mudcast.flush(true)
+  setMask(mudcast.mask == &#34;map&#34; and &#34;none&#34; or &#34;map&#34;)
   if mudcast.mask == &#34;map&#34; then
-    info(&#34;Map mask ON (Room.Info suppressed).&#34;)
+    info(&#34;Map mask ON (Room.Info not sent). Terminal text, including room names, is still shared.&#34;)
   else
-    info(&#34;Mask OFF (normal streaming resumed).&#34;)
+    info(&#34;Mask OFF.&#34;)
   end
+end
+
+function mudcast.unmask()
+  if not requireLive() then
+    return
+  end
+  if state.panic then
+    state.panic.lifted = true
+  end
+  setMask(&#34;none&#34;)
+  info(&#34;Capture resumed. Mask OFF.&#34;)
 end
 
 function mudcast.toggleBlackout()
-  if state.status ~= &#34;live&#34; then
-    warn(&#34;Not currently live. Start with &#39;mc live&#39;.&#34;)
+  if not requireLive() then
     return
   end
   if mudcast.mask == &#34;blackout&#34; then
-    mudcast.mask = &#34;none&#34;
-  else
-    mudcast.mask = &#34;blackout&#34;
+    -- A toggle must not reopen capture after a panic by accident.
+    if state.panic and not state.panic.lifted then
+      warn(&#34;Blackout from your panic stays until you type &#39;mc unmask&#39;.&#34;)
+      return
+    end
+    mudcast.unmask()
+    return
   end
-  mudcast._enqueueFrame(&#34;s&#34;, {
-    mask = mudcast.mask,
-    delay_sec = state.effective_delay_sec,
-  })
-  mudcast.flush(true)
-  if mudcast.mask == &#34;blackout&#34; then
-    warn(&#34;BLACKOUT ON (all output, GMCP, and markers suppressed).&#34;)
-  else
-    info(&#34;Blackout OFF (normal streaming resumed).&#34;)
-  end
+  setMask(&#34;blackout&#34;)
+  warn(&#34;BLACKOUT ON: nothing new is captured. Text already sent still publishes; use &#39;mc panic&#39; to purge it.&#34;)
 end
 
 function mudcast.panic()
-  if state.status ~= &#34;live&#34; then
-    warn(&#34;Not currently live.&#34;)
+  if state.status == &#34;pairing&#34; or (state.status == &#34;stopped&#34; and state.confirm) then
+    resetSessionState()
+    warn(&#34;Cancelled. Nothing was shared in this attempt.&#34;)
     return
   end
-  -- Immediately wipe all local unsent frames and enter blackout before sending CodePanic (&#34;p&#34;)
-  state.queue = {}
+  if state.status ~= &#34;live&#34; then
+    local prev = state.previous
+    if not prev then
+      warn(&#34;Not currently broadcasting. No delayed session to purge.&#34;)
+      return
+    end
+    -- Purge the delay ring of the session that just stopped.
+    for k, v in pairs(prev) do
+      state[k] = v
+    end
+    state.previous = nil
+    state.status = &#34;live&#34;
+    state.pending_stop = true
+  end
+
+  -- Local effect first: stop capture, drop unsent text, invalidate older writes.
   mudcast.mask = &#34;blackout&#34;
-  mudcast._enqueueFrame(&#34;p&#34;, { reason = &#34;user_panic&#34; })
-  mudcast.flush(true)
-  warn(&#34;PANIC SENT — local queue wiped, hub delay ring purged, and blackout active. Run &#39;mc blackout&#39; when safe to resume.&#34;)
+  state.queue = {}
+  state.in_flight = nil
+  state.private_lines_left = 0
+  if not panicUnresolved() then
+    state.panic = { ids = {} }
+  end
+  state.panic.status = &#34;requested&#34;
+  state.panic.tries = 0
+  state.panic.lifted = false
+  warn(&#34;Local capture OFF. Panic purge requested, NOT YET CONFIRMED by the hub.&#34;)
+  sendPanic()
 end
 
 function mudcast.clip(titleArg)
-  if state.status ~= &#34;live&#34; then
-    warn(&#34;Not currently live. Start with &#39;mc live&#39;.&#34;)
+  if not requireLive() then
     return
   end
   if mudcast.mask == &#34;blackout&#34; then
     warn(&#34;Cannot create clip while blackout is active.&#34;)
     return
   end
+  if not (state.consent and state.consent.allow_clips) then
+    warn(&#34;Clips are off for this stream. &#39;mc clips on&#39; applies to your next stream.&#34;)
+    return
+  end
+  if not state.hello_acked or state.clip_pending then
+    warn(&#34;Hub is still busy (stream or earlier clip not confirmed). Try again shortly.&#34;)
+    return
+  end
 
   local title = trim(titleArg)
-  local label = title ~= &#34;&#34; and title or &#34;Clip&#34;
+  mudcast._enqueueFrame(&#34;m&#34;, { label = title ~= &#34;&#34; and title or &#34;Clip&#34;, kind = &#34;clip&#34; })
+  mudcast.flush()
 
-  mudcast._enqueueFrame(&#34;m&#34;, {
-    label = label,
-    kind = &#34;clip&#34;,
-  })
-  mudcast.flush(true)
-
-  local url = mudcast.hub_url .. &#34;/v1/streams/&#34; .. urlEncode(state.stream_id) .. &#34;/clips&#34;
-  local headers = {
-    [&#34;Content-Type&#34;] = &#34;application/json&#34;,
-  }
-  if state.access_token and state.access_token ~= &#34;&#34; then
-    headers[&#34;Authorization&#34;] = &#34;Bearer &#34; .. state.access_token
-  end
-  postHTTP(jsonEncode({ title = title }), url, headers)
-  info(&#34;Clip requested&#34; .. (title ~= &#34;&#34; and (&#34;: &#34; .. title) or &#34;.&#34;))
+  state.clip_pending = true
+  local session = state.session_id
+  postJson(&#34;/v1/streams/&#34; .. urlEncode(state.stream_id) .. &#34;/clips&#34;, { title = title })
+  after(ACK_TIMEOUT_SEC, function()
+    if state.clip_pending and state.session_id == session then
+      state.clip_pending = false
+      warn(&#34;Clip NOT confirmed: no reply from the hub.&#34;)
+    end
+  end)
+  info(string.format(&#34;Clip requested. It covers only what viewers have already seen (about %ds behind you). Not saved until a link appears.&#34;,
+    state.effective_delay_sec))
 end
 
 function mudcast.setHub(urlArg)
@@ -1135,63 +1512,123 @@ function mudcast.setHub(urlArg)
     return
   end
   mudcast.hub_url = valid
+  state.confirm = nil
+  state.previous = nil
   info(&#34;Hub URL set to: &#34; .. mudcast.hub_url)
 end
 
 function mudcast.setDelay(secArg)
-  local d = tonumber(trim(secArg))
-  if not d or d &lt; 0 then
-    errMsg(&#34;Usage: mc delay &lt;seconds&gt; (e.g. &#39;mc delay 60&#39;).&#34;)
+  local d = parseDelay(secArg)
+  if not d then
+    errMsg(&#34;Usage: mc delay &lt;seconds, 0 to 86400&gt; (e.g. &#39;mc delay 60&#39;).&#34;)
     return
   end
-  mudcast.delay_sec = math.floor(d)
   if state.status == &#34;live&#34; then
-    state.effective_delay_sec = mudcast.delay_sec
-    mudcast._enqueueFrame(&#34;s&#34;, {
-      mask = mudcast.mask,
-      delay_sec = mudcast.delay_sec,
-    })
-    mudcast.flush(true)
+    if not requireLive() then
+      return
+    end
+    mudcast.delay_sec = d
+    state.effective_delay_sec = d
+    enqueueStatus()
+    mudcast.flush()
+    info(string.format(&#34;Delay %ds requested for text captured from now on (the hub may enforce a higher floor).&#34;, d))
+    return
   end
-  info(string.format(&#34;Stream delay set to %ds.&#34;, mudcast.delay_sec))
+  if state.status == &#34;pairing&#34; then
+    warn(&#34;Cancel pairing (&#39;mc stop&#39;) before changing the delay.&#34;)
+    return
+  end
+  mudcast.delay_sec = d
+  state.confirm = nil
+  info(string.format(&#34;Stream delay set to %ds.&#34;, d))
+end
+
+local function setOption(field, label, arg)
+  local value = trim(arg):lower()
+  if value ~= &#34;on&#34; and value ~= &#34;off&#34; then
+    info(label .. &#34; is &#34; .. (mudcast[field] and &#34;on&#34; or &#34;off&#34;) .. &#34;. Use &#39;on&#39; or &#39;off&#39;.&#34;)
+    return
+  end
+  mudcast[field] = value == &#34;on&#34;
+  state.confirm = nil
+  if state.status == &#34;stopped&#34; then
+    info(label .. &#34; &#34; .. value .. &#34;.&#34;)
+  elseif field == &#34;share_gmcp&#34; and value == &#34;off&#34; and state.consent then
+    state.consent.share_gmcp = false
+    for i = #state.queue, 1, -1 do
+      if state.queue[i].code == &#34;g&#34; then
+        table.remove(state.queue, i)
+      end
+    end
+    info(&#34;GMCP sharing off now.&#34;)
+  else
+    warn(label .. &#34; saved for your next stream. The current stream is unchanged; &#39;mc stop&#39; ends it.&#34;)
+  end
+end
+
+function mudcast.setCharacter(arg)
+  local name = trim(arg)
+  if name == &#34;&#34; then
+    info(&#34;Public character name: &#34; .. (mudcast.character ~= &#34;&#34; and mudcast.character or &#34;not shared&#34;))
+    return
+  end
+  mudcast.character = name:lower() == &#34;off&#34; and &#34;&#34; or name:sub(1, 64)
+  state.confirm = nil
+  info(state.status == &#34;stopped&#34; and &#34;Character name updated.&#34; or &#34;Character name saved for your next stream.&#34;)
+end
+
+function mudcast.test(text)
+  info(mudcast.isPrivateLine(trim(text)) and &#34;Test: PRIVATE (heuristic match) — this line would be FILTERED.&#34; or &#34;Test: PUBLIC (unclassified) — this line would be SHARED. Unclassified text can still be private; filtering is heuristic.&#34;)
 end
 
 function mudcast.status()
   local lines = {
-    &#34;Status: &#34; .. tostring(state.status),
+    &#34;Status: &#34; .. tostring(state.status) .. (state.pending_stop and &#34; (stopping, capture off)&#34; or &#34;&#34;)
+      .. (state.status == &#34;live&#34; and not state.hello_acked and &#34; (not yet accepted by hub)&#34; or &#34;&#34;),
     &#34;Hub: &#34; .. tostring(mudcast.hub_url),
     &#34;Privacy: heuristic (client-side filter; &#34; .. tostring(state.lines_filtered) .. &#34; lines filtered this session)&#34;,
     &#34;Delay: &#34; .. tostring(mudcast.delay_sec) .. &#34;s&#34; ..
       (state.status == &#34;live&#34; and (&#34; (hub effective: &#34; .. tostring(state.effective_delay_sec) .. &#34;s)&#34;) or &#34;&#34;),
     &#34;Mask: &#34; .. tostring(mudcast.mask),
   }
+  if state.panic then
+    lines[#lines + 1] = &#34;Panic: &#34; .. state.panic.status
+  end
   if state.status == &#34;live&#34; then
     lines[#lines + 1] = &#34;Stream ID: &#34; .. tostring(state.stream_id)
     lines[#lines + 1] = &#34;Watch URL: &#34; .. tostring(state.watch_url)
-    lines[#lines + 1] = string.format(&#34;Frames sent: %d (queued: %d)&#34;, state.frames_sent, #state.queue)
+    lines[#lines + 1] = string.format(&#34;Frames sent: %d (queued: %d, dropped: %d)&#34;,
+      state.frames_sent, #state.queue, state.frames_dropped or 0)
   elseif state.status == &#34;pairing&#34; then
     lines[#lines + 1] = &#34;Pairing code: &#34; .. tostring(state.user_code or &#34;pending&#34;)
   end
-  cecho(&#34;\n&lt;ansi_white&gt;[ MUDcast ] &#34; .. escCecho(table.concat(lines, &#34;\n[ MUDcast ] &#34;)) .. &#34;&lt;reset&gt;\n&#34;)
+  info(table.concat(lines, &#34;\n[ MUDcast ] &#34;))
 end
 
 function mudcast.help()
-  cecho([[
-&lt;ansi_white&gt;
-[ MUDcast v]] .. escCecho(mudcast.version) .. [[ — Universal Pure-Lua Broadcaster ]
-  mc live [delay]   Pair via browser (RFC 8628) and start broadcasting
-  mc stop           Stop broadcasting cleanly
-  mc mask           Toggle map mask (hides Room.Info)
-  mc blackout       Toggle full blackout (hides all output &amp; GMCP)
-  mc panic          Purge unpublished delay buffer &amp; enter blackout
-  mc clip [title]   Mark &amp; save a clip from the live stream
-  mc delay &lt;sec&gt;    Set stream delay in seconds (default: 30)
-  mc hub &lt;url&gt;      Set custom/self-hosted hub URL (default: https://mudcast.org)
-  mc status         Show stream, delay, mask, and filter status
-  mc help           Show this help
+  cecho(&#34;\n&lt;ansi_white&gt;[ MUDcast v&#34; .. mudcast.version .. &#34; ]&#34; .. [[
+
+  mc live [delay]      Preview what would be shared
+  mc confirm           Accept the preview, pair in browser, start
+  mc preview           Show the preview again
+  mc stop              Stop capture and end the stream
+  mc revoke            Revoke your ingest token at the hub (pair again to resume)
+  mc panic             Stop capture and purge the unpublished delay buffer
+  mc blackout          Toggle full blackout
+  mc unmask            Resume after blackout, map mask, or panic
+  mc mask              Toggle map mask (no Room.Info)
+  mc clip [title]      Save a clip of what viewers have already seen
+  mc delay &lt;sec&gt;       Set stream delay (default 30)
+  mc gmcp on|off       Share vitals, status, and room data (default off)
+  mc clips on|off      Let viewers save clips (default off)
+  mc vod on|off        Allow video on demand (default off)
+  mc character &lt;name&gt;  Public character name (&#39;off&#39; to hide, default off)
+  mc test &lt;line&gt;       Check whether the filter would drop a line
+  mc hub &lt;url&gt;         Self-hosted hub (https, or http on localhost)
+  mc status            Show stream, delay, mask, panic, and filter status
+  mc help              Show this help
   (All commands also accept &#39;mudcast &lt;cmd&gt;&#39;.)
-&lt;reset&gt;
-]])
+]] .. &#34;&lt;reset&gt;&#34;)
 end
 
 function mudcast.command(rawArgs)
@@ -1204,26 +1641,31 @@ function mudcast.command(rawArgs)
   cmd = (cmd or &#34;&#34;):lower()
   rest = trim(rest)
 
-  if cmd == &#34;live&#34; or cmd == &#34;start&#34; then
-    mudcast.live(rest)
-  elseif cmd == &#34;stop&#34; then
-    mudcast.stop()
-  elseif cmd == &#34;mask&#34; then
-    mudcast.toggleMask()
-  elseif cmd == &#34;blackout&#34; then
-    mudcast.toggleBlackout()
-  elseif cmd == &#34;panic&#34; then
-    mudcast.panic()
-  elseif cmd == &#34;clip&#34; then
-    mudcast.clip(rest)
-  elseif cmd == &#34;hub&#34; then
-    mudcast.setHub(rest)
-  elseif cmd == &#34;delay&#34; then
-    mudcast.setDelay(rest)
-  elseif cmd == &#34;status&#34; then
-    mudcast.status()
-  elseif cmd == &#34;help&#34; then
-    mudcast.help()
+  local handlers = {
+    live = function() mudcast.live(rest) end,
+    start = function() mudcast.live(rest) end,
+    confirm = mudcast.confirm,
+    preview = mudcast.preview,
+    stop = mudcast.stop,
+    revoke = mudcast.revoke,
+    mask = mudcast.toggleMask,
+    unmask = mudcast.unmask,
+    blackout = mudcast.toggleBlackout,
+    panic = mudcast.panic,
+    clip = function() mudcast.clip(rest) end,
+    hub = function() mudcast.setHub(rest) end,
+    delay = function() mudcast.setDelay(rest) end,
+    gmcp = function() setOption(&#34;share_gmcp&#34;, &#34;GMCP sharing&#34;, rest) end,
+    clips = function() setOption(&#34;allow_clips&#34;, &#34;Clips&#34;, rest) end,
+    vod = function() setOption(&#34;allow_vod&#34;, &#34;Video on demand&#34;, rest) end,
+    character = function() mudcast.setCharacter(rest) end,
+    test = function() mudcast.test(rest) end,
+    status = mudcast.status,
+    help = mudcast.help,
+  }
+  local handler = handlers[cmd]
+  if handler then
+    handler()
   else
     warn(&#34;Unknown command &#39;&#34; .. cmd .. &#34;&#39;. Type &#39;mc help&#39; for available commands.&#34;)
   end
@@ -1256,23 +1698,25 @@ function mudcast._offAll()
   state.flush_timer_id = nil
 end
 
+function mudcast._onDisconnect()
+  if state.status == &#34;live&#34; then
+    if not state.pending_stop then
+      mudcast.stop()
+    end
+  elseif state.status == &#34;pairing&#34; or state.confirm then
+    resetSessionState()
+  end
+end
+
 mudcast._on(&#34;http_done&#34;, &#34;sysPostHttpDone&#34;, mudcast._onHttpDone)
 mudcast._on(&#34;http_error&#34;, &#34;sysPostHttpError&#34;, mudcast._onHttpError)
 mudcast._on(&#34;gmcp_vitals&#34;, &#34;gmcp.Char.Vitals&#34;, function() mudcast._onGmcp(&#34;Char.Vitals&#34;) end)
 mudcast._on(&#34;gmcp_status&#34;, &#34;gmcp.Char.Status&#34;, function() mudcast._onGmcp(&#34;Char.Status&#34;) end)
 mudcast._on(&#34;gmcp_room&#34;, &#34;gmcp.Room.Info&#34;, function() mudcast._onGmcp(&#34;Room.Info&#34;) end)
-mudcast._on(&#34;disconnect&#34;, &#34;sysDisconnectionEvent&#34;, function()
-  if state.status == &#34;live&#34; then
-    mudcast.stop()
-  elseif state.status == &#34;pairing&#34; then
-    resetSessionState()
-  end
-end)
+mudcast._on(&#34;disconnect&#34;, &#34;sysDisconnectionEvent&#34;, mudcast._onDisconnect)
 mudcast._on(&#34;uninstall&#34;, &#34;sysUninstallPackage&#34;, function(_, name)
   if name == &#34;mudcast&#34; then
-    if state.status == &#34;live&#34; then
-      mudcast.stop()
-    end
+    mudcast._onDisconnect()
     mudcast._offAll()
   end
 end)

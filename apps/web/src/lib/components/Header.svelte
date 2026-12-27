@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { AuthMeResponse, NavView, ThemeChoice } from "../types";
   import { providerLabel, safeHttpUrl } from "../utils";
+  import BroadcastMenu from "./BroadcastMenu.svelte";
 
   interface Props {
     activeView: NavView;
@@ -28,7 +29,7 @@
     { id: "live", label: "Live" },
     { id: "clips", label: "Clips" },
     { id: "muds", label: "MUDs" },
-    { id: "devkit", label: "Badges & Dev Kit" },
+    { id: "devkit", label: "Dev Kit" },
   ];
 
   const providers = $derived(
@@ -71,40 +72,11 @@
           fill="none"
           aria-hidden="true"
         >
-          <rect
-            x="2"
-            y="10"
-            width="17"
-            height="14"
-            rx="3.2"
-            stroke="var(--accent)"
-            stroke-width="2.2"
-          />
-          <path
-            d="M6.5 14.5l3.5 2.75-3.5 2.75"
-            stroke="var(--accent)"
-            stroke-width="2.1"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-          />
-          <path
-            d="M11.5 20h4"
-            stroke="var(--accent)"
-            stroke-width="2.1"
-            stroke-linecap="round"
-          />
-          <path
-            d="M16 6.5A6.5 6.5 0 0 1 22.5 13"
-            stroke="var(--accent)"
-            stroke-width="2.1"
-            stroke-linecap="round"
-          />
-          <path
-            d="M16 2.5A10.5 10.5 0 0 1 26.5 13"
-            stroke="var(--accent)"
-            stroke-width="2.1"
-            stroke-linecap="round"
-          />
+          <rect x="2" y="10" width="17" height="14" rx="3.2" stroke="currentColor" stroke-width="2.2" />
+          <path d="M6.5 14.5l3.5 2.75-3.5 2.75" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" />
+          <path d="M11.5 20h4" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" />
+          <path d="M16 6.5A6.5 6.5 0 0 1 22.5 13" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" />
+          <path d="M16 2.5A10.5 10.5 0 0 1 26.5 13" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" />
         </svg>
         <span class="wordmark">MUDcast</span>
       </button>
@@ -116,14 +88,12 @@
               <button
                 type="button"
                 class={["nav-tab", activeView === item.id && "is-active"]}
+                data-view={item.id}
                 aria-current={activeView === item.id ? "page" : undefined}
                 onclick={() => onSelectView(item.id)}
               >
                 {#if item.id === "live"}
-                  <span
-                    class={["nav-dot", liveCount > 0 && "is-on-air"]}
-                    aria-hidden="true"
-                  ></span>
+                  <span class={["nav-dot", liveCount > 0 && "is-on-air"]} aria-hidden="true"></span>
                 {/if}
                 <span>{item.label}</span>
               </button>
@@ -143,40 +113,32 @@
         <button
           type="button"
           class="theme-btn"
+          aria-label="Dark theme"
           aria-pressed={theme === "dark"}
           onclick={() => onSelectTheme("dark")}
         >
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-            <path
-              d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"
-              stroke="currentColor"
-              stroke-width="2"
-              stroke-linecap="round"
-              stroke-linejoin="round"
-            />
+            <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
           </svg>
           <span>Dark</span>
         </button>
         <button
           type="button"
           class="theme-btn"
+          aria-label="Light theme"
           aria-pressed={theme === "light"}
           onclick={() => onSelectTheme("light")}
         >
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden="true">
             <circle cx="12" cy="12" r="4" stroke="currentColor" stroke-width="2" />
-            <path
-              d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M4.93 19.07l1.41-1.41m11.32-11.32 1.41-1.41"
-              stroke="currentColor"
-              stroke-width="2"
-              stroke-linecap="round"
-            />
+            <path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M4.93 19.07l1.41-1.41m11.32-11.32 1.41-1.41" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
           </svg>
           <span>Light</span>
         </button>
         <button
           type="button"
           class="theme-btn"
+          aria-label="High contrast theme"
           aria-pressed={theme === "high-contrast"}
           onclick={() => onSelectTheme("high-contrast")}
         >
@@ -198,21 +160,11 @@
               {auth.user.handle || auth.user.display_name || "Signed in"}
             </span>
           </span>
-          <button
-            type="button"
-            class="btn btn-sm"
-            disabled={signingOut}
-            onclick={handleSignOut}
-          >
+          <button type="button" class="btn btn-sm" disabled={signingOut} onclick={handleSignOut}>
             {signingOut ? "Signing out…" : "Sign out"}
           </button>
         {:else if providers.length > 0}
-          <button
-            type="button"
-            class="btn btn-sm"
-            popovertarget="signin-popover"
-            popovertargetaction="toggle"
-          >
+          <button type="button" class="btn btn-sm" popovertarget="signin-popover" popovertargetaction="toggle">
             Sign in
           </button>
           <div id="signin-popover" class="signin-popover" popover="auto">
@@ -228,18 +180,7 @@
           </div>
         {/if}
 
-        <a class="btn btn-primary go-live-btn" href="/pair">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-            <circle cx="12" cy="12" r="2.2" fill="currentColor" />
-            <path
-              d="M8.5 8.5a5 5 0 0 0 0 7m7-7a5 5 0 0 1 0 7M5.5 5.5a9.2 9.2 0 0 0 0 13m13-13a9.2 9.2 0 0 1 0 13"
-              stroke="currentColor"
-              stroke-width="1.9"
-              stroke-linecap="round"
-            />
-          </svg>
-          <span>Go Live</span>
-        </a>
+        <BroadcastMenu />
       </div>
     </div>
   </div>
@@ -257,27 +198,25 @@
   .header-inner {
     max-width: 1440px;
     margin: 0 auto;
-    padding: 0 1.25rem;
+    padding: 0.45rem 1.25rem;
     min-block-size: 62px;
-    display: flex;
-    flex-wrap: wrap;
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
     align-items: center;
-    justify-content: space-between;
-    gap: 0.75rem 1.25rem;
+    gap: 0.65rem 1.25rem;
   }
 
   .header-left {
-    display: flex;
-    align-items: center;
-    gap: 1.5rem;
-    min-width: 0;
+    display: contents;
   }
 
   .brand-btn {
+    grid-column: 1;
     display: inline-flex;
     align-items: center;
     gap: 0.55rem;
     padding: 0.25rem 0.15rem;
+    min-block-size: 44px;
     border: none;
     background: transparent;
     color: var(--ink);
@@ -298,33 +237,35 @@
   }
 
   .primary-nav {
+    grid-column: 2;
+    min-width: 0;
     display: flex;
     align-items: stretch;
-    min-width: 0;
   }
 
+  /* All destinations stay visible by name: the list wraps instead of
+     scrolling off-canvas, so every item is reachable by touch and by
+     keyboard at narrow widths and under browser/text zoom. */
   .nav-list {
     display: flex;
+    flex-wrap: wrap;
     align-items: stretch;
-    gap: 0.25rem;
+    gap: 0.2rem;
+    width: 100%;
     margin: 0;
     padding: 0;
     list-style: none;
-    overflow-x: auto;
-    scrollbar-width: none;
-  }
-
-  .nav-list::-webkit-scrollbar {
-    display: none;
+    overflow: visible;
   }
 
   .nav-tab {
     position: relative;
     display: inline-flex;
     align-items: center;
+    justify-content: center;
     gap: 0.45rem;
-    padding: 0.5rem 0.75rem;
-    min-block-size: 60px;
+    padding: 0.5rem 0.7rem;
+    min-block-size: 44px;
     border: none;
     background: transparent;
     color: var(--ink-muted);
@@ -334,7 +275,6 @@
     text-decoration: none;
     cursor: pointer;
     white-space: nowrap;
-    transition: color 140ms ease;
   }
 
   .nav-tab:hover {
@@ -343,7 +283,7 @@
 
   .nav-tab.is-active {
     color: var(--accent);
-    font-weight: 600;
+    font-weight: 650;
   }
 
   .nav-tab.is-active::after {
@@ -360,7 +300,7 @@
     width: 7px;
     height: 7px;
     border-radius: 50%;
-    background: var(--accent);
+    background: var(--border-strong);
     flex-shrink: 0;
   }
 
@@ -369,10 +309,10 @@
   }
 
   .header-right {
+    grid-column: 3;
     display: flex;
-    flex-wrap: wrap;
     align-items: center;
-    gap: 0.75rem;
+    gap: 0.65rem;
   }
 
   .theme-switcher {
@@ -387,9 +327,11 @@
   .theme-btn {
     display: inline-flex;
     align-items: center;
+    justify-content: center;
     gap: 0.35rem;
-    padding: 0.32rem 0.62rem;
-    min-block-size: 30px;
+    min-width: 0;
+    padding: 0.32rem 0.58rem;
+    min-block-size: 34px;
     border: none;
     border-radius: calc(var(--radius-md) - 3px);
     background: transparent;
@@ -399,7 +341,6 @@
     font-weight: 500;
     cursor: pointer;
     white-space: nowrap;
-    transition: background-color 140ms ease, color 140ms ease;
   }
 
   .theme-btn:hover {
@@ -409,8 +350,7 @@
   .theme-btn[aria-pressed="true"] {
     background: var(--surface-elevated);
     color: var(--ink);
-    font-weight: 600;
-    box-shadow: var(--shadow-sm);
+    font-weight: 650;
   }
 
   :global(html[data-theme="high-contrast"]) .theme-btn[aria-pressed="true"] {
@@ -428,6 +368,8 @@
     display: inline-flex;
     align-items: center;
     gap: 0.4rem;
+    min-width: 0;
+    max-width: 160px;
     padding: 0.2rem 0.6rem;
     min-block-size: 30px;
     border: 1px solid var(--border);
@@ -436,6 +378,13 @@
     font-size: 0.8rem;
     font-weight: 500;
     color: var(--ink);
+  }
+
+  .user-handle {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .user-avatar {
@@ -481,19 +430,113 @@
     justify-content: flex-start;
   }
 
-  .go-live-btn {
-    border-radius: var(--radius-md);
-    padding-inline: 0.95rem;
+  @media (max-width: 1180px) {
+    .header-inner {
+      grid-template-columns: 1fr auto;
+      padding-block: 0.45rem;
+    }
+
+    .brand-btn {
+      grid-column: 1;
+      grid-row: 1;
+    }
+
+    .header-right {
+      grid-column: 2;
+      grid-row: 1;
+    }
+
+    .primary-nav {
+      grid-column: 1 / -1;
+      grid-row: 2;
+    }
   }
 
-  @media (max-width: 960px) {
+  @media (max-width: 700px) {
     .header-inner {
-      padding-block: 0.5rem;
+      padding-inline: 0.85rem;
+      gap: 0.35rem 0.65rem;
+    }
+
+    .header-right {
+      display: contents;
+    }
+
+    .auth-actions {
+      grid-column: 2;
+      grid-row: 1;
+      justify-self: end;
+    }
+
+    .theme-switcher {
+      grid-column: 1 / -1;
+      grid-row: 3;
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      margin-block-start: 0.15rem;
+    }
+
+    .theme-btn {
+      /* Label may wrap inside its equal grid column at 320px / high zoom
+         instead of overflowing the column edge-on. */
+      min-block-size: 44px;
+      white-space: normal;
+      text-align: center;
+    }
+
+    .primary-nav {
+      grid-row: 2;
+    }
+
+    .nav-list {
+      padding-block-end: 0.2rem;
     }
 
     .nav-tab {
-      min-block-size: 40px;
-      padding: 0.4rem 0.6rem;
+      padding-inline: 0.75rem;
+    }
+  }
+
+  @media (pointer: coarse) {
+    .theme-btn {
+      min-block-size: 44px;
+    }
+  }
+
+  /* Short landscape viewports (and high browser zoom, which also shrinks
+     CSS height): unstuck the header so playback controls are not crowded
+     out by a multi-row sticky header. */
+  @media (max-height: 600px) {
+    .site-header {
+      position: static;
+    }
+  }
+
+  @media (max-width: 380px) {
+    .wordmark {
+      font-size: 1.08rem;
+    }
+
+    .brand-icon {
+      width: 26px;
+    }
+
+    .brand-btn {
+      gap: 0.35rem;
+    }
+
+    .theme-btn {
+      font-size: 0.72rem;
+      padding-inline: 0.3rem;
+    }
+
+    .nav-list {
+      gap: 0;
+    }
+
+    .nav-tab {
+      padding-inline: 0.55rem;
+      font-size: 0.82rem;
     }
   }
 </style>

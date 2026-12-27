@@ -162,7 +162,7 @@ func TestClipCardPNGAndOGTags(t *testing.T) {
 		t.Fatalf("unexpected card_png_url: %q", created.CardPNGURL)
 	}
 
-	// GET /v1/clips/{id}/card.png returns a valid 1200x630 PNG with CORS * and Cache-Control.
+	// GET /v1/clips/{id}/card.png returns a valid 1200x630 PNG without wildcard CORS and with Cache-Control.
 	pngResp, err := srv.Client().Get(srv.URL + created.CardPNGURL)
 	if err != nil {
 		t.Fatalf("GET card.png: %v", err)
@@ -179,8 +179,8 @@ func TestClipCardPNGAndOGTags(t *testing.T) {
 	if pngResp.Header.Get("Cache-Control") != "public, max-age=3600" {
 		t.Fatalf("expected Cache-Control public, max-age=3600, got %q", pngResp.Header.Get("Cache-Control"))
 	}
-	if pngResp.Header.Get("Access-Control-Allow-Origin") != "*" {
-		t.Fatalf("expected CORS * on card.png, got %q", pngResp.Header.Get("Access-Control-Allow-Origin"))
+	if pngResp.Header.Get("Access-Control-Allow-Origin") != "" {
+		t.Fatalf("unexpected CORS * on card.png, got %q", pngResp.Header.Get("Access-Control-Allow-Origin"))
 	}
 
 	img, err := png.Decode(bytes.NewReader(pngBytes))
