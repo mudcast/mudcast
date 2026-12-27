@@ -20,8 +20,11 @@ const (
 	telnetSE   byte = 240 // 0xF0
 	telnetEOR  byte = 239 // 0xEF
 
-	teloptEcho byte = 1   // RFC 857
-	teloptGMCP byte = 201 // 0xC9
+	teloptEcho  byte = 1   // RFC 857
+	teloptMCCP1 byte = 85  // MUD Client Compression Protocol v1
+	teloptMCCP2 byte = 86  // MUD Client Compression Protocol v2
+	teloptMCCP3 byte = 87  // MUD Client Compression Protocol v3 (client->server)
+	teloptGMCP  byte = 201 // 0xC9
 
 	maxFilterLineBytes = 16 * 1024
 	maxFilterSBBytes   = 64 * 1024

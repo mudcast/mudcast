@@ -922,6 +922,7 @@ type clientLineFilter struct {
 
 	state     clientLineState
 	iacReturn clientLineState
+	iacCmd    byte
 	skipLF    bool
 	cmdBuf    []byte
 	outBuf    bytes.Buffer
@@ -949,7 +950,6 @@ func (f *clientLineFilter) feed(chunk []byte) error {
 
 			switch b {
 			case telnetIAC:
-				f.outBuf.WriteByte(b)
 				f.iacReturn = clLineStart
 				f.state = clIAC
 			case '\r', '\n':
@@ -970,7 +970,6 @@ func (f *clientLineFilter) feed(chunk []byte) error {
 			f.outBuf.WriteByte('#')
 			switch b {
 			case telnetIAC:
-				f.outBuf.WriteByte(b)
 				f.iacReturn = clPassthrough
 				f.state = clIAC
 			case '\r', '\n':
@@ -1011,27 +1010,43 @@ func (f *clientLineFilter) feed(chunk []byte) error {
 			}
 
 		case clPassthrough:
-			f.outBuf.WriteByte(b)
 			switch b {
 			case telnetIAC:
 				f.iacReturn = clPassthrough
 				f.state = clIAC
 			case '\r', '\n':
+				f.outBuf.WriteByte(b)
 				f.state = clLineStart
+			default:
+				f.outBuf.WriteByte(b)
 			}
 
 		case clIAC:
-			f.outBuf.WriteByte(b)
 			switch b {
 			case telnetWILL, telnetWONT, telnetDO, telnetDONT:
+				f.iacCmd = b
 				f.state = clIACNeg
 			case telnetSB:
+				f.outBuf.WriteByte(telnetIAC)
+				f.outBuf.WriteByte(b)
 				f.state = clIACSB
 			default:
+				f.outBuf.WriteByte(telnetIAC)
+				f.outBuf.WriteByte(b)
 				f.state = f.iacReturn
 			}
 
 		case clIACNeg:
+			cmd := f.iacCmd
+			// Decline MCCP1/2/3 compression so the proxy can inspect Telnet/ECHO/GMCP
+			// and inject local [mudcast] status lines without corrupting a zlib stream.
+			if cmd == telnetDO && (b == teloptMCCP1 || b == teloptMCCP2 || b == teloptMCCP3) {
+				cmd = telnetDONT
+			} else if cmd == telnetWILL && b == teloptMCCP3 {
+				cmd = telnetWONT
+			}
+			f.outBuf.WriteByte(telnetIAC)
+			f.outBuf.WriteByte(cmd)
 			f.outBuf.WriteByte(b)
 			f.state = f.iacReturn
 

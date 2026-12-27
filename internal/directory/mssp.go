@@ -79,7 +79,14 @@ func FetchMSSP(ctx context.Context, addr string) (map[string]string, error) {
 	state := stateText
 	var sbOpt byte
 	var sbBuf []byte
-	sentDoMSSP := false
+	// Proactively send IAC DO MSSP on connect: some servers (e.g. FluffOS/Discworld,
+	// Procedural Realms) do not advertise IAC WILL MSSP first and only emit MSSP
+	// in response to a client-initiated IAC DO MSSP, while servers that advertise
+	// IAC WILL MSSP first accept the early IAC DO MSSP cleanly.
+	if _, err := conn.Write([]byte{telnetIAC, telnetDO, teloptMSSP}); err != nil {
+		return nil, fmt.Errorf("directory: send IAC DO MSSP: %w", err)
+	}
+	sentDoMSSP := true
 	totalRead := 0
 	buf := make([]byte, 1024)
 

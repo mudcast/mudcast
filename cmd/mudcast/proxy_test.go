@@ -668,6 +668,42 @@ func TestClientLineFilterSplitPackets(t *testing.T) {
 	}
 }
 
+func TestClientLineFilterDeclinesMCCP(t *testing.T) {
+	var upstream bytes.Buffer
+	lf := newClientLineFilter(&upstream, nil)
+
+	// Feed split and inline MCCP1/2/3 negotiations alongside normal options and text.
+	chunks := [][]byte{
+		{telnetIAC},
+		{telnetDO, teloptMCCP2},
+		{telnetIAC, telnetDO, teloptMCCP1},
+		{telnetIAC, telnetDO, teloptMCCP3},
+		{telnetIAC, telnetWILL, teloptMCCP3},
+		{telnetIAC, telnetDO, teloptGMCP},
+		[]byte("look\r\n"),
+	}
+	for _, ch := range chunks {
+		if err := lf.feed(ch); err != nil {
+			t.Fatalf("feed error: %v", err)
+		}
+	}
+	if err := lf.flushEOF(); err != nil {
+		t.Fatalf("flushEOF: %v", err)
+	}
+
+	want := []byte{
+		telnetIAC, telnetDONT, teloptMCCP2,
+		telnetIAC, telnetDONT, teloptMCCP1,
+		telnetIAC, telnetDONT, teloptMCCP3,
+		telnetIAC, telnetWONT, teloptMCCP3,
+		telnetIAC, telnetDO, teloptGMCP,
+	}
+	want = append(want, []byte("look\r\n")...)
+	if !bytes.Equal(upstream.Bytes(), want) {
+		t.Fatalf("unexpected upstream bytes:\ngot:  %x\nwant: %x", upstream.Bytes(), want)
+	}
+}
+
 func TestCLISubcommandsAndDefaults(t *testing.T) {
 	var out, errBuf bytes.Buffer
 	if code := run([]string{"version"}, &out, &errBuf); code != 0 || !strings.Contains(out.String(), "mudcast ") {

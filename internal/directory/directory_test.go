@@ -353,3 +353,57 @@ func TestParseMSSPPayload_Helper(t *testing.T) {
 		t.Fatalf("unexpected parsed map: %+v", parsed)
 	}
 }
+
+func TestFetchMSSP_ProactiveClientDO(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	defer ln.Close()
+
+	// Simulates servers like Discworld (FluffOS) and Procedural Realms that do NOT
+	// advertise IAC WILL MSSP proactively and only respond after client sends IAC DO MSSP.
+	serverErr := make(chan error, 1)
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			serverErr <- err
+			return
+		}
+		defer conn.Close()
+		_ = conn.SetDeadline(time.Now().Add(2 * time.Second))
+
+		// Server sends only unrelated option (e.g. DO TTYPE), NOT WILL MSSP.
+		_, _ = conn.Write([]byte{telnetIAC, telnetDO, 24})
+
+		reply := make([]byte, 3)
+		if _, err := conn.Read(reply); err != nil {
+			serverErr <- err
+			return
+		}
+		if !bytes.Equal(reply, []byte{telnetIAC, telnetDO, teloptMSSP}) {
+			serverErr <- errors.New("expected proactive IAC DO MSSP from client")
+			return
+		}
+
+		// Now respond with WILL MSSP + SB MSSP payload.
+		_, _ = conn.Write([]byte{telnetIAC, telnetWILL, teloptMSSP})
+		_, err = conn.Write(buildMSSPSubneg([][2]string{
+			{"NAME", "Discworld"},
+			{"PLAYERS", "84"},
+			{"CODEBASE", "FluffOS"},
+		}))
+		serverErr <- err
+	}()
+
+	got, err := FetchMSSP(context.Background(), ln.Addr().String())
+	if err != nil {
+		t.Fatalf("FetchMSSP failed: %v", err)
+	}
+	if err := <-serverErr; err != nil {
+		t.Fatalf("mock server error: %v", err)
+	}
+	if got["NAME"] != "Discworld" || ParseMSSPPlayers(got) != 84 || got["CODEBASE"] != "FluffOS" {
+		t.Fatalf("unexpected MSSP fields: %+v", got)
+	}
+}
