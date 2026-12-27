@@ -170,3 +170,7 @@ New contributors are very welcome — whether you write Go, JavaScript, Lua (Mud
 
 - Code: [Apache-2.0](LICENSE)
 - Protocol specifications under `docs/spec/`: [CC0-1.0](docs/spec/LICENSE)
+
+---
+
+If you like this project, please consider donating to [withmorehope.org](https://withmorehope.org).
