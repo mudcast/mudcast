@@ -1,0 +1,576 @@
+---
+// Interactive MUD Admin Badge & Embed Builder (zero-dependency vanilla client island)
+---
+
+<section class="mc-builder not-content" aria-labelledby="mc-builder-heading">
+  <div class="mc-builder-header">
+    <div>
+      <h2 id="mc-builder-heading">Interactive Badge &amp; Embed Builder</h2>
+      <p class="mc-builder-sub">
+        Configure your MUD slug and hub URL to preview both badge styles and copy ready-to-paste
+        Markdown, HTML, and zero-build <code>&lt;mudcast-player&gt;</code> embed snippets.
+      </p>
+    </div>
+  </div>
+
+  <form class="mc-form" id="mc-badge-form" onsubmit="return false;">
+    <div class="mc-field">
+      <label for="mc-slug">MUD Slug</label>
+      <input
+        id="mc-slug"
+        name="slug"
+        type="text"
+        value="darkpawns"
+        maxlength="96"
+        autocomplete="off"
+        spellcheck="false"
+        placeholder="e.g. darkpawns"
+      />
+      <span class="mc-hint">Matches your <code>/.well-known/mudcast.json</code> slug or domain.</span>
+    </div>
+
+    <div class="mc-field">
+      <label for="mc-hub">Hub Base URL</label>
+      <input
+        id="mc-hub"
+        name="hub"
+        type="url"
+        value="https://mudcast.org"
+        autocomplete="off"
+        spellcheck="false"
+        placeholder="https://mudcast.org"
+      />
+      <span class="mc-hint">Use <code>https://mudcast.org</code> or your self-hosted hub URL.</span>
+    </div>
+
+    <div class="mc-field">
+      <label for="mc-label">Left Label <span class="mc-opt">(optional, max 24 chars)</span></label>
+      <input
+        id="mc-label"
+        name="label"
+        type="text"
+        value="MUDcast"
+        maxlength="24"
+        autocomplete="off"
+        placeholder="MUDcast"
+      />
+    </div>
+
+    <div class="mc-field">
+      <label for="mc-stream">Stream ID <span class="mc-opt">(for player embed)</span></label>
+      <input
+        id="mc-stream"
+        name="stream"
+        type="text"
+        value="live-stream-id"
+        autocomplete="off"
+        spellcheck="false"
+        placeholder="live-stream-id"
+      />
+    </div>
+
+    <fieldset class="mc-fieldset">
+      <legend>Badge Style</legend>
+      <div class="mc-radios">
+        <label class="mc-radio">
+          <input type="radio" name="style" value="flat" checked />
+          <span><strong>Flat</strong> (20px GitHub README shield)</span>
+        </label>
+        <label class="mc-radio">
+          <input type="radio" name="style" value="broadcast" />
+          <span><strong>Broadcast</strong> (28px tally-lamp pill)</span>
+        </label>
+      </div>
+    </fieldset>
+
+    <fieldset class="mc-fieldset">
+      <legend>Preview State</legend>
+      <div class="mc-radios">
+        <label class="mc-radio">
+          <input type="radio" name="previewState" value="live" checked />
+          <span>Live (2 streams)</span>
+        </label>
+        <label class="mc-radio">
+          <input type="radio" name="previewState" value="verified" />
+          <span>Verified (idle)</span>
+        </label>
+        <label class="mc-radio">
+          <input type="radio" name="previewState" value="default" />
+          <span>Unverified (idle)</span>
+        </label>
+      </div>
+    </fieldset>
+  </form>
+
+  <div class="mc-preview-card">
+    <div class="mc-preview-meta">
+      <span class="mc-preview-title">Live SVG Preview</span>
+      <code id="mc-badge-url" class="mc-url-pill"></code>
+    </div>
+    <div id="mc-preview-stage" class="mc-preview-stage" aria-live="polite"></div>
+    <p id="mc-url-error" class="mc-error" role="alert" hidden></p>
+  </div>
+
+  <div class="mc-snippets">
+    <div class="mc-snippet">
+      <div class="mc-snippet-head">
+        <h3>GitHub README Markdown</h3>
+        <button type="button" class="mc-copy-btn" data-copy-target="mc-out-md">Copy Markdown</button>
+      </div>
+      <pre><code id="mc-out-md"></code></pre>
+    </div>
+
+    <div class="mc-snippet">
+      <div class="mc-snippet-head">
+        <h3>HTML Badge Snippet</h3>
+        <button type="button" class="mc-copy-btn" data-copy-target="mc-out-html">Copy HTML</button>
+      </div>
+      <pre><code id="mc-out-html"></code></pre>
+    </div>
+
+    <div class="mc-snippet">
+      <div class="mc-snippet-head">
+        <h3>Zero-Build <code>&lt;mudcast-player&gt;</code> Embed</h3>
+        <button type="button" class="mc-copy-btn" data-copy-target="mc-out-embed">Copy Embed</button>
+      </div>
+      <pre><code id="mc-out-embed"></code></pre>
+    </div>
+  </div>
+
+  <p id="mc-copy-status" class="sr-only" aria-live="polite"></p>
+</section>
+
+<script>
+  (() => {
+    const form = document.getElementById('mc-badge-form');
+    if (!form) return;
+
+    const slugInput = document.getElementById('mc-slug') as HTMLInputElement;
+    const hubInput = document.getElementById('mc-hub') as HTMLInputElement;
+    const labelInput = document.getElementById('mc-label') as HTMLInputElement;
+    const streamInput = document.getElementById('mc-stream') as HTMLInputElement;
+    const previewStage = document.getElementById('mc-preview-stage') as HTMLDivElement;
+    const badgeUrlEl = document.getElementById('mc-badge-url') as HTMLElement;
+    const urlErrorEl = document.getElementById('mc-url-error') as HTMLParagraphElement;
+    const outMd = document.getElementById('mc-out-md') as HTMLElement;
+    const outHtml = document.getElementById('mc-out-html') as HTMLElement;
+    const outEmbed = document.getElementById('mc-out-embed') as HTMLElement;
+    const copyStatus = document.getElementById('mc-copy-status') as HTMLParagraphElement;
+
+    const SVG_NS = 'http://www.w3.org/2000/svg';
+
+    function sanitizeSlug(raw: string): string {
+      const cleaned = raw.trim().replace(/[/\\\s]+/g, '');
+      return cleaned.slice(0, 96) || 'yourmud';
+    }
+
+    function parseSafeHub(raw: string): string | null {
+      try {
+        const u = new URL(raw.trim());
+        if (u.protocol !== 'http:' && u.protocol !== 'https:') return null;
+        return u.origin + u.pathname.replace(/\/+$/, '');
+      } catch {
+        return null;
+      }
+    }
+
+    function estimateWidth(text: string): number {
+      return text.length * 7 + 16;
+    }
+
+    function svgEl(tag: string, attrs: Record<string, string | number>, text?: string): SVGElement {
+      const el = document.createElementNS(SVG_NS, tag);
+      for (const [k, v] of Object.entries(attrs)) {
+        el.setAttribute(k, String(v));
+      }
+      if (text !== undefined) {
+        el.textContent = text;
+      }
+      return el;
+    }
+
+    function buildPreviewSVG(
+      style: string,
+      label: string,
+      status: string,
+      color: string,
+      isLive: boolean
+    ): SVGElement {
+      if (style === 'broadcast') {
+        const leftW = estimateWidth(label) + 14;
+        const rightW = estimateWidth(status) + 10;
+        const totalW = leftW + rightW;
+        const aria = `${label} — ${status}`;
+        const lampFill = isLive ? '#ff4d42' : '#3fb950';
+
+        const svg = svgEl('svg', {
+          xmlns: SVG_NS,
+          width: totalW,
+          height: 28,
+          role: 'img',
+          'aria-label': aria,
+        });
+        svg.appendChild(svgEl('title', {}, aria));
+        svg.appendChild(
+          svgEl('rect', {
+            x: 0.5,
+            y: 0.5,
+            width: totalW - 1,
+            height: 27,
+            rx: 4,
+            fill: '#111419',
+            stroke: '#2c3340',
+          })
+        );
+        svg.appendChild(
+          svgEl('rect', {
+            x: leftW,
+            y: 1,
+            width: rightW - 1,
+            height: 26,
+            rx: 3,
+            fill: color,
+          })
+        );
+        svg.appendChild(svgEl('circle', { cx: 13, cy: 14, r: 4, fill: lampFill }));
+
+        const g = svgEl('g', {
+          'font-family': 'ui-monospace,SFMono-Regular,Menlo,Consolas,monospace',
+          'text-rendering': 'geometricPrecision',
+          'font-size': 11.5,
+        });
+        g.appendChild(svgEl('text', { x: 23, y: 18, fill: '#eef1f5', 'font-weight': 700 }, label));
+        g.appendChild(
+          svgEl(
+            'text',
+            {
+              x: leftW + Math.floor(rightW / 2),
+              y: 18,
+              fill: '#ffffff',
+              'font-weight': 700,
+              'text-anchor': 'middle',
+            },
+            status
+          )
+        );
+        svg.appendChild(g);
+        return svg;
+      }
+
+      const leftW = estimateWidth(label);
+      const dotPad = isLive ? 12 : 0;
+      const rightW = estimateWidth(status) + dotPad;
+      const totalW = leftW + rightW;
+      const leftX = Math.floor(leftW / 2);
+      const rightX = leftW + Math.floor((rightW + dotPad) / 2);
+      const aria = `${label}: ${status}`;
+
+      const svg = svgEl('svg', {
+        xmlns: SVG_NS,
+        width: totalW,
+        height: 20,
+        role: 'img',
+        'aria-label': aria,
+      });
+      svg.appendChild(svgEl('title', {}, aria));
+      const clip = svgEl('clipPath', { id: 'mc-badge-clip' });
+      clip.appendChild(svgEl('rect', { width: totalW, height: 20, rx: 3, fill: '#fff' }));
+      svg.appendChild(clip);
+
+      const bg = svgEl('g', { 'clip-path': 'url(#mc-badge-clip)' });
+      bg.appendChild(svgEl('rect', { width: leftW, height: 20, fill: '#181c22' }));
+      bg.appendChild(svgEl('rect', { x: leftW, width: rightW, height: 20, fill: color }));
+      svg.appendChild(bg);
+
+      if (isLive) {
+        svg.appendChild(svgEl('circle', { cx: leftW + 10, cy: 10, r: 3.2, fill: '#ffffff' }));
+      }
+
+      const textGroup = svgEl('g', {
+        fill: '#ffffff',
+        'text-anchor': 'middle',
+        'font-family': 'Verdana,Geneva,DejaVu Sans,sans-serif',
+        'text-rendering': 'geometricPrecision',
+        'font-size': 11,
+      });
+      textGroup.appendChild(svgEl('text', { x: leftX, y: 14, 'font-weight': 600 }, label));
+      textGroup.appendChild(svgEl('text', { x: rightX, y: 14, 'font-weight': 700 }, status));
+      svg.appendChild(textGroup);
+      return svg;
+    }
+
+    function update() {
+      const slug = sanitizeSlug(slugInput.value);
+      const safeHub = parseSafeHub(hubInput.value);
+      const label = (labelInput.value.trim() || 'MUDcast').slice(0, 24);
+      const streamId = streamInput.value.trim().replace(/["<>]/g, '') || 'live-stream-id';
+      const style = (form.querySelector('input[name="style"]:checked') as HTMLInputElement)?.value || 'flat';
+      const previewState =
+        (form.querySelector('input[name="previewState"]:checked') as HTMLInputElement)?.value || 'live';
+
+      if (!safeHub) {
+        urlErrorEl.textContent = 'Hub URL must be a valid http:// or https:// URL.';
+        urlErrorEl.hidden = false;
+      } else {
+        urlErrorEl.hidden = true;
+      }
+
+      const hub = safeHub || 'https://mudcast.org';
+      const params = new URLSearchParams();
+      if (style === 'broadcast') params.set('style', 'broadcast');
+      if (label !== 'MUDcast') params.set('label', label);
+
+      const qs = params.toString();
+      const badgeUrl = `${hub}/v1/muds/${encodeURIComponent(slug)}/badge.svg${qs ? `?${qs}` : ''}`;
+      const watchUrl = `${hub}/?mud=${encodeURIComponent(slug)}`;
+
+      badgeUrlEl.textContent = badgeUrl;
+
+      let statusText = 'watch live';
+      let statusColor = '#3b4754';
+      let isLive = false;
+      if (previewState === 'live') {
+        statusText = 'LIVE · 2 streams (14 watching)';
+        statusColor = '#d93829';
+        isLive = true;
+      } else if (previewState === 'verified') {
+        statusText = 'verified · watch live';
+        statusColor = '#1f7a53';
+      }
+
+      previewStage.replaceChildren(buildPreviewSVG(style, label, statusText, statusColor, isLive));
+
+      outMd.textContent = `[![${label} Live Status](${badgeUrl})](${watchUrl})`;
+      outHtml.textContent = `<a href="${watchUrl}" rel="noopener">\n  <img src="${badgeUrl}" alt="${label} live status for ${slug}" />\n</a>`;
+      outEmbed.textContent = `<script type="module" src="${hub}/packages/player/mudcast-player.js"><\/script>\n<mudcast-player\n  hub-url="${hub}"\n  stream-id="${streamId}"\n  theme="dark"\n></mudcast-player>`;
+    }
+
+    form.addEventListener('input', update);
+    form.addEventListener('change', update);
+
+    document.querySelectorAll<HTMLButtonElement>('.mc-copy-btn').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const targetId = btn.dataset.copyTarget;
+        if (!targetId) return;
+        const target = document.getElementById(targetId);
+        if (!target || !target.textContent) return;
+
+        try {
+          await navigator.clipboard.writeText(target.textContent);
+          const prev = btn.textContent;
+          btn.textContent = 'Copied!';
+          copyStatus.textContent = 'Snippet copied to clipboard.';
+          setTimeout(() => {
+            btn.textContent = prev;
+          }, 1600);
+        } catch {
+          copyStatus.textContent = 'Clipboard copy failed. Select and copy manually.';
+        }
+      });
+    });
+
+    update();
+  })();
+</script>
+
+<style>
+  .mc-builder {
+    border: 1px solid var(--mc-border);
+    background: var(--mc-surface);
+    border-radius: 10px;
+    padding: 1.25rem;
+    margin: 1.5rem 0;
+  }
+
+  .mc-builder-header h2 {
+    margin: 0 0 0.35rem;
+    font-size: 1.25rem;
+    color: var(--mc-ink);
+  }
+
+  .mc-builder-sub {
+    margin: 0 0 1.25rem;
+    font-size: 0.92rem;
+    color: var(--mc-ink-muted);
+    line-height: 1.5;
+  }
+
+  .mc-form {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+    gap: 1rem;
+    margin-bottom: 1.25rem;
+  }
+
+  .mc-field {
+    display: flex;
+    flex-direction: column;
+    gap: 0.35rem;
+  }
+
+  .mc-field label,
+  .mc-fieldset legend {
+    font-size: 0.85rem;
+    font-weight: 600;
+    color: var(--mc-ink);
+  }
+
+  .mc-opt {
+    font-weight: 400;
+    color: var(--mc-ink-muted);
+  }
+
+  .mc-field input[type='text'],
+  .mc-field input[type='url'] {
+    background: var(--mc-bg);
+    color: var(--mc-ink);
+    border: 1px solid var(--mc-border-strong);
+    border-radius: 6px;
+    padding: 0.5rem 0.65rem;
+    font-family: var(--sl-font-mono);
+    font-size: 0.875rem;
+  }
+
+  .mc-hint {
+    font-size: 0.78rem;
+    color: var(--mc-ink-muted);
+  }
+
+  .mc-fieldset {
+    border: 1px solid var(--mc-border);
+    border-radius: 8px;
+    padding: 0.65rem 0.85rem;
+    margin: 0;
+  }
+
+  .mc-radios {
+    display: flex;
+    flex-direction: column;
+    gap: 0.4rem;
+    margin-top: 0.35rem;
+  }
+
+  .mc-radio {
+    display: flex;
+    align-items: center;
+    gap: 0.45rem;
+    font-size: 0.85rem;
+    color: var(--mc-ink);
+    cursor: pointer;
+  }
+
+  .mc-preview-card {
+    background: var(--mc-terminal-bg);
+    border: 1px solid var(--mc-border);
+    border-radius: 8px;
+    padding: 1rem;
+    margin-bottom: 1.25rem;
+  }
+
+  .mc-preview-meta {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    margin-bottom: 0.85rem;
+  }
+
+  .mc-preview-title {
+    font-size: 0.78rem;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: #94a3b8;
+  }
+
+  .mc-url-pill {
+    font-size: 0.78rem;
+    color: #93c5fd;
+    background: rgba(59, 130, 246, 0.14);
+    border: 1px solid rgba(59, 130, 246, 0.35);
+    border-radius: 4px;
+    padding: 0.15rem 0.45rem;
+    word-break: break-all;
+  }
+
+  .mc-preview-stage {
+    min-height: 44px;
+    display: flex;
+    align-items: center;
+    justify-content: flex-start;
+    padding: 0.5rem 0.25rem;
+  }
+
+  .mc-error {
+    margin: 0.5rem 0 0;
+    color: #f87171;
+    font-size: 0.85rem;
+    font-weight: 600;
+  }
+
+  .mc-snippets {
+    display: flex;
+    flex-direction: column;
+    gap: 0.9rem;
+  }
+
+  .mc-snippet {
+    border: 1px solid var(--mc-border);
+    border-radius: 8px;
+    overflow: hidden;
+    background: var(--mc-bg);
+  }
+
+  .mc-snippet-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    padding: 0.55rem 0.85rem;
+    background: var(--mc-surface-elevated);
+    border-bottom: 1px solid var(--mc-border);
+  }
+
+  .mc-snippet-head h3 {
+    margin: 0;
+    font-size: 0.88rem;
+    color: var(--mc-ink);
+  }
+
+  .mc-copy-btn {
+    background: var(--mc-accent);
+    color: var(--mc-accent-ink);
+    border: none;
+    border-radius: 5px;
+    padding: 0.32rem 0.7rem;
+    font-size: 0.8rem;
+    font-weight: 600;
+    cursor: pointer;
+  }
+
+  .mc-copy-btn:hover {
+    background: var(--mc-accent-hover);
+  }
+
+  .mc-snippet pre {
+    margin: 0;
+    padding: 0.85rem;
+    overflow-x: auto;
+    font-size: 0.82rem;
+    line-height: 1.5;
+    color: var(--mc-ink);
+  }
+
+  .sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
+  }
+</style>

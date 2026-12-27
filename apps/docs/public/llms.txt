@@ -1,0 +1,80 @@
+# MUDcast — Open Live Streaming Protocol & Hub for MUDs
+
+> MUDcast (`github.com/mudcast/mudcast`) is an open, community-owned live streaming protocol (`MCSP v0.2`, CC0-1.0), self-hostable Go hub (`mudcast-server`), universal CLI proxy (`mudcast`), zero-build web player (`<mudcast-player>`), and MUD Admin Dev Kit.
+
+## Core Architectural Invariants
+
+- **Protocol Independence:** `MCSP v0.2`, `.mcast` NDJSON replays, `GMCP MUDcast 1`, and `/.well-known/mudcast.json` are CC0-1.0 public domain and decoupled from `mudcast.org`.
+- **Single Publication Timeline (`t_pub`):** `t_pub = t_now - max(mud_policy_min_delay, streamer_delay)`. No live WebSocket fanout, late-joiner `init` snapshot, `/v1/streams` listing, `/v1/muds/{slug}/badge.svg` badge, or `.mcast` clip may read ahead of `t_pub`.
+- **Panic Purge & Masking:** Frame code `p` wipes the entire unpublished delay ring `[t_pub, t_now]` and enters `blackout`, suppressing `o`, `g`, `a`, and `m` frames across all consumers.
+- **Authentication != Privacy:** `verified_mud` (Ed25519 `/.well-known/mudcast.json`), `privacy_mode` (`structural` vs `heuristic` vs `none`), and `delay_enforced` are independent capabilities.
+- **Zero Credentials Over Telnet:** Broadcaster authentication uses RFC 8628 device pairing over HTTPS (`POST /v1/device/code`, `POST /v1/device/token`). Persistent Bearer tokens never touch Telnet.
+- **Accessibility Is Founding:** Real selectable UTF-8 text (never canvas-only), controlled screen-reader speech pacing with Pause & Catch-Up (`Alt+P` / `Alt+C`), spoken GMCP/AI status on demand (`Alt+V` / `Alt+R` / `Alt+A`), WCAG AAA High Contrast (`prefers-contrast: more`), and first-class TinTin++ support.
+
+## HTTP & WebSocket API Endpoints (`mudcast-server`)
+
+### Public Consumer Endpoints (`Access-Control-Allow-Origin: *`)
+- `GET /v1/streams` — List live streams published at `<= t_pub`.
+- `GET /v1/watch/{id}` — WebSocket viewer fanout (`init` snapshot + live MCSP frames at `<= t_pub`).
+- `GET /v1/streams/{id}/clip.mcast` — Export `.mcast` NDJSON clip from published history.
+- `GET /v1/muds` — List directory MUDs (with Telnet MSSP Option 70 metadata & verification status).
+- `GET /v1/muds/{slug}/badge.svg?style=flat|broadcast&label=MUDcast` — Dynamic live-status SVG badge (`Cache-Control: public, max-age=30`, strictly reads `<= t_pub`).
+- `GET /v1/clips` — List saved clips.
+- `GET /v1/clips/{id}/card.svg` — Shareable SVG clip card.
+- `GET /v1/clips/{id}.mcast` — Download saved `.mcast` NDJSON clip.
+- `GET /clip/{id}` — Shareable clip page with Open Graph metadata.
+- `GET /packages/core/index.js` & `GET /packages/player/mudcast-player.js` — Zero-build ES Modules.
+
+### Ingest, Device Pairing & Admin Endpoints (never wildcard CORS)
+- `GET /v1/ingest` — WebSocket MCSP v0.2 producer ingest (`hello`/`welcome` + frames).
+- `POST /v1/ingest/batch` — HTTPS micro-batch ingest (~250ms, idempotent via `batch_id` + `first_seq`..`last_seq`, used by pure-Lua Mudlet `mudcast.mpackage`).
+- `POST /v1/streams/{id}/clips` — Create a saved `.mcast` clip from published history.
+- `POST /v1/muds/verify` — Trigger `/.well-known/mudcast.json` fetch & verification.
+- `POST /v1/device/code` — Start RFC 8628 device pairing flow.
+- `POST /v1/device/token` — Poll for session-bound Bearer ingest token.
+- `GET /pair` — Browser device-code approval UI.
+
+## Wire Protocol (`MCSP v0.2`) Frame Vocabulary
+
+Frames are UTF-8 JSON arrays `[seq, dt_ms, code, payload, pane?]`:
+- `init`: Delayed `t_pub` snapshot (metadata, capabilities, `term`, `gmcp_published`, last 150 lines of SGR-clean scrollback, recent `a` decisions).
+- `o`: Output text (UTF-8 with ANSI SGR).
+- `g`: GMCP state update (`{"pkg": "Char.Vitals", "data": {...}}`).
+- `m`: Marker / bookmark (`{"label": "...", "kind": "clip"|"chapter"}`).
+- `r`: Terminal resize (`"80x28"`).
+- `a`: Optional AI agent decision trace (`{"choice": "...", "candidates": [...], "note": "..."}`).
+- `s`: Stream state (`{"mask": "none"|"map"|"blackout", "delay_sec": 90}`).
+- `p`: Panic purge (ingest control: wipes `[t_pub, t_now]` ring and enters `blackout`).
+- `x`: End of stream (`{"reason": "stopped"|"disconnect"|"revoked"}`).
+
+## CLI & Client Broadcasters
+
+- **Mudlet (`integrations/mudlet/mudcast.mpackage`):** Zero-dependency pure-Lua broadcaster using `postHTTP()` + `yajl`. Commands: `mc live [delay]`, `mc stop`, `mc mask`, `mc blackout`, `mc panic`, `mc clip [title]`, `mc delay <sec>`, `mc hub <url>`, `mc status`.
+- **TinTin++ (`integrations/tintin/mudcast.tin`):** Screen-reader-friendly `GMCP MUDcast 1` script (`#read integrations/tintin/mudcast.tin`) with zero ASCII box-art. Commands: `dp live`, `dp start`, `dp mask`, `dp blackout`, `dp unmask`, `dp panic`, `dp clip`, `dp stop`, `dp delay <sec>`. Also works with any MUD via `mudcast proxy`.
+- **Universal CLI Proxy (`cmd/mudcast`):** `mudcast proxy [--listen 127.0.0.1:4000] [--tls] [--hub https://mudcast.org] [--delay 30] [--encoding latin1|utf-8] <host:port>`. In-session commands: `##live`, `##mask`, `##blackout`, `##unmask`, `##panic`, `##clip`, `##stop`, `##help`.
+- **Ed25519 Keygen (`cmd/mudcast`):** `mudcast keygen [--kid <id>]` outputs `signing_keys` JSON snippet on stdout and `MUDCAST_SIGNING_KEY=...` seed on stderr.
+
+## Go SDK (`github.com/mudcast/mudcast/sdk/go`)
+
+- `mudcast.DialWSWithOptions(ctx, ingestURL, meta, mudcast.DialOptions{BearerToken, Attestation})`
+- `mudcast.GenerateSigningKey()`, `mudcast.ParseSigningKey(encoded)`, `mudcast.SignAttestation(priv, &att)`
+- Attestation canonical bytes: `"mudcast-attestation/1\n" + json({mud, character, broadcaster_type, min_delay_sec, issued_at, kid})` signed with Ed25519.
+
+## Zero-Build Web Embed (`@mudcast/player`)
+
+```html
+<script type="module" src="https://mudcast.org/packages/player/mudcast-player.js"></script>
+<mudcast-player hub-url="https://mudcast.org" stream-id="<id>" theme="dark"></mudcast-player>
+```
+Observed attributes: `stream-id`, `hub-url`, `theme` (`dark`, `paperback`, `high-contrast`).
+
+## Documentation Pages
+
+- `/` — Overview & quick navigation
+- `/guides/go-live/` — Go Live in Under 10 Minutes (Mudlet, TinTin++, `mudcast proxy`)
+- `/guides/mud-admins/` — MUD Admin Integration Guide (`/.well-known/mudcast.json`, Ed25519, Go SDK, GMCP, MSSP)
+- `/dev-kit/badges/` — Dynamic Live-Status Badges & Embeds (interactive builder)
+- `/guides/self-hosting/` — Self-Hosting Guide (single binary, Docker, isolated VPS behind Cloudflare)
+- `/reference/protocol/` — MCSP v0.2 Protocol & `.mcast` NDJSON Reference
+- `/reference/accessibility/` — Accessibility Contract & Keyboard Shortcuts
+- `/reference/compatibility/` — Engine & Client Compatibility Matrix

@@ -1,0 +1,164 @@
+/* MUDcast Design System tokens for Starlight (matches DESIGN.md) */
+
+:root {
+  /* Typography */
+  --sl-font: 'Inter', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  --sl-font-mono: 'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+
+  /* Dark Mode (Default) */
+  --sl-color-white: #f8fafc;
+  --sl-color-gray-1: #e2e8f0;
+  --sl-color-gray-2: #cbd5e1;
+  --sl-color-gray-3: #94a3b8;
+  --sl-color-gray-4: #475569;
+  --sl-color-gray-5: #334155;
+  --sl-color-gray-6: #1e293b;
+  --sl-color-black: #0f172a;
+
+  --sl-color-accent-low: #172554;
+  --sl-color-accent: #3b82f6;
+  --sl-color-accent-high: #93c5fd;
+
+  --sl-color-bg: #0f172a;
+  --sl-color-bg-nav: #0f172a;
+  --sl-color-bg-sidebar: #1e293b;
+  --sl-color-bg-inline-code: #1e293b;
+  --sl-color-hairline-light: #334155;
+  --sl-color-hairline: #334155;
+  --sl-color-hairline-shade: #080d18;
+
+  /* Semantic MUDcast tokens */
+  --mc-bg: #0f172a;
+  --mc-surface: #1e293b;
+  --mc-surface-elevated: #263348;
+  --mc-terminal-bg: #080d18;
+  --mc-border: #334155;
+  --mc-border-strong: #475569;
+  --mc-ink: #f8fafc;
+  --mc-ink-muted: #94a3b8;
+  --mc-accent: #3b82f6;
+  --mc-accent-hover: #2563eb;
+  --mc-accent-ink: #ffffff;
+  --mc-live: #ef4444;
+  --mc-verified: #10b981;
+}
+
+/* First-Class Light Mode (anti-halation daylight theme) */
+:root[data-theme='light'] {
+  --sl-color-white: #0f172a;
+  --sl-color-gray-1: #1e293b;
+  --sl-color-gray-2: #334155;
+  --sl-color-gray-3: #475569;
+  --sl-color-gray-4: #64748b;
+  --sl-color-gray-5: #cbd5e1;
+  --sl-color-gray-6: #f1f5f9;
+  --sl-color-gray-7: #f8fafc;
+  --sl-color-black: #ffffff;
+
+  --sl-color-accent-low: #dbeafe;
+  --sl-color-accent: #2563eb;
+  --sl-color-accent-high: #1d4ed8;
+
+  --sl-color-bg: #f8fafc;
+  --sl-color-bg-nav: #ffffff;
+  --sl-color-bg-sidebar: #ffffff;
+  --sl-color-bg-inline-code: #f1f5f9;
+  --sl-color-hairline-light: #cbd5e1;
+  --sl-color-hairline: #cbd5e1;
+  --sl-color-hairline-shade: #e2e8f0;
+
+  --mc-bg: #f8fafc;
+  --mc-surface: #ffffff;
+  --mc-surface-elevated: #f1f5f9;
+  --mc-terminal-bg: #0f172a;
+  --mc-border: #cbd5e1;
+  --mc-border-strong: #94a3b8;
+  --mc-ink: #0f172a;
+  --mc-ink-muted: #475569;
+  --mc-accent: #2563eb;
+  --mc-accent-hover: #1d4ed8;
+  --mc-accent-ink: #ffffff;
+  --mc-live: #dc2626;
+  --mc-verified: #059669;
+}
+
+/* WCAG AAA High Contrast Mode */
+@media (prefers-contrast: more) {
+  :root,
+  :root[data-theme='light'] {
+    --sl-color-bg: #000000;
+    --sl-color-bg-nav: #000000;
+    --sl-color-bg-sidebar: #000000;
+    --sl-color-bg-inline-code: #141414;
+    --sl-color-white: #ffffff;
+    --sl-color-gray-1: #ffffff;
+    --sl-color-gray-2: #e5e5e5;
+    --sl-color-gray-3: #e5e5e5;
+    --sl-color-gray-5: #00ffff;
+    --sl-color-gray-6: #141414;
+    --sl-color-black: #000000;
+    --sl-color-accent: #ffff00;
+    --sl-color-accent-high: #ffff00;
+    --sl-color-accent-low: #141414;
+    --sl-color-hairline-light: #00ffff;
+    --sl-color-hairline: #00ffff;
+
+    --mc-bg: #000000;
+    --mc-surface: #000000;
+    --mc-surface-elevated: #141414;
+    --mc-terminal-bg: #000000;
+    --mc-border: #00ffff;
+    --mc-border-strong: #ffff00;
+    --mc-ink: #ffffff;
+    --mc-ink-muted: #e5e5e5;
+    --mc-accent: #ffff00;
+    --mc-accent-hover: #00ffff;
+    --mc-accent-ink: #000000;
+    --mc-live: #ff4d4d;
+    --mc-verified: #00ff88;
+  }
+}
+
+/* High-contrast 3px keyboard focus rings */
+:focus-visible {
+  outline: 3px solid var(--mc-accent) !important;
+  outline-offset: 2px !important;
+}
+
+/* Tabular numerals for counts, delays, ports, and tables */
+table,
+td,
+th,
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Crisp monospace code blocks */
+pre,
+code {
+  font-family: var(--sl-font-mono);
+}
+
+.expressive-code pre {
+  border: 1px solid var(--mc-border);
+  border-radius: 6px;
+}
+
+/* Brand wordmark weight */
+.site-title {
+  font-weight: 700;
+  letter-spacing: -0.015em;
+  gap: 0.6rem;
+}
+
+/* Respect reduced motion */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

@@ -1,0 +1,35 @@
+---
+title: Engine & Client Compatibility Matrix
+description: Live end-to-end streaming, Telnet ECHO privacy, masking/panic, clip export, and MSSP discovery validation across real MUD engines and clients.
+---
+
+MUDcast is validated end-to-end against unrelated MUD server engines and real MUD clients (Milestone 0.4 Independence Validation).
+
+Every server below was streamed live through `mudcast proxy --delay 2` into `mudcast-server`, paired via RFC 8628 (`##live` + `POST /v1/device/approve`), verified on `GET /v1/streams` and WebSocket `GET /v1/watch/{id}`, and exported as `.mcast` clips and `card.svg` social cards.
+
+## Validated Server Engines
+
+| Platform | Engine / Stack | Encoding | Live Stream (`o` frames) | Raw `0xFF` IAC Leaks | Mask / Blackout / Panic | Clip + `card.svg` | Telnet MSSP (`FetchMSSP`) |
+|---|---|---|---|---|---|---|---|
+| **Dark Pawns** (`darkpawns.org`) | Founding Reference Server (Go) | UTF-8 | Pass (Native SDK + GMCP) | 0 | Pass (`map`, `blackout`, `none`) | Pass (`.mcast` + SVG) | Native `/.well-known/mudcast.json` |
+| **Evennia 6.1.0** (local) | Python / Twisted / Django | UTF-8 | Pass (43 frames) | 0 | Pass (`map`, `blackout`, `none`) | Pass (`.mcast` + SVG) | Pass (69 fields, 1 ms) |
+| **Aardwolf MUD** (`aardmud.org:4000`) | Classic ROM / C | Latin-1 | Pass (6 frames) | 0 | Pass (`map`, `blackout`, `none`) | Pass (`.mcast` + SVG) | N/A (MSSP not advertised) |
+| **Discworld MUD** (`discworld.starturtle.net:4242`) | FluffOS / LPMud | Latin-1 | Pass (29 frames) | 0 | Pass (`map`, `blackout`, `none`) | Pass (`.mcast` + SVG) | Pass (29 fields, 304 ms) |
+| **Procedural Realms** (`proceduralrealms.com:3000`) | Node.js (custom) | UTF-8 | Pass (3 frames) | 0 | Pass (`map`, `blackout`, `none`) | Pass (`.mcast` + SVG) | Pass (38 fields, 74 ms) |
+| **Alter Aeon** (`alteraeon.com:3000`) | Custom C | Latin-1 | Pass (6 frames) | 0 | Idle disconnect on login screen | Pass (`.mcast` + SVG) | Pass (58 fields, 200 ms) |
+| **Echo / GMCP Harness** (local RFC 857) | Telnet ECHO + GMCP | Latin-1 | Pass + 2 GMCP frames | 0 | `IAC WILL ECHO` suppressed secret | Pass (0 secret leaks) | N/A |
+
+## Validated Clients
+
+| Client | Target MUD | Validation Summary |
+|---|---|---|
+| **TinTin++ (`tt++ -G -s`)** | Evennia 6.1.0 | Real screen-reader-mode TinTin++ session over PTY through `mudcast proxy` with `##live`, login, `look`, `say`, `##stop`, and `.mcast` export. Zero MCCP2 compression errors and zero password leaks. |
+| **Mudlet 4.x (`mudcast.mpackage`)** | Any MUD | Pure-Lua HTTPS micro-batching (`POST /v1/ingest/batch`) with RFC 8628 pairing, heuristic privacy filter, `mc mask`, `mc blackout`, `mc panic`, and `mc clip`. |
+| **Scripted TCP/Telnet Client** | Evennia, Aardwolf, Discworld, Procedural Realms, Alter Aeon | End-to-end pairing, single `t_pub` delay ring, WebSocket fanout, `##mask`, `##blackout`, `##unmask`, `##panic`, `##clip`, and `card.svg`. |
+
+## Real-World Interoperability Fixes
+
+Testing against live, unrelated engines caught and resolved two subtle Telnet interoperability issues:
+
+1. **MCCP1/2/3 Compression Declination (`cmd/mudcast`):** When connecting TinTin++ to Evennia through `mudcast proxy`, MCCP2 zlib compression prevented transparent frame inspection and caused `#COMPRESSION ERROR, DISABLING MCCP2, RETVAL -3` when local `[mudcast]` status lines were injected. `mudcast proxy` now declines MCCP1 (85), MCCP2 (86), and MCCP3 (87) cleanly before forwarding to the upstream MUD.
+2. **Proactive Client-Initiated MSSP (`internal/directory`):** Discworld (FluffOS) and Procedural Realms (Node.js) wait for a client-initiated `IAC DO MSSP` rather than advertising `IAC WILL MSSP` on connect. `directory.FetchMSSP` now sends `IAC DO MSSP` immediately on connect, completing all four MSSP-supporting servers in 1–304 ms.

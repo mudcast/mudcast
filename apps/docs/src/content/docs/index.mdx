@@ -1,0 +1,75 @@
+---
+title: MUDcast Documentation & Admin Dev Kit
+description: Open live-streaming protocol, zero-build player, CLI proxy, and MUD Admin Dev Kit for text-based MUDs.
+template: splash
+hero:
+  tagline: Open live streaming, instant .mcast clips, and screen-reader-first spectating for text-based MUDs — zero lock-in, zero video compression.
+  actions:
+    - text: Go Live in Under 10 Minutes
+      link: /guides/go-live/
+      icon: right-arrow
+      variant: primary
+    - text: MUD Admin Dev Kit
+      link: /guides/mud-admins/
+      icon: open-book
+      variant: secondary
+    - text: Badge & Embed Builder
+      link: /dev-kit/badges/
+      icon: external
+      variant: minimal
+---
+
+import { Card, CardGrid, LinkCard } from '@astrojs/starlight/components';
+
+## Pick Your Path
+
+<CardGrid>
+  <Card title="Players & Broadcasters" icon="rocket">
+    Stream live ANSI gameplay from **Mudlet**, **TinTin++**, or any Telnet/TLS client via `mudcast proxy` — no server code changes required. Built-in delay ring, map masking, and instant panic purge.
+
+    [Start streaming in under 10 minutes &rarr;](/guides/go-live/)
+  </Card>
+
+  <Card title="MUD Administrators" icon="setting">
+    Verify your MUD with `/.well-known/mudcast.json` + Ed25519 attestation, add live-status SVG badges to your GitHub README, embed `<mudcast-player>` with zero build step, or self-host your own hub.
+
+    [MUD Admin Integration Guide &rarr;](/guides/mud-admins/)
+  </Card>
+
+  <Card title="Protocol & Client Developers" icon="document">
+    `MCSP v0.2`, `.mcast` NDJSON replays, `GMCP MUDcast 1`, and `/.well-known/mudcast.json` are **CC0-1.0 public domain**. Build independent hubs, viewers, or native engine integrations without permission.
+
+    [Read the MCSP v0.2 reference &rarr;](/reference/protocol/)
+  </Card>
+
+  <Card title="Accessibility & Assistive Tech" icon="star">
+    Real selectable UTF-8 text (never canvas-only), controlled screen-reader pacing with Pause &amp; Catch-Up (`Alt+P` / `Alt+C`), spoken vitals/rooms on demand (`Alt+V` / `Alt+R`), WCAG AAA High Contrast, and first-class TinTin++ support.
+
+    [Explore the Accessibility Contract &rarr;](/reference/accessibility/)
+  </Card>
+</CardGrid>
+
+## Quick Links
+
+<CardGrid>
+  <LinkCard
+    title="Dynamic Live-Status Badges & Embeds"
+    description="Preview flat and broadcast SVG badges and copy Markdown, HTML, and zero-build <mudcast-player> snippets."
+    href="/dev-kit/badges/"
+  />
+  <LinkCard
+    title="Self-Hosting Guide"
+    description="Run mudcast-server as a single Go binary, distroless Docker container, or isolated systemd service behind Cloudflare."
+    href="/guides/self-hosting/"
+  />
+  <LinkCard
+    title="Engine Compatibility Matrix"
+    description="Live end-to-end validation across Evennia, Aardwolf (ROM/C), Discworld (FluffOS), Procedural Realms (Node.js), Alter Aeon, Dark Pawns, and TinTin++."
+    href="/reference/compatibility/"
+  />
+  <LinkCard
+    title="Machine-Readable Docs (llms.txt)"
+    description="Structured plain-text index of MUDcast's protocol, HTTP/WS endpoints, CLI, SDK, and embed API for AI agents and bots."
+    href="/llms.txt"
+  />
+</CardGrid>
