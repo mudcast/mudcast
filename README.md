@@ -1,6 +1,5 @@
 <div align="center">
-  <img src="assets/logo.svg" alt="MUDcast" width="64" height="60" />
-  <h1>MUDcast</h1>
+  <h1><img src="assets/mudcast-wordmark.svg" alt="MUDcast" width="324" height="84" /></h1>
   <p><strong>Open, modern live streaming, instant clips, and live discovery for MUDs.</strong></p>
 </div>
 
