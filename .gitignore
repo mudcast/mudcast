@@ -1,6 +1,9 @@
 node_modules/
 dist/
 bin/
+!/packages/cli/bin/
+packages/cli/bin/*
+!/packages/cli/bin/mudcast.mjs
 data/
 /mudcast
 /mudcast-server
