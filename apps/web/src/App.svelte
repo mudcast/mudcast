@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount, tick } from "svelte";
   import Header from "./lib/components/Header.svelte";
+  import { renderFooter } from "../../shared/chrome.mjs";
   import PlayerStage from "./lib/components/PlayerStage.svelte";
   import LiveChannelsSidebar from "./lib/components/LiveChannelsSidebar.svelte";
   import RecentClipsGrid from "./lib/components/RecentClipsGrid.svelte";
@@ -25,6 +26,11 @@
   let activeView = $state<NavView>("live");
   let streamFilter = $state<StreamFilter>("all");
   let streams = $state<StreamInfo[]>([]);
+  // The selected stream's own summary when the live list does not carry it: an
+  // unlisted broadcast is reached through its share link and never listed, so
+  // its title, retention and visibility come from a by-id lookup instead.
+  let directStream = $state<StreamInfo | null>(null);
+  let directLookupSequence = 0;
   let clips = $state<ClipInfo[]>([]);
   let muds = $state<MudInfo[]>([]);
   let auth = $state<AuthMeResponse>({
@@ -69,7 +75,8 @@
 
   const activeStream = $derived(
     !replayActive && selectedStreamId
-      ? streams.find((s) => s.stream_id === selectedStreamId) ?? null
+      ? streams.find((s) => s.stream_id === selectedStreamId) ??
+        (directStream?.stream_id === selectedStreamId ? directStream : null)
       : null
   );
 
@@ -79,9 +86,26 @@
       : null
   );
 
+  const SITE_TITLE = "MUDcast — Live ANSI Streaming for MUDs";
+  const pageTitle = $derived.by(() => {
+    if (activeView === "clips") return "Clips";
+    if (activeView === "muds") return "MUDs";
+    if (activeView === "devkit") return "Dev Kit";
+    // A local file name stays out of the title, and so out of browser history.
+    if (replayActive) return activeClip?.title ? `Replay: ${activeClip.title}` : "Replay";
+    if (activeStream) return `Watch: ${activeStream.title || activeStream.mud_name || "Live broadcast"}`;
+    return "";
+  });
+  $effect(() => {
+    document.title = pageTitle ? `${pageTitle} — MUDcast` : SITE_TITLE;
+  });
+
+  // The latest message wins: two in a row would otherwise cut each other off.
+  let announceTimer: ReturnType<typeof setTimeout> | undefined;
   function announce(msg: string) {
     statusMessage = "";
-    setTimeout(() => {
+    clearTimeout(announceTimer);
+    announceTimer = setTimeout(() => {
       statusMessage = msg;
     }, 20);
   }
@@ -139,11 +163,46 @@
     return isTimeoutError(err) ? "Request timed out. Check your connection and try again." : fallback;
   }
 
+  // Starting playback can remove or hide the control that started it. Move
+  // focus to the player stage, unless the person has since moved elsewhere.
+  async function focusStage(trigger: Element | null, stillCurrent: () => boolean) {
+    await tick();
+    if (!stillCurrent()) return;
+    if (document.activeElement === trigger || document.activeElement === document.body) {
+      document.getElementById("terminal-stage")?.focus();
+    }
+  }
+
+  // In-page view buttons (such as "All clips") disappear with their view; the
+  // header nav stays on screen and keeps focus.
+  async function focusViewHeading(trigger: Element | null) {
+    await tick();
+    const active = document.activeElement;
+    const lost = active === document.body || (active === trigger && !trigger?.checkVisibility());
+    if (lost) document.querySelector<HTMLElement>("#main-content h1.view-title")?.focus();
+  }
+
+  // Retry, Clear and "Show all" disappear with the state they change. Move
+  // focus beside them, unless the person has since moved elsewhere.
+  async function keepFocus(trigger: Element | null, fallback: string) {
+    await tick();
+    if (!trigger || trigger.isConnected || document.activeElement !== document.body) return;
+    document.querySelector<HTMLElement>(fallback)?.focus({ preventScroll: true });
+  }
+
+  function handleChangeFilter(next: StreamFilter) {
+    const trigger = document.activeElement;
+    streamFilter = next;
+    void keepFocus(trigger, "#live-channels");
+  }
+
   function handleSelectView(view: NavView) {
+    const trigger = document.activeElement;
+    if (view !== "live") void focusViewHeading(trigger);
     activeView = view;
     if (view === "live") {
       selectedMudSlug = "";
-      autoJoinEnabled = true;
+      autoJoinEnabled = !replayActive && !selectedStreamId && !selectedClipId;
       if (replayActive && (!playerReady || playerStale) && selectedClipId) {
         void loadClipById(selectedClipId, { history: false });
       } else if (replayActive && (!playerReady || playerStale) && replayTitle === "Sample adventure") {
@@ -151,7 +210,7 @@
       } else if (!replayActive && selectedStreamId) {
         if (playerStale || playerEl?.streamId !== selectedStreamId) applyStreamToPlayer(selectedStreamId);
       } else if (!replayActive && streams.length > 0) {
-        selectStream(streams[0].stream_id, { history: "none" });
+        joinRandomChannel(streams, "none");
       }
     } else {
       autoJoinEnabled = false;
@@ -165,12 +224,40 @@
   function applyStreamToPlayer(streamId: string) {
     if (!streamId) return;
     pendingReplayText = null;
+    void lookupDirectStream(streamId);
     if (playerEl && typeof playerEl.loadStream === "function") {
       playerEl.loadStream(streamId, window.location.origin);
       playerStale = false;
       pendingStreamId = "";
     } else {
       pendingStreamId = streamId;
+    }
+  }
+
+  // Refreshes the selected stream's own summary when the live list does not
+  // carry it (an unlisted broadcast followed through its share link). The
+  // by-id read answers for unlisted streams with visibility saying so; before
+  // the publication start, or once the stream is gone, it is a 404 and
+  // nothing is shown. A late answer for a stream the viewer left is dropped.
+  async function lookupDirectStream(streamId: string) {
+    if (!streamId || streams.some((s) => s.stream_id === streamId)) return;
+    const sequence = ++directLookupSequence;
+    const stale = () => sequence !== directLookupSequence || selectedStreamId !== streamId || replayActive;
+    try {
+      const resp = await fetchWithTimeout(`/v1/streams/${encodeURIComponent(streamId)}`, { cache: "no-store" });
+      if (stale()) return;
+      if (!resp.ok) {
+        // Gone (ended and evicted, or not yet published): show nothing stale.
+        if (directStream?.stream_id === streamId) directStream = null;
+        return;
+      }
+      const data = await resp.json();
+      if (stale()) return;
+      if (data && typeof data === "object" && data.stream_id === streamId) {
+        directStream = data as StreamInfo;
+      }
+    } catch {
+      // The player's own connection reports connectivity; metadata can retry.
     }
   }
 
@@ -213,6 +300,13 @@
     }
   }
 
+  // Only choose on an unbound Watch visit. Polls never reshuffle a selection.
+  function joinRandomChannel(channels: StreamInfo[], history: "none" | "replace") {
+    if (!autoJoinEnabled || replayActive || selectedMudSlug || !channels.length) return;
+    const pick = channels[Math.floor(Math.random() * channels.length)];
+    selectStream(pick.stream_id, { history });
+  }
+
   function selectStream(
     streamId: string,
     options: { history?: "push" | "replace" | "none" } = {}
@@ -233,6 +327,7 @@
   function watchMud(slug: string, options: { history?: boolean } = {}) {
     const query = slug.trim();
     if (!query) return;
+    const trigger = document.activeElement;
     cancelPendingContentLoads();
     activeView = "live";
     replayActive = false;
@@ -250,11 +345,16 @@
     } else {
       pendingStreamId = "";
     }
-    if (options.history !== false) syncUrl();
-    announce(match ? `Watching ${match.mud_name || match.mud || query}.` : `${query} is offline.`);
+    if (options.history !== false) {
+      syncUrl();
+      void focusStage(trigger, () => selectedMudSlug === query && activeView === "live");
+    }
+    announce(match? `Watching ${match.mud_name || match.mud || query}.` : `${query} is offline.`);
   }
 
   function clearMudFilter() {
+    const trigger = document.activeElement;
+    void keepFocus(trigger, trigger?.closest("#live-channels") ? "#live-channels" : "#terminal-stage");
     cancelPendingContentLoads();
     selectedMudSlug = "";
     selectedStreamId = "";
@@ -267,6 +367,7 @@
 
   async function loadClipById(clipId: string, options: { history?: boolean } = {}) {
     if (!clipId) return;
+    const trigger = document.activeElement;
     cancelPendingContentLoads();
     const sequence = clipLoadSequence;
     const controller = new AbortController();
@@ -290,7 +391,11 @@
       selectedClipId = clipId;
       activeView = "live";
       autoJoinEnabled = false;
-      if (options.history !== false) syncUrl();
+      if (options.history !== false) {
+        syncUrl();
+        await focusStage(trigger, () => sequence === clipLoadSequence);
+        if (sequence !== clipLoadSequence) return;
+      }
       announce("Clip loaded in player.");
     } catch (err) {
       if (sequence === clipLoadSequence) {
@@ -307,6 +412,7 @@
 
   async function loadSampleReplay(options: { history?: boolean } = {}) {
     if (sampleLoading) return;
+    const trigger = document.activeElement;
     cancelPendingContentLoads();
     const sequence = sampleLoadSequence;
     const controller = new AbortController();
@@ -329,8 +435,12 @@
       selectedMudSlug = "";
       activeView = "live";
       autoJoinEnabled = false;
-      if (options.history !== false) syncUrl();
-      announce("Sample adventure loaded. Use the replay controls to play or reset it.");
+      if (options.history !== false) {
+        syncUrl();
+        await focusStage(trigger, () => sequence === sampleLoadSequence);
+        if (sequence !== sampleLoadSequence) return;
+      }
+      announce("Sample replay started. Use the playback controls to pause or restart.");
     } catch (err) {
       if (sequence === sampleLoadSequence) {
         announce(
@@ -353,6 +463,7 @@
     const input = event.currentTarget as HTMLInputElement;
     const file = input.files?.[0];
     if (!file) return;
+    const trigger = document.activeElement;
     cancelPendingContentLoads();
     const sequence = clipLoadSequence;
     autoJoinEnabled = false;
@@ -368,6 +479,8 @@
       activeView = "live";
       autoJoinEnabled = false;
       syncUrl();
+      await focusStage(trigger, () => sequence === clipLoadSequence);
+      if (sequence !== clipLoadSequence) return;
       announce(`Loaded local replay ${file.name}.`);
     } catch (err) {
       if (sequence === clipLoadSequence) {
@@ -450,8 +563,14 @@
       if (streamsError) announce("Live directory reconnected.");
       streamsError = "";
       streamsLastUpdated = new Date();
+      const carried = list.some((s) => s.stream_id === selectedStreamId);
+      if (!replayActive && selectedStreamId && !carried) {
+        void lookupDirectStream(selectedStreamId);
+      } else if (directStream && (carried || directStream.stream_id !== selectedStreamId)) {
+        directStream = null; // listed now, or left behind by a selection change
+      }
 
-      if (selectedMudSlug) {
+      if (activeView === "live" && selectedMudSlug) {
         const selectedStillMatches = list.some(
           (stream) =>
             stream.stream_id === selectedStreamId && streamMatchesMud(stream, selectedMudSlug)
@@ -484,7 +603,7 @@
         !selectedClipId &&
         list.length > 0
       ) {
-        selectStream(list[0].stream_id, { history: "replace" });
+        joinRandomChannel(list, "replace");
       }
     } catch (err) {
       const message = isTimeoutError(err)
@@ -546,6 +665,39 @@
     }
   }
 
+  // Pressing Refresh or Retry gets an answer; background refreshes stay silent.
+  // A new failure is already announced where it is shown, but the same failure
+  // again changes nothing there, so it is announced here.
+  async function refreshStreams() {
+    if (streamsInFlight) return;
+    const trigger = document.activeElement;
+    const before = streamsError;
+    await pollStreams();
+    if (!streamsError) announce(`Live channels refreshed. ${streams.length} live.`);
+    else if (before) announce(`Live directory disconnected. ${streamsError}`);
+    await keepFocus(trigger, "#terminal-stage");
+  }
+
+  async function refreshClips() {
+    if (clipsInFlight) return;
+    const trigger = document.activeElement;
+    const before = clipsError;
+    await fetchClips();
+    if (!clipsError) announce(`Clips refreshed. ${clips.length} listed.`);
+    else if (clipsError === before) announce(clipsError);
+    await keepFocus(trigger, "#clips-heading");
+  }
+
+  async function refreshMuds() {
+    if (mudsInFlight) return;
+    const trigger = document.activeElement;
+    const before = mudsError;
+    await fetchMuds();
+    if (!mudsError) announce(`MUDs refreshed. ${muds.length} listed.`);
+    else if (mudsError === before) announce(mudsError);
+    await keepFocus(trigger, "#muds-heading");
+  }
+
   function applyLocation() {
     const params = new URLSearchParams(window.location.search);
     const paramStream = params.get("stream") || "";
@@ -558,6 +710,7 @@
       paramView === "clips" || paramView === "muds" || paramView === "devkit"
         ? paramView
         : "live";
+    directStream = null;
     selectedMudSlug = paramMud;
     selectedStreamId = paramStream;
     selectedClipId = paramClip;
@@ -648,98 +801,99 @@
   />
 
   <main class="app-main" id="main-content" tabindex="-1">
-    <div
-      class={["directory-status", streamsError && "is-error"]}
-      aria-live="off"
-    >
-      <span class="status-copy">
-        {#if streamsLoading && !streamsLastUpdated}
-          Connecting to the live directory…
-        {:else if streamsError}
-          Live directory disconnected. {streamsError}
-          {streamsLastUpdated ? " Showing the last successful listing." : ""}
-        {:else if streamsLastUpdated}
-          Directory connected · Last refreshed
-          <time datetime={streamsLastUpdated.toISOString()}>
-            {streamsLastUpdated.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
-          </time>
-        {:else}
-          Live directory unavailable.
-        {/if}
-      </span>
-      <button
-        type="button"
-        class="status-retry"
-        disabled={streamsLoading}
-        onclick={() => void pollStreams()}
-      >
-        {streamsLoading ? "Refreshing…" : streamsError ? "Retry" : "Refresh"}
-      </button>
-    </div>
-
     <!-- Keep Live mounted so view changes do not discard an active player connection. -->
     <div class="live-layout" hidden={activeView !== "live"}>
-      <div class="live-primary">
-        <PlayerStage
-          theme={themeStore.value}
-          {activeStream}
-          {activeClip}
-          {replayActive}
-          {replayTitle}
+      <PlayerStage
+        theme={themeStore.value}
+        {activeStream}
+        {activeClip}
+        {replayActive}
+        {replayTitle}
+        {selectedStreamId}
+        {selectedMudSlug}
+        {playerReady}
+        viewActive={activeView === "live"}
+        directoryLoading={streamsLoading && !streamsLastUpdated}
+        directoryError={streamsError}
+        {sampleLoading}
+        onPlayerMount={handlePlayerMount}
+        onPlayerUnmount={handlePlayerUnmount}
+        onClipSaved={fetchClips}
+        onReplayLoaded={handleReplayLoaded}
+        onAnnounce={announce}
+        onLoadSample={loadSampleReplay}
+        onOpenLocalReplay={openLocalReplayPicker}
+        onRetryDirectory={refreshStreams}
+        onClearMud={clearMudFilter}
+      />
+
+      <div class="channels-section">
+        <LiveChannelsSidebar
+          {streams}
           {selectedStreamId}
           {selectedMudSlug}
-          {playerReady}
-          viewActive={activeView === "live"}
-          directoryLoading={streamsLoading}
-          directoryError={streamsError}
-          {sampleLoading}
-          onPlayerMount={handlePlayerMount}
-          onPlayerUnmount={handlePlayerUnmount}
-          onClipSaved={fetchClips}
-          onReplayLoaded={handleReplayLoaded}
-          onAnnounce={announce}
-          onLoadSample={loadSampleReplay}
-          onRetryDirectory={pollStreams}
+          {replayActive}
+          filter={streamFilter}
+          loading={streamsLoading}
+          error={streamsError}
+          onSelectStream={selectStream}
+          onChangeFilter={handleChangeFilter}
           onClearMud={clearMudFilter}
         />
 
-        {#if clips.length > 0 || selectedStreamId || selectedClipId}
-          <section class="recent-clips-section" aria-labelledby="recent-clips-heading">
-            <div class="section-head">
-              <h2 id="recent-clips-heading" class="section-title">Recent Clips</h2>
-              <button
-                type="button"
-                class="btn btn-sm"
-                onclick={() => handleSelectView("clips")}
-              >
-                All Clips ({clips.length})
-              </button>
-            </div>
-
-            <RecentClipsGrid
-              {clips}
-              {selectedClipId}
-              {replayActive}
-              limit={6}
-              onPlayClip={loadClipById}
-              onAnnounce={announce}
-            />
-          </section>
-        {/if}
+        <div
+          class={["directory-status", streamsError && "is-error"]}
+          aria-live="off"
+        >
+          <span class="status-copy">
+            {#if streamsLoading && !streamsLastUpdated}
+              Connecting to the live directory…
+            {:else if streamsError}
+              Live directory disconnected. {streamsError}
+              {streamsLastUpdated ? " Showing the last successful listing." : ""}
+            {:else if streamsLastUpdated}
+              Last refreshed
+              <time datetime={streamsLastUpdated.toISOString()}>
+                {streamsLastUpdated.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
+              </time>
+            {:else}
+              Live directory unavailable.
+            {/if}
+          </span>
+          <button
+            type="button"
+            class="status-retry"
+            aria-disabled={streamsLoading}
+            onclick={() => void refreshStreams()}
+          >
+            {streamsLoading ? "Refreshing…" : streamsError ? "Retry" : "Refresh"}
+          </button>
+        </div>
       </div>
 
-      <LiveChannelsSidebar
-        {streams}
-        {selectedStreamId}
-        {selectedMudSlug}
-        {replayActive}
-        filter={streamFilter}
-        loading={streamsLoading}
-        error={streamsError}
-        onSelectStream={selectStream}
-        onChangeFilter={(f) => (streamFilter = f)}
-        onClearMud={clearMudFilter}
-      />
+      {#if clips.length > 0}
+        <section aria-labelledby="recent-clips-heading">
+          <div class="section-head">
+            <h2 id="recent-clips-heading" class="section-title">Recent clips</h2>
+            <button
+              type="button"
+              class="btn btn-sm"
+              onclick={() => handleSelectView("clips")}
+            >
+              All clips ({clips.length})
+            </button>
+          </div>
+
+          <RecentClipsGrid
+            {clips}
+            {selectedClipId}
+            {replayActive}
+            limit={3}
+            onPlayClip={loadClipById}
+            onAnnounce={announce}
+          />
+        </section>
+      {/if}
     </div>
 
     {#if activeView === "clips"}
@@ -751,7 +905,7 @@
         error={clipsError}
         lastUpdated={clipsLastUpdated}
         onPlayClip={loadClipById}
-        onRefresh={fetchClips}
+        onRefresh={refreshClips}
         onOpenLocalReplay={openLocalReplayPicker}
         onAnnounce={announce}
       />
@@ -761,7 +915,7 @@
         loading={mudsLoading}
         error={mudsError}
         lastUpdated={mudsLastUpdated}
-        onRefreshMuds={fetchMuds}
+        onRefreshMuds={refreshMuds}
         onWatchMud={watchMud}
         onAnnounce={announce}
       />
@@ -769,6 +923,9 @@
       <DevKitView onAnnounce={announce} />
     {/if}
   </main>
+
+  <!-- Static, repo-owned markup from apps/shared/chrome.mjs; no user data. -->
+  {@html renderFooter()}
 </div>
 
 <style>
@@ -782,20 +939,19 @@
 
   .app-main {
     flex: 1 1 auto;
-    width: 100%;
-    max-width: 1440px;
-    margin: 0 auto;
-    padding: 1rem 1.25rem 2.5rem;
+    width: var(--page-width);
+    margin-inline: auto;
   }
 
   .directory-status {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
-    justify-content: space-between;
-    gap: 0.75rem;
-    margin-block-end: 0.85rem;
+    gap: 0.25rem 0.9rem;
+    padding-block-start: 0.6rem;
+    border-block-start: 1px solid var(--border);
     color: var(--ink-muted);
-    font-size: 0.78rem;
+    font-size: 0.875rem;
   }
 
   .directory-status.is-error {
@@ -807,49 +963,30 @@
   }
 
   .status-retry {
-    flex: 0 0 auto;
-    min-block-size: 30px;
-    padding: 0.2rem 0.55rem;
-    border: 1px solid var(--border);
-    border-radius: var(--radius-sm);
+    min-block-size: 36px;
+    padding: 0;
+    border: none;
     background: transparent;
-    color: inherit;
+    color: var(--accent-hover);
     font: inherit;
-    font-weight: 600;
+    text-decoration: underline;
+    text-underline-offset: 0.2em;
     cursor: pointer;
   }
 
-  .status-retry:hover:not(:disabled) {
-    background: var(--surface);
-    color: var(--ink);
-  }
-
-  .status-retry:disabled {
+  .status-retry[aria-disabled="true"] {
     cursor: wait;
   }
 
   .live-layout {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) 340px;
-    gap: 1.25rem;
-    align-items: start;
+    display: flex;
+    flex-direction: column;
+    gap: 2.75rem;
+    padding-block-end: 4rem;
   }
 
   .live-layout[hidden] {
     display: none;
-  }
-
-  .live-primary {
-    display: flex;
-    flex-direction: column;
-    gap: 1.5rem;
-    min-width: 0;
-  }
-
-  .recent-clips-section {
-    display: flex;
-    flex-direction: column;
-    gap: 0.9rem;
   }
 
   .section-head {
@@ -858,31 +995,10 @@
     align-items: center;
     justify-content: space-between;
     gap: 0.6rem;
-  }
-
-  .section-title {
-    margin: 0;
-    font-size: 1.12rem;
-    font-weight: 700;
-    letter-spacing: -0.01em;
-    color: var(--ink);
-  }
-
-  @media (max-width: 1080px) {
-    .live-layout {
-      grid-template-columns: 1fr;
-    }
+    margin-block-end: 1rem;
   }
 
   @media (max-width: 640px) {
-    .app-main {
-      padding: 0.75rem 0.85rem 2rem;
-    }
-
-    .directory-status {
-      align-items: flex-start;
-    }
-
     .status-retry {
       min-block-size: 44px;
     }

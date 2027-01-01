@@ -1,0 +1,32 @@
+---
+import ThemeSelect from 'virtual:starlight/components/ThemeSelect';
+import Search from './Search.astro';
+import SiteTitle from './SiteTitle.astro';
+import { renderNavStrip } from '../../../shared/chrome.mjs';
+
+const current = 'docs';
+---
+
+<div class="mc-docs-header">
+  <SiteTitle />
+  <Fragment set:html={renderNavStrip({ current })} />
+  <Search />
+  <div class="mc-docs-theme"><ThemeSelect /></div>
+  <div class="mc-chrome mc-docs-action"><a class="mc-go" href="/pair" data-mc-global>Go live</a></div>
+</div>
+
+<script>
+  const menu = document.querySelector<HTMLDetailsElement>('.mc-docs-header .mc-nav-menu');
+  if (menu) {
+    menu.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape' && menu.open) {
+        menu.open = false;
+        menu.querySelector('summary')?.focus();
+      }
+    });
+    // Also when Tab leaves it, so the open menu cannot cover what has focus next.
+    for (const type of ['click', 'focusin']) document.addEventListener(type, (event) => {
+      if (event.target instanceof Node && !menu.contains(event.target)) menu.open = false;
+    });
+  }
+</script>

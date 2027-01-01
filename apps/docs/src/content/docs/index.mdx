@@ -1,89 +1,101 @@
 ---
-title: MUDcast Documentation & Admin Dev Kit
+title: MUDcast docs
 description: Open live-streaming protocol, zero-build player, CLI proxy, and MUD Admin Dev Kit for text-based MUDs.
 template: splash
 hero:
-  tagline: Open live streaming, instant .mcast clips, and screen-reader-first spectating for text-based MUDs — zero lock-in, zero video compression.
+  tagline: Stream your game, add MUDcast to a server or build a client with the open protocol.
   actions:
-    - text: Go Live in Under 10 Minutes
-      link: /docs/guides/go-live/
+    - text: Watch the demo
+      link: /?demo=1
       icon: right-arrow
       variant: primary
+    - text: Go live
+      link: /docs/guides/go-live/
+      icon: right-arrow
+      variant: secondary
     - text: MUD Admin Dev Kit
       link: /docs/guides/mud-admins/
       icon: open-book
-      variant: secondary
-    - text: Badge & Embed Builder
-      link: /docs/dev-kit/badges/
-      icon: external
       variant: minimal
 ---
 
 import { Card, CardGrid, LinkCard } from '@astrojs/starlight/components';
 
-:::tip[Try MUDcast]
-[Watch a scripted replay](/?sample=1), [start a broadcast](/docs/guides/go-live/) or [list your game](/docs/guides/mud-admins/). MCSP v0.2 is open for feedback before the v1 freeze.
+A MUD is a multiplayer game played in text. You type `ring bell`, and the world answers: *One clear note rolls out across the water.* MUDcast lets other people follow along in a browser as the adventure unfolds.
+
+:::tip[Watch the scripted demo]
+[Open the demo](/?demo=1) and follow Wren for 74 seconds: a troll on the bridge, a ferryman with a red potion, and a bell in a drowned chapel. You don't need an account. It is a labelled script, with no real player or game behind it.
 :::
 
-## Pick Your Path
+:::note[Private preview]
+`mudcast.org` is not launched publicly yet. MCSP v0.2, the protocol, is a draft release candidate and open for feedback before the v1 freeze. You can [run your own hub](/docs/guides/self-hosting/) today.
+:::
+
+## Pick your path
 
 <CardGrid>
-  <Card title="Players & Broadcasters" icon="rocket">
-    Stream live ANSI gameplay from **Mudlet**, **TinTin++**, or any Telnet/TLS client via `mudcast proxy` — no server code changes required. Built-in delay ring, map masking, and instant panic purge.
+  <Card title="Stream a game you play" icon="rocket">
+    Use **Mudlet**, **TinTin++** or another Telnet client. Your MUD's server does not need to change. You approve each pairing in your browser, and your text waits through a delay before viewers see it.
 
-    [Start streaming in under 10 minutes &rarr;](/docs/guides/go-live/)
+    [Check what viewers will see, then go live &rarr;](/docs/guides/go-live/)
   </Card>
 
-  <Card title="MUD Administrators" icon="setting">
-    Verify your MUD with `/.well-known/mudcast.json` + Ed25519 attestation, add live-status SVG badges to your GitHub README, embed `<mudcast-player>` with zero build step, or self-host your own hub.
+  <Card title="Bring your MUD" icon="setting">
+    Publish one small file on your domain and verify it with a hub. Once the hub's operator lists your game, you can [build a live badge](/docs/dev-kit/badges/). You can also embed the player on your own site.
 
-    [MUD Admin Integration Guide &rarr;](/docs/guides/mud-admins/)
+    [Prepare your listing &rarr;](/docs/guides/mud-admins/)
   </Card>
 
-  <Card title="Protocol & Client Developers" icon="document">
-    `MCSP v0.2`, `.mcast` NDJSON replays, `GMCP MUDcast 1`, and `/.well-known/mudcast.json` are **CC0-1.0 public domain**. Build independent hubs, viewers, or native engine integrations without permission.
+  <Card title="Build a client, hub or directory" icon="document">
+    The protocol specifications are public domain under **CC0-1.0**. You don't need permission to build with them, and independent projects are welcome. If you work with a coding agent, give it the [integration skill](https://github.com/mudcast/mudcast/blob/main/skills/mudcast-integration/SKILL.md).
 
     [Read the MCSP v0.2 reference &rarr;](/docs/reference/protocol/)
   </Card>
 
-  <Card title="Accessibility & Assistive Tech" icon="star">
-    Real selectable UTF-8 text (never canvas-only), controlled screen-reader pacing with Pause &amp; Catch-Up (`Alt+P` / `Alt+C`), spoken vitals/rooms on demand (`Alt+V` / `Alt+R`), WCAG AAA High Contrast, and first-class TinTin++ support.
+  <Card title="Read it or hear it" icon="star">
+    The game stays as real text you can select and resize. Choose how much a screen reader speaks, pause with `Alt+P`, catch up with `Alt+C`, or ask for health with `Alt+V` and the room with `Alt+R`. Testing with blind screen-reader users is still pending.
 
-    [Explore the Accessibility Contract &rarr;](/docs/reference/accessibility/)
+    [See how accessibility works &rarr;](/docs/reference/accessibility/)
+  </Card>
+
+  <Card title="Lend a hand" icon="heart">
+    Players, testers, MUD admins, artists, translators and developers can all start small, using made-up data on a local hub. A confusing sentence or an awkward button is worth reporting.
+
+    [Find a first contribution &rarr;](/docs/community/)
   </Card>
 </CardGrid>
 
-## Quick Links
+## Quick links
 
 <CardGrid>
   <LinkCard
-    title="Set Up Without Go"
-    description="Mudlet, TinTin++, and CLI install routes, with what is and is not published yet."
+    title="Set up without Go"
+    description="Install Mudlet, TinTin++ or command-line support, and see what is not published yet."
     href="/docs/guides/setup/"
   />
   <LinkCard
-    title="Build a Custom Client"
-    description="A same-origin @mudcast/core viewer and a consent-gated synthetic producer."
+    title="Build a custom client"
+    description="Make a small JavaScript viewer, then send it made-up game text with consent built in."
     href="/docs/guides/custom-client/"
   />
   <LinkCard
-    title="Dynamic Live-Status Badges & Embeds"
-    description="Preview flat and broadcast SVG badges and copy Markdown, HTML, and zero-build <mudcast-player> snippets."
+    title="Badges and embeds"
+    description="Preview a live badge and copy the code for your README or website."
     href="/docs/dev-kit/badges/"
   />
   <LinkCard
-    title="Self-Hosting Guide"
-    description="Run mudcast-server as a single Go binary, distroless Docker container, or isolated systemd service — with an explicit outbound-network inventory."
+    title="Run your own hub"
+    description="Use a single Go binary, Docker or systemd, and see every outbound connection a hub can make."
     href="/docs/guides/self-hosting/"
   />
   <LinkCard
-    title="Engine Compatibility Matrix"
-    description="Recorded end-to-end validation runs across Evennia, Aardwolf (ROM/C), Discworld (FluffOS), Procedural Realms (Node.js), Alter Aeon, and TinTin++."
+    title="Compatibility records"
+    description="See past runs with MUD servers and TinTin++. The earlier runs are undated and have not been repeated for this release candidate."
     href="/docs/reference/compatibility/"
   />
   <LinkCard
-    title="Machine-Readable Docs (llms.txt)"
-    description="Structured plain-text index of MUDcast's protocol, HTTP/WS endpoints, CLI, SDK, and embed API for AI agents and bots."
+    title="Docs for AI agents (llms.txt)"
+    description="A plain-text index of the protocol, endpoints, command line, SDK and embeds."
     href="/docs/llms.txt"
   />
 </CardGrid>

@@ -6,6 +6,8 @@ import {
   MAX_LINES,
   MUDcastClient,
   McastReplayer,
+  WATCH_PING_INTERVAL_MS,
+  WATCH_PING_PAYLOAD,
   ansiToHtml,
   buildWatchWsUrl,
   formatAgentSpeech,
@@ -76,6 +78,14 @@ describe("ansiToHtml", () => {
     assert.ok(out.includes("background-color:"));
     assert.ok(out.includes("rgb(255,0,0)"));
     assert.ok(out.includes("rgb(10,20,30)"));
+  });
+
+  it("gives backgrounds their own palette variable, falling back to the shared one", () => {
+    assert.equal(
+      ansiToHtml("\x1b[37;40mx"),
+      '<span style="color:var(--mc-ansi-7, #dcd8cf);background-color:var(--mc-ansi-bg-0, var(--mc-ansi-0, #1a1d24))">x</span>'
+    );
+    assert.ok(ansiToHtml("\x1b[107mx").includes("var(--mc-ansi-bg-15, var(--mc-ansi-15, #eae6dc))"));
   });
 
   it("closes unclosed ANSI spans cleanly at end of chunk", () => {
@@ -155,13 +165,16 @@ describe("safeHttpUrl, buildWatchWsUrl & formatCapabilities", () => {
       delay_sec: 90,
       capabilities: { verified_mud: true, privacy_mode: "structural", delay_enforced: true },
     });
-    assert.equal(pill.label, "✓ Verified MUD · AI Agent · Native capture · 90s delay");
+    assert.equal(pill.label, "✓ Verified MUD · AI Agent · Structural filter · 90s delay");
 
     const overridden = formatCapabilities(
       { delay_sec: 10, capabilities: { verified_mud: false, privacy_mode: "none" } },
       60
     );
     assert.equal(overridden.delaySec, 60);
+    assert.equal(overridden.label, "No privacy filter · 60s delay");
+    assert.equal(formatCapabilities({}).label, "Privacy unknown");
+    assert.equal(formatCapabilities({ capabilities: { privacy_mode: "other" } }).label, "Privacy unknown");
     assert.ok(overridden.label.includes("60s delay"));
 
     const cleared = formatCapabilities(
@@ -180,6 +193,7 @@ describe("MUDcastClient", () => {
       super();
       this.url = url;
       this.closed = false;
+      this.sent = [];
       MockWebSocket.instances.push(this);
     }
     emitOpen() {
@@ -187,6 +201,9 @@ describe("MUDcastClient", () => {
     }
     emitMessage(obj) {
       this.dispatchEvent(new MessageEvent("message", { data: JSON.stringify(obj) }));
+    }
+    send(data) {
+      this.sent.push(data);
     }
     close() {
       this.closed = true;
@@ -347,6 +364,203 @@ describe("MUDcastClient", () => {
     ws.close();
     assert.equal(client.state, "ended");
     assert.equal(MockWebSocket.instances.length, 1);
+  });
+
+  // Regression: internal/hub/http.go handleWatchWS reads viewer messages with a 60s
+  // timeout (wsReadTimeout) and drops sockets that never send {"type":"ping"}, which made
+  // live viewers reconnect every minute. The keepalive must run only while a socket is
+  // open, be scoped to that socket, and be cleared on every teardown path.
+  describe("viewer keepalive", () => {
+    const enableFakeTimers = (t) => t.mock.timers.enable({ apis: ["setInterval", "setTimeout"] });
+
+    it("defaults to a 20s JSON ping that stays well inside the hub's 60s viewer read timeout", () => {
+      assert.equal(WATCH_PING_INTERVAL_MS, 20_000);
+      assert.equal(WATCH_PING_PAYLOAD, '{"type":"ping"}');
+      // Two full intervals fit inside wsReadTimeout, so a single slow tick cannot breach it.
+      assert.ok(WATCH_PING_INTERVAL_MS * 2 < 60_000);
+      const client = new MUDcastClient("keepalive-default", "https://hub.example", { WebSocket: MockWebSocket });
+      assert.equal(client._pingIntervalMs, 20_000);
+      assert.equal(client._pingTimer, null);
+    });
+
+    it("sends {\"type\":\"ping\"} every 20s only once open, and stops on disconnect", (t) => {
+      enableFakeTimers(t);
+      MockWebSocket.instances = [];
+      const client = new MUDcastClient("keepalive", "https://hub.example", {
+        WebSocket: MockWebSocket,
+        reconnectBaseMs: 10,
+      });
+      client.connect();
+      const ws = MockWebSocket.instances[0];
+
+      // Connecting socket: nothing is sent before "open" (browsers throw on send() while CONNECTING).
+      t.mock.timers.tick(60_000);
+      assert.deepEqual(ws.sent, []);
+      assert.equal(client._pingTimer, null);
+
+      ws.emitOpen();
+      t.mock.timers.tick(19_999);
+      assert.deepEqual(ws.sent, []);
+      t.mock.timers.tick(1);
+      assert.deepEqual(ws.sent, [WATCH_PING_PAYLOAD]);
+      t.mock.timers.tick(20_000);
+      t.mock.timers.tick(20_000);
+      assert.deepEqual(ws.sent, [WATCH_PING_PAYLOAD, WATCH_PING_PAYLOAD, WATCH_PING_PAYLOAD]);
+      assert.equal(MockWebSocket.instances.length, 1); // no reconnect churn
+
+      client.disconnect();
+      assert.equal(client._pingTimer, null);
+      assert.equal(ws.closed, true);
+      t.mock.timers.tick(10 * 60_000);
+      assert.equal(ws.sent.length, 3);
+    });
+
+    it("stops pinging on remote close and scopes a fresh keepalive to the reconnecting socket", (t) => {
+      enableFakeTimers(t);
+      MockWebSocket.instances = [];
+      const statuses = [];
+      const client = new MUDcastClient("keepalive-reconnect", "https://hub.example", {
+        WebSocket: MockWebSocket,
+        reconnectBaseMs: 50,
+      });
+      client.addEventListener("status", (e) => statuses.push(e.detail.state));
+      client.connect();
+      const ws1 = MockWebSocket.instances[0];
+      ws1.emitOpen();
+      t.mock.timers.tick(20_000);
+      assert.deepEqual(ws1.sent, [WATCH_PING_PAYLOAD]);
+
+      ws1.close(); // hub drops the socket
+      assert.equal(client._pingTimer, null);
+      assert.equal(client.connected, false);
+
+      // Backoff elapses: a new socket is created but must stay silent until it opens.
+      t.mock.timers.tick(60_000);
+      assert.equal(MockWebSocket.instances.length, 2);
+      const ws2 = MockWebSocket.instances[1];
+      assert.deepEqual(ws1.sent, [WATCH_PING_PAYLOAD]);
+      assert.deepEqual(ws2.sent, []);
+      assert.equal(client._pingTimer, null);
+
+      ws2.emitOpen();
+      assert.equal(client.connected, true);
+      t.mock.timers.tick(19_999);
+      assert.deepEqual(ws2.sent, []);
+      t.mock.timers.tick(1);
+      assert.deepEqual(ws2.sent, [WATCH_PING_PAYLOAD]);
+      assert.deepEqual(ws1.sent, [WATCH_PING_PAYLOAD]); // stale socket is never pinged
+      assert.ok(statuses.includes("reconnecting"));
+      client.disconnect();
+      assert.equal(client._pingTimer, null);
+    });
+
+    it("clears the keepalive on an exit frame without reconnecting", (t) => {
+      enableFakeTimers(t);
+      MockWebSocket.instances = [];
+      const client = new MUDcastClient("keepalive-exit", "https://hub.example", {
+        WebSocket: MockWebSocket,
+        reconnectBaseMs: 10,
+      });
+      client.connect();
+      const ws = MockWebSocket.instances[0];
+      ws.emitOpen();
+      t.mock.timers.tick(20_000);
+      assert.deepEqual(ws.sent, [WATCH_PING_PAYLOAD]);
+
+      ws.emitMessage({ type: "frame", frame: { seq: 1, code: "x", data: { reason: "stopped" } } });
+      assert.equal(client.state, "ended");
+      assert.equal(client._pingTimer, null);
+      t.mock.timers.tick(10 * 60_000);
+      assert.equal(ws.sent.length, 1);
+      assert.equal(MockWebSocket.instances.length, 1);
+    });
+
+    it("keeps pinging an open socket after a 'stopped' status frame and goes quiet once the hub closes it", (t) => {
+      enableFakeTimers(t);
+      MockWebSocket.instances = [];
+      const client = new MUDcastClient("keepalive-stopped", "https://hub.example", {
+        WebSocket: MockWebSocket,
+        reconnectBaseMs: 10,
+      });
+      client.connect();
+      const ws = MockWebSocket.instances[0];
+      ws.emitOpen();
+      ws.emitMessage({ type: "frame", frame: { seq: 1, code: "s", data: { state: "stopped" } } });
+      assert.equal(client.state, "ended");
+      t.mock.timers.tick(40_000);
+      assert.deepEqual(ws.sent, [WATCH_PING_PAYLOAD, WATCH_PING_PAYLOAD]);
+
+      ws.close();
+      assert.equal(client._pingTimer, null);
+      t.mock.timers.tick(10 * 60_000);
+      assert.equal(ws.sent.length, 2);
+      assert.equal(MockWebSocket.instances.length, 1); // ended streams never reconnect
+    });
+
+    it("moves the keepalive when connect() replaces an open socket", (t) => {
+      enableFakeTimers(t);
+      MockWebSocket.instances = [];
+      const client = new MUDcastClient("keepalive-swap", "https://hub.example", {
+        WebSocket: MockWebSocket,
+        reconnectBaseMs: 10,
+      });
+      client.connect();
+      const ws1 = MockWebSocket.instances[0];
+      ws1.emitOpen();
+      client.connect();
+      assert.equal(ws1.closed, true);
+      assert.equal(client._pingTimer, null);
+
+      const ws2 = MockWebSocket.instances[1];
+      ws2.emitOpen();
+      t.mock.timers.tick(40_000);
+      assert.deepEqual(ws1.sent, []);
+      assert.deepEqual(ws2.sent, [WATCH_PING_PAYLOAD, WATCH_PING_PAYLOAD]);
+      client.disconnect();
+      assert.equal(client._pingTimer, null);
+    });
+
+    it("clears the interval when send() throws instead of leaking a recurring timer", (t) => {
+      enableFakeTimers(t);
+      MockWebSocket.instances = [];
+      const client = new MUDcastClient("keepalive-throw", "https://hub.example", { WebSocket: MockWebSocket });
+      client.connect();
+      const ws = MockWebSocket.instances[0];
+      ws.emitOpen();
+      assert.notEqual(client._pingTimer, null);
+      ws.send = () => {
+        throw new Error("InvalidStateError: socket is closed");
+      };
+      t.mock.timers.tick(20_000);
+      assert.equal(client._pingTimer, null);
+      t.mock.timers.tick(60_000); // no further attempts, no uncaught exception
+      client.disconnect();
+    });
+
+    it("honours a valid pingIntervalMs and falls back to the 20s default for invalid values", (t) => {
+      enableFakeTimers(t);
+      for (const bad of [0, -5, Number.NaN, Number.POSITIVE_INFINITY, "soon", null]) {
+        const probe = new MUDcastClient("keepalive-bad", "https://hub.example", {
+          WebSocket: MockWebSocket,
+          pingIntervalMs: bad,
+        });
+        assert.equal(probe._pingIntervalMs, 20_000, `expected fallback for ${String(bad)}`);
+      }
+
+      MockWebSocket.instances = [];
+      const client = new MUDcastClient("keepalive-custom", "https://hub.example", {
+        WebSocket: MockWebSocket,
+        pingIntervalMs: 250,
+      });
+      client.connect();
+      const ws = MockWebSocket.instances[0];
+      ws.emitOpen();
+      t.mock.timers.tick(249);
+      assert.deepEqual(ws.sent, []);
+      t.mock.timers.tick(1);
+      assert.deepEqual(ws.sent, [WATCH_PING_PAYLOAD]);
+      client.disconnect();
+    });
   });
 });
 

@@ -27,6 +27,9 @@ test('rewriteDocsHref leaves already-prefixed, external, and hub URLs alone', ()
   assert.equal(rewriteDocsHref('/v1/streams'), '/v1/streams');
   assert.equal(rewriteDocsHref('/packages/player/mudcast-player.js'), '/packages/player/mudcast-player.js');
   assert.equal(rewriteDocsHref('/pair'), '/pair');
+  assert.equal(rewriteDocsHref('/demo'), '/demo');
+  assert.equal(rewriteDocsHref('/demo/'), '/demo/');
+  assert.equal(rewriteDocsHref('/demo?x=1'), '/demo?x=1');
   assert.equal(rewriteDocsHref('/sample.mcast'), '/sample.mcast');
   assert.equal(rewriteDocsHref('/downloads/'), '/downloads/');
 });

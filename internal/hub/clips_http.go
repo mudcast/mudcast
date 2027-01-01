@@ -429,35 +429,53 @@ func (h *Hub) handleClipPage(w http.ResponseWriter, r *http.Request) {
   <meta name="twitter:title" content="%s">
   <meta name="twitter:description" content="%s">
   <meta name="twitter:image" content="%s">
+  <script>
+    try {
+      const saved = localStorage.getItem('mudcast-theme');
+      if (['dark', 'light', 'high-contrast'].includes(saved)) document.documentElement.dataset.theme = saved;
+    } catch {}
+  </script>
   <style>
-    :root { color-scheme: dark; }
+%s
+    *, *::before, *::after { box-sizing: border-box; }
     body {
       margin: 0;
-      padding: 24px 16px 40px;
-      background: #0d1117;
-      color: #e6edf3;
-      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      min-height: 100dvh;
+      display: flex;
+      flex-direction: column;
+      background: var(--bg);
+      color: var(--ink);
+      font-family: var(--font-sans);
+      font-size: 15px;
+      line-height: 1.5;
+      -webkit-font-smoothing: antialiased;
     }
-    .wrap { max-width: 1080px; margin: 0 auto; }
-    header {
+    ::selection { background: var(--accent-action); color: var(--accent-ink); }
+    * { scrollbar-color: var(--border-strong) var(--bg); scrollbar-width: thin; }
+    .skip-link { position: absolute; inset-block-start: -100vh; inset-inline-start: 1rem; z-index: 2; padding: 0.6rem 0.9rem; background: var(--accent-action); color: var(--accent-ink); }
+    .skip-link:focus { inset-block-start: 0.5rem; }
+    .wrap { flex: 1 0 auto; width: 100%%; max-width: 1440px; margin: 0 auto; padding: 1rem 1.25rem 2.5rem; }
+    .wrap > header {
       display: flex;
       flex-wrap: wrap;
-      align-items: baseline;
+      align-items: center;
       justify-content: space-between;
-      gap: 12px;
-      margin-bottom: 16px;
+      gap: 0.75rem;
+      margin-bottom: 1rem;
     }
-    h1 { margin: 0; font-size: 1.35rem; font-weight: 600; }
-    .meta { color: #8b949e; font-size: 0.92rem; margin-top: 4px; }
-    .actions { display: flex; gap: 12px; align-items: center; }
-    a { color: #58a6ff; text-decoration: none; }
-    a:hover { text-decoration: underline; }
+    h1 { margin: 0; font-size: 1.45rem; font-weight: 700; letter-spacing: -0.02em; text-wrap: balance; overflow-wrap: anywhere; }
+    .meta { color: var(--ink-muted); font-size: 0.9rem; margin-top: 0.25rem; overflow-wrap: anywhere; }
+    .actions { display: flex; flex-wrap: wrap; gap: 0 1.25rem; }
+    .actions a { display: inline-flex; align-items: center; min-block-size: 44px; color: var(--accent); text-underline-offset: 0.2em; }
+    .wrap a:focus-visible, .skip-link:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
     mudcast-player { display: block; min-height: 480px; }
-    #clip-status { color: #8b949e; font-size: 0.9rem; margin-top: 10px; }
+    #clip-status { color: var(--ink-muted); font-size: 0.9rem; margin-top: 0.6rem; }
   </style>
 </head>
 <body>
-  <main class="wrap">
+  <a class="skip-link" href="#main-content">Skip to clip</a>
+%s
+  <main class="wrap" id="main-content" tabindex="-1">
     <header>
       <div>
         <h1>%s</h1>
@@ -471,10 +489,22 @@ func (h *Hub) handleClipPage(w http.ResponseWriter, r *http.Request) {
     <mudcast-player id="clip-player"></mudcast-player>
     <p id="clip-status" role="status" aria-live="polite">Loading clip…</p>
   </main>
+%s
   <script type="module">
     import '/packages/player/mudcast-player.js';
     const player = document.getElementById('clip-player');
     const statusEl = document.getElementById('clip-status');
+    if (document.documentElement.dataset.theme) player.theme = document.documentElement.dataset.theme;
+    // The site menu closes on Escape and when focus or a click leaves it, so it never covers what has focus.
+    const menu = document.querySelector('.mc-nav-menu');
+    menu?.addEventListener('keydown', (event) => {
+      if (event.key !== 'Escape' || !menu.open) return;
+      menu.open = false;
+      menu.querySelector('summary').focus();
+    });
+    for (const type of ['click', 'focusin']) document.addEventListener(type, (event) => {
+      if (menu?.open && !menu.contains(event.target)) menu.open = false;
+    });
     fetch(%q)
       .then((res) => {
         if (!res.ok) throw new Error('HTTP ' + res.status);
@@ -499,11 +529,14 @@ func (h *Hub) handleClipPage(w http.ResponseWriter, r *http.Request) {
 		html.EscapeString(ogTitle),
 		html.EscapeString(ogDesc),
 		html.EscapeString(cardURL),
+		clipChromeCSS,
+		clipChromeHeader,
 		html.EscapeString(title),
 		html.EscapeString(mudLabel),
 		html.EscapeString(broadcaster),
 		html.EscapeString(mcastURL),
 		html.EscapeString(id),
+		clipChromeFooter,
 		mcastURL,
 	)
 

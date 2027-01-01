@@ -1639,6 +1639,15 @@
     refreshClipsBtn.addEventListener("click", fetchClips);
 
     // ---- Supports MUDcast Tab ----
+    // A count is shown only when a crawl actually reported PLAYERS on a real
+    // date; the server sends players_online: 0 for games it never polled.
+    function reportedPlayers(m) {
+      const reported = m.mssp && Object.keys(m.mssp).some((key) => key.toUpperCase() === "PLAYERS");
+      const crawled = m.last_crawled ? new Date(m.last_crawled) : null;
+      if (!reported || !crawled || Number.isNaN(crawled.getTime()) || crawled.getUTCFullYear() <= 1) return null;
+      return typeof m.players_online === "number" ? m.players_online : null;
+    }
+
     function renderMudsList(muds) {
       const list = Array.isArray(muds) ? muds : [];
       countEls.muds.textContent = String(list.length);
@@ -1655,7 +1664,7 @@
         const li = document.createElement("li");
         const p = document.createElement("p");
         p.className = "empty-note";
-        p.textContent = "No MUDs registered yet. Verify a domain with /.well-known/mudcast.json above.";
+        p.textContent = "No MUDs listed yet. Verify a domain with /.well-known/mudcast.json above — new listings appear after operator approval.";
         li.appendChild(p);
         mudsList.appendChild(li);
         restoreKeyedFocus(mudsList, capturedFocus, verifyDomainInput);
@@ -1691,10 +1700,11 @@
           badges.appendChild(b);
         }
 
-        if (typeof m.players_online === "number") {
+        const online = reportedPlayers(m);
+        if (online !== null) {
           const b = document.createElement("span");
           b.className = "badge";
-          b.textContent = `${m.players_online} online`;
+          b.textContent = `${online} online`;
           badges.appendChild(b);
         }
 
@@ -1817,9 +1827,10 @@
         }
         verifyStatus.dataset.error = "false";
         verifyDomainInput.removeAttribute("aria-invalid");
-        verifyStatus.textContent = `Verified ${data.name || data.domain || domain}!`;
+        const checkMessage = `Domain check passed for ${data.name || data.domain || domain}. New listings need operator approval before they appear in the directory.`;
+        verifyStatus.textContent = checkMessage;
         verifyDomainInput.value = "";
-        announceStatus(`Verified ${data.name || data.domain || domain}.`);
+        announceStatus(checkMessage);
         await fetchMuds();
       } catch (err) {
         verifyStatus.dataset.error = "true";

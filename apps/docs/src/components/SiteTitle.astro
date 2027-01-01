@@ -1,0 +1,10 @@
+---
+// The shared MUDcast brand, linking to the site root like the app header.
+import { BRAND_SVG } from '../../../shared/chrome.mjs';
+---
+
+<div class="mc-chrome mc-docs-brand">
+  <a class="mc-brand" href="/" data-mc-global aria-label="MUDcast home"
+    ><Fragment set:html={BRAND_SVG} /></a
+  >
+</div>

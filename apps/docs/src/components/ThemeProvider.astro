@@ -1,0 +1,33 @@
+<!-- Resolve the shared preference before first paint, even if storage is blocked. -->
+<script is:inline>
+  (() => {
+    const key = 'mudcast-theme';
+    const light = matchMedia('(prefers-color-scheme: light)');
+    const contrast = matchMedia('(prefers-contrast: more)');
+    const valid = (value) => ['dark', 'light', 'high-contrast'].includes(value);
+    let preference;
+    try { preference = localStorage.getItem(key); } catch {}
+    function apply() {
+      const theme = valid(preference) ? preference : contrast.matches ? 'high-contrast' : light.matches ? 'light' : 'dark';
+      document.documentElement.dataset.theme = theme;
+      document.querySelectorAll('.mc-theme-picker select').forEach((select) => {
+        select.value = theme;
+      });
+    }
+    apply();
+    document.addEventListener('DOMContentLoaded', apply);
+    light.addEventListener('change', apply);
+    contrast.addEventListener('change', apply);
+    window.addEventListener('storage', (event) => {
+      if (event.key !== key && event.key !== null) return;
+      preference = event.newValue;
+      apply();
+    });
+    document.addEventListener('change', (event) => {
+      if (!event.target.matches('.mc-theme-picker select') || !valid(event.target.value)) return;
+      preference = event.target.value;
+      apply();
+      try { localStorage.setItem(key, preference); } catch {}
+    });
+  })();
+</script>

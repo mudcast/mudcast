@@ -1,0 +1,43 @@
+---
+import { renderFooter } from '../../../shared/chrome.mjs';
+---
+
+<div class="mc-docs-footer" data-pagefind-ignore>
+  <Fragment set:html={renderFooter()} />
+</div>
+
+<script>
+  const root = document.documentElement;
+
+  // Starlight's sidebars are fixed to the viewport; end them where the footer starts.
+  const footer = document.querySelector('.mc-docs-footer');
+  if (footer) {
+    const fit = () => {
+      const overlap = Math.max(0, window.innerHeight - footer.getBoundingClientRect().top);
+      root.style.setProperty('--mc-footer-overlap', `${overlap}px`);
+    };
+    addEventListener('scroll', fit, { passive: true });
+    addEventListener('resize', fit);
+    new ResizeObserver(fit).observe(document.body);
+  }
+
+  // Tables, code examples and builder snippets that scroll sideways must be keyboard scrollable.
+  const scrollers = document.querySelectorAll<HTMLElement>('.sl-markdown-content table, .mc-snippet pre, .expressive-code pre');
+  const focusable = (el: HTMLElement) => {
+    if (el.scrollWidth > el.clientWidth) el.tabIndex = 0;
+    else el.removeAttribute('tabindex');
+  };
+  const sizes = new ResizeObserver((entries) => entries.forEach((e) => focusable(e.target as HTMLElement)));
+  scrollers.forEach((el) => sizes.observe(el));
+  addEventListener('input', () => scrollers.forEach(focusable));
+
+  // Expressive Code makes overflowing blocks into regions but leaves them unnamed.
+  document.querySelectorAll('.expressive-code pre').forEach((pre, index) => {
+    const name = () => {
+      if (pre.getAttribute('role') === 'region') pre.setAttribute('aria-label', `Code example ${index + 1}`);
+      else pre.removeAttribute('aria-label');
+    };
+    new MutationObserver(name).observe(pre, { attributeFilter: ['role'] });
+    name();
+  });
+</script>

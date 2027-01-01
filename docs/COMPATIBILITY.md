@@ -1,5 +1,11 @@
 # MUDcast Platform Compatibility Report (M0.4 Validation)
 
+## 28 December 2026 · isolated production binaries
+
+Nine simultaneous proxies carried real server greetings at five- and 30-second delays with the updated watcher on the longer run. Only stock CircleMUD also had a two-character gameplay test. See the [test conditions and limitations](VALIDATION-2026-12-28.md). These results cover neither native integrations nor public game servers.
+
+## Earlier runs
+
 This report records live end-to-end streaming validation of `mudcast proxy`, `mudcast-server`, and `directory.FetchMSSP` across unrelated MUD server engines and real MUD clients.
 
 Every platform below was streamed live through `mudcast proxy --delay 2` into a local `mudcast-server`, paired via RFC 8628 (`##live` + `POST /v1/device/approve`), verified on `GET /v1/streams` and `GET /v1/watch/{id}` (WebSocket), and exported as `.mcast` clips and `card.svg` social cards.

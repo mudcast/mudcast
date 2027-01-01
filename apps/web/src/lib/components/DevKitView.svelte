@@ -1,5 +1,6 @@
 <script lang="ts">
   import { copyText } from "../utils";
+  import Button from "./ui/button/Button.svelte";
 
   interface Props {
     onAnnounce: (msg: string) => void;
@@ -71,18 +72,19 @@
 <section class="view-section" aria-labelledby="devkit-heading">
   <div class="view-header">
     <div>
-      <h1 id="devkit-heading" class="view-title">Badges &amp; Dev Kit</h1>
+      <p class="kicker">Developers</p>
+      <h1 id="devkit-heading" class="view-title" tabindex="-1">Dev Kit</h1>
       <p class="view-subtitle">
-        Drop a live-status SVG badge into your GitHub README or website, or embed the zero-build
+        Add a live-status badge to your README or website, or embed the zero-build
         <code class="mono">&lt;mudcast-player&gt;</code> Web Component.
       </p>
     </div>
-    <a class="btn" href="/docs/">Read Full Docs</a>
+    <Button variant="ghost" class="btn" href="/docs/">Read Full Docs</Button>
   </div>
 
   <div class="devkit-grid">
     <section class="panel-card" aria-labelledby="badge-gen-heading">
-      <h2 id="badge-gen-heading" class="card-heading">Dynamic Live-Status Badge Generator</h2>
+      <h2 id="badge-gen-heading" class="card-heading">Live-status badge</h2>
       <p class="card-desc">
         Badges automatically reflect published live streams (strictly at <code class="mono">t_pub</code>) and domain verification status.
       </p>
@@ -166,13 +168,12 @@
       <div class="snippet-block">
         <div class="snippet-head">
           <span class="field-label">Markdown (GitHub README)</span>
-          <button
-            type="button"
-            class="btn btn-sm btn-primary"
+          <Button
+            class="btn-sm"
             onclick={() => copySnippet("markdown", markdownSnippet)}
           >
             {copiedKind === "markdown" ? "Copied!" : "Copy Markdown"}
-          </button>
+          </Button>
         </div>
         <pre class="code-box mono"><code>{markdownSnippet}</code></pre>
       </div>
@@ -180,20 +181,20 @@
       <div class="snippet-block">
         <div class="snippet-head">
           <span class="field-label">HTML</span>
-          <button
-            type="button"
+          <Button
+            variant="ghost"
             class="btn btn-sm"
             onclick={() => copySnippet("html", htmlSnippet)}
           >
             {copiedKind === "html" ? "Copied!" : "Copy HTML"}
-          </button>
+          </Button>
         </div>
         <pre class="code-box mono"><code>{htmlSnippet}</code></pre>
       </div>
     </section>
 
     <aside class="panel-card" aria-labelledby="embed-heading">
-      <h2 id="embed-heading" class="card-heading">Zero-Build Player Embed</h2>
+      <h2 id="embed-heading" class="card-heading">Player embed</h2>
       <p class="card-desc">
         Embed live ANSI streams or <code class="mono">.mcast</code> replays directly on your MUD's homepage with no bundler required.
       </p>
@@ -201,13 +202,13 @@
       <div class="snippet-block">
         <div class="snippet-head">
           <span class="field-label">HTML Snippet</span>
-          <button
-            type="button"
+          <Button
+            variant="ghost"
             class="btn btn-sm"
             onclick={() => copySnippet("embed", embedSnippet)}
           >
             {copiedKind === "embed" ? "Copied!" : "Copy Embed"}
-          </button>
+          </Button>
         </div>
         <pre class="code-box mono"><code>{embedSnippet}</code></pre>
       </div>
@@ -225,70 +226,41 @@
             Add your live-status badge to your README, website, or Discord info channel.
           </li>
         </ol>
+        <p class="community-note">
+          Building a client or integration, or listing a MUD? Players, testers, admins, and
+          developers can find contribution paths in the
+          <a href="/docs/community/">community guide</a>.
+        </p>
       </div>
     </aside>
   </div>
 </section>
 
 <style>
-  .view-section {
-    display: flex;
-    flex-direction: column;
-    gap: 1.25rem;
-  }
-
-  .view-header {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: flex-end;
-    justify-content: space-between;
-    gap: 0.75rem 1rem;
-    padding-bottom: 1rem;
-    border-bottom: 1px solid var(--border);
-  }
-
-  .view-title {
-    margin: 0;
-    font-size: 1.45rem;
-    font-weight: 700;
-    letter-spacing: -0.02em;
-    color: var(--ink);
-  }
-
-  .view-subtitle {
-    margin: 0.3rem 0 0;
-    font-size: 0.9rem;
-    color: var(--ink-muted);
-  }
-
   .devkit-grid {
     display: grid;
     grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr);
-    gap: 1.25rem;
+    gap: 2.5rem 3.5rem;
     align-items: start;
   }
 
   .panel-card {
-    background: var(--surface);
-    border: 1px solid var(--border);
-    border-radius: var(--radius-lg);
-    padding: 1.25rem;
     display: flex;
     flex-direction: column;
-    gap: 1.1rem;
-    box-shadow: var(--shadow-sm);
+    gap: 1.25rem;
+    min-width: 0;
+    padding-block-start: 1.5rem;
+    border-block-start: 1px solid var(--border);
   }
 
   .card-heading {
     margin: 0;
-    font-size: 1.08rem;
+    font-size: 1.4rem;
     font-weight: 700;
-    color: var(--ink);
   }
 
   .card-desc {
     margin: -0.6rem 0 0;
-    font-size: 0.86rem;
     color: var(--ink-muted);
   }
 
@@ -366,6 +338,13 @@
     background: var(--surface-elevated);
   }
 
+  /* The radio itself is hidden, and forced colors make both borders the same. */
+  @media (forced-colors: active) {
+    .radio-card.is-selected {
+      border: 3px solid Highlight;
+    }
+  }
+
   .radio-card:has(input:focus-visible) {
     outline: 3px solid var(--accent);
     outline-offset: 2px;
@@ -405,8 +384,8 @@
   }
 
   .swatch-dark {
-    background: #0f172a;
-    color: #94a3b8;
+    background: #090e13;
+    color: #a1b2bf;
   }
 
   .swatch-light {
@@ -415,10 +394,7 @@
   }
 
   .swatch-tag {
-    font-size: 0.72rem;
-    font-weight: 600;
-    text-transform: uppercase;
-    letter-spacing: 0.05em;
+    font-size: 0.8rem;
   }
 
   .swatch img {
@@ -443,14 +419,12 @@
 
   .code-box {
     margin: 0;
-    padding: 0.75rem 0.85rem;
-    border-radius: var(--radius-sm);
-    border: 1px solid var(--border);
-    background: var(--terminal-bg);
-    color: #e2e8f0;
-    font-size: 0.78rem;
-    line-height: 1.45;
-    overflow-x: auto;
+    padding: 0.9rem 1.1rem;
+    border-inline-start: 2px solid var(--accent);
+    background: var(--surface);
+    color: var(--ink);
+    font-size: 0.9rem;
+    line-height: 1.6;
     white-space: pre-wrap;
     word-break: break-all;
   }
@@ -475,6 +449,17 @@
     gap: 0.45rem;
     font-size: 0.85rem;
     color: var(--ink-muted);
+  }
+
+  .community-note {
+    margin: 0.7rem 0 0;
+    font-size: 0.85rem;
+    color: var(--ink-muted);
+  }
+
+  .community-note a {
+    color: var(--accent-hover);
+    text-underline-offset: 0.15em;
   }
 
   @media (max-width: 960px) {

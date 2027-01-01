@@ -7,35 +7,41 @@
   color-scheme: light dark;
 
   /* Dark Mode (Default) */
-  --bg: #0f172a;
-  --surface: #1e293b;
-  --surface-elevated: #263348;
-  --terminal-bg: #080d18;
-  --border: #334155;
-  --border-strong: #475569;
-  --ink: #f8fafc;
-  --ink-muted: #94a3b8;
-  --accent: #3b82f6;
-  --accent-hover: #60a5fa;
-  --accent-action: #2563eb;
-  --accent-action-hover: #1d4ed8;
-  --accent-ink: #ffffff;
-  --live: #ef4444;
-  --danger: #f87171;
-  --verified: #34d399;
-  --verified-bg: rgba(52, 211, 153, 0.12);
-  --verified-border: rgba(52, 211, 153, 0.5);
-  --ai: #fbbf24;
-  --ai-bg: rgba(251, 191, 36, 0.12);
+  --bg: #090e13;
+  --header-bg: #0c131c;
+  --surface: #101c26;
+  --surface-elevated: #152534;
+  --terminal-bg: #090e13;
+  --border: #334b60;
+  --border-strong: #5d7892;
+  --heading: #f6f6ed;
+  --ink: #e2e4dd;
+  --ink-muted: #a1b2bf;
+  /* Blue for links and focus; amber for actions and the current page. */
+  --accent: #65afff;
+  --accent-hover: #65afff;
+  --accent-action: #ffc461;
+  --accent-action-hover: #ffda91;
+  --accent-ink: #161309;
+  --live: #ff927c;
+  --danger: #ff927c;
+  --verified: #8fe39a;
+  --verified-bg: transparent;
+  --verified-border: #4f8058;
+  --ai: #c3a4ff;
+  --ai-bg: transparent;
   --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.35);
-  --shadow-md: 0 10px 28px rgba(0, 0, 0, 0.45);
-  --radius-sm: 6px;
-  --radius-md: 10px;
-  --radius-lg: 14px;
-  --radius-pill: 9999px;
+  --shadow-md: 0 14px 20px rgba(0, 0, 0, 0.4);
+  --radius-sm: 3px;
+  --radius-md: 3px;
+  --radius-lg: 3px;
+  --radius-pill: 3px;
 
-  --font-sans: "Inter", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
-  --font-mono: "JetBrains Mono", "Fira Code", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --header-height: 75px;
+  --page-width: min(92%, 1220px);
+
+  --font-sans: "Fira Sans", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --font-mono: "Fira Mono", "Fira Code", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 
   /* Keep browser native UI synced with <meta name="color-scheme"> */
   &:has(> head > meta[name="color-scheme"][content="dark"]) {
@@ -46,6 +52,12 @@
   }
 }
 
+@media (max-width: 1180px) {
+  :root {
+    --header-height: 61px;
+  }
+}
+
 html[data-theme="dark"] {
   color-scheme: dark;
 }
@@ -53,26 +65,28 @@ html[data-theme="dark"] {
 /* First-Class Light Mode (anti-halation daylight mode) */
 html[data-theme="light"] {
   color-scheme: light;
-  --bg: #f8fafc;
+  --bg: #f7f8f6;
+  --header-bg: #ffffff;
   --surface: #ffffff;
-  --surface-elevated: #f1f5f9;
-  --terminal-bg: #0f172a;
-  --border: #cbd5e1;
-  --border-strong: #94a3b8;
-  --ink: #0f172a;
-  --ink-muted: #475569;
-  --accent: #2563eb;
-  --accent-hover: #1d4ed8;
-  --accent-action: #2563eb;
-  --accent-action-hover: #1d4ed8;
+  --surface-elevated: #e9eef1;
+  --terminal-bg: #090e13;
+  --border: #b9c6cf;
+  --border-strong: #6d8191;
+  --heading: #0c131c;
+  --ink: #17212a;
+  --ink-muted: #465763;
+  --accent: #0b5cad;
+  --accent-hover: #0b5cad;
+  --accent-action: #8a5000;
+  --accent-action-hover: #6b3e00;
   --accent-ink: #ffffff;
   --live: #dc2626;
   --danger: #b91c1c;
   --verified: #047857;
   --verified-bg: rgba(4, 120, 87, 0.08);
   --verified-border: rgba(4, 120, 87, 0.45);
-  --ai: #92400e;
-  --ai-bg: rgba(146, 64, 14, 0.08);
+  --ai: #6b3fb0;
+  --ai-bg: rgba(107, 63, 176, 0.08);
   --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.06);
   --shadow-md: 0 10px 28px rgba(15, 23, 42, 0.12);
 }
@@ -81,6 +95,8 @@ html[data-theme="light"] {
 html[data-theme="high-contrast"] {
   color-scheme: dark;
   --bg: #000000;
+  --header-bg: #000000;
+  --heading: #ffffff;
   --surface: #000000;
   --surface-elevated: #141414;
   --terminal-bg: #000000;
@@ -112,14 +128,14 @@ mudcast-player {
   --mc-font-sans: var(--font-sans);
   --mc-font-display: var(--font-sans);
   --mc-font-mono: var(--font-mono);
-  --mc-bg: var(--surface);
-  --mc-surface: var(--surface);
-  --mc-surface-alt: var(--surface-elevated);
+  --mc-bg: var(--bg);
+  --mc-surface: var(--bg);
+  --mc-surface-alt: var(--surface);
   --mc-border: var(--border);
   --mc-border-strong: var(--border);
   --mc-ink: var(--ink);
   --mc-ink-muted: var(--ink-muted);
-  --mc-accent: var(--accent);
+  --mc-accent: var(--accent-action);
   --mc-accent-hover: var(--accent-action-hover);
   --mc-accent-ink: var(--accent-ink);
   --mc-live: var(--live);
@@ -127,8 +143,8 @@ mudcast-player {
   --mc-ai: var(--ai);
   --mc-ai-bg: var(--ai-bg);
   --mc-term-bg: var(--terminal-bg);
-  --mc-term-ink: #e2e8f0;
-  --mc-term-dim: #94a3b8;
+  --mc-term-ink: #e2e4dd;
+  --mc-term-dim: #a1b2bf;
   --mc-radius: 0px;
 }
 
@@ -140,6 +156,18 @@ mudcast-player {
   box-sizing: border-box;
 }
 
+/* Keeps whatever Shift+Tab or a link scrolls to clear of the sticky header. */
+html {
+  scroll-padding-block-start: calc(var(--header-height) + 0.75rem);
+}
+
+/* The header is not sticky here (Header.svelte). */
+@media (max-height: 600px) {
+  html {
+    scroll-padding-block-start: 0.75rem;
+  }
+}
+
 html,
 body {
   margin: 0;
@@ -148,9 +176,18 @@ body {
   background: var(--bg);
   color: var(--ink);
   font-family: var(--font-sans);
-  font-size: 15px;
+  font-size: 16px;
   line-height: 1.5;
   -webkit-font-smoothing: antialiased;
+}
+
+h1,
+h2,
+h3 {
+  color: var(--heading);
+  line-height: 1.15;
+  letter-spacing: -0.025em;
+  text-wrap: balance;
 }
 
 ::selection {
@@ -250,25 +287,25 @@ html[data-theme="high-contrast"] :is(a, button, input, select, textarea, [tabind
   justify-content: center;
   gap: 0.45rem;
   padding: 0.5rem 0.9rem;
-  min-block-size: 36px;
+  min-block-size: 40px;
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
   background: var(--surface);
   color: var(--ink);
   font-family: var(--font-sans);
-  font-size: 0.85rem;
+  font-size: 0.95rem;
   font-weight: 500;
   text-decoration: none;
   cursor: pointer;
   white-space: nowrap;
 }
 
-.btn:hover:not(:disabled) {
+.btn:hover:not(:disabled, [aria-disabled="true"]) {
   background: var(--surface-elevated);
   border-color: var(--border-strong);
 }
 
-.btn:disabled {
+.btn:is(:disabled, [aria-disabled="true"]) {
   opacity: 0.52;
   cursor: not-allowed;
 }
@@ -280,7 +317,7 @@ html[data-theme="high-contrast"] :is(a, button, input, select, textarea, [tabind
   font-weight: 600;
 }
 
-.btn-primary:hover:not(:disabled) {
+.btn-primary:hover:not(:disabled, [aria-disabled="true"]) {
   background: var(--accent-action-hover);
   border-color: var(--accent-action-hover);
   color: var(--accent-ink);
@@ -288,8 +325,8 @@ html[data-theme="high-contrast"] :is(a, button, input, select, textarea, [tabind
 
 .btn-sm {
   padding: 0.35rem 0.7rem;
-  min-block-size: 30px;
-  font-size: 0.8rem;
+  min-block-size: 36px;
+  font-size: 0.875rem;
 }
 
 @media (pointer: coarse), (max-width: 640px) {
@@ -312,9 +349,9 @@ html[data-theme="high-contrast"] :is(a, button, input, select, textarea, [tabind
   padding: 0.16rem 0.55rem;
   border-radius: var(--radius-pill);
   border: 1px solid var(--border);
-  background: var(--surface-elevated);
+  background: transparent;
   color: var(--ink-muted);
-  font-size: 0.76rem;
+  font-size: 0.8rem;
   font-weight: 500;
   line-height: 1.3;
   white-space: nowrap;

@@ -129,6 +129,32 @@ export function formatTimelineOffset(ms: number): string {
 }
 
 /**
+ * "Public clip saved (1:00 published)": the duration is the hub's record of
+ * what it stored, which is the hub's clip window at the moment of saving and
+ * not the range the viewer reviewed. Nothing is invented when the hub gives
+ * no usable record. A clip cut from an unlisted stream is unlisted too (the
+ * hub says so on the response), and the label must not call it public.
+ */
+export function clipSavedLabel(data: unknown): string {
+  const ms = (data as { record?: { duration_ms?: unknown } } | null)?.record?.duration_ms;
+  const what = clipIsUnlisted(data) ? "Unlisted clip saved" : "Public clip saved";
+  return typeof ms === "number" && Number.isFinite(ms) && ms > 0
+    ? `${what} (${formatTimelineOffset(ms)} published)`
+    : what;
+}
+
+/** Whether a clip save response describes an unlisted clip (hub-bound). */
+export function clipIsUnlisted(data: unknown): boolean {
+  const d = data as { visibility?: unknown; record?: { unlisted?: unknown } } | null;
+  return d?.visibility === "unlisted" || d?.record?.unlisted === true;
+}
+
+/** Whether a stream summary describes an unlisted (link-only) broadcast. */
+export function isUnlistedStream(stream: { visibility?: unknown } | null | undefined): boolean {
+  return stream?.visibility === "unlisted";
+}
+
+/**
  * Player width at/below which <mudcast-player> switches to its stacked,
  * intrinsic-height layout (`@container (max-width: 780px)` in the player).
  * The shell wrapper must stack at exactly the same width: its viewport

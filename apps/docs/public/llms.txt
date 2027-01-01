@@ -2,6 +2,8 @@
 
 > Target MCSP v0.2. Check your hub's configured policies and negotiated limits.
 > The protocol remains open to implementation feedback before the v1 freeze.
+Synthetic demo: /?demo=1 (no login). Integration skill: skills/mudcast-integration/SKILL.md.
+
 
 MUDcast (github.com/mudcast/mudcast) is an open, community-owned live streaming
 protocol (MCSP v0.2, CC0-1.0), self-hostable Go hub (mudcast-server), universal

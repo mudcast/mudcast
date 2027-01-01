@@ -26,6 +26,9 @@ import {
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { renderFooter, renderHeader, FAVICON_URL } from '../apps/shared/chrome.mjs';
+
+const chromeCss = () => readFileSync(new URL('../apps/shared/chrome.css', import.meta.url), 'utf8');
 
 const SUMS = 'SHA256SUMS';
 export const DIRECT = {
@@ -105,8 +108,51 @@ function packClient(repo, out) {
   }
 }
 
+const esc = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+
+/** Plain-English platform label from a binary file name; '' when unknown. */
+function platformLabel(name) {
+  const n = name.toLowerCase();
+  const os = /(^|[-_.])darwin([\-_.]|$)/.test(n) ? 'macOS'
+    : /(^|[-_.])(win32|windows)([\-_.]|$)/.test(n) ? 'Windows'
+      : /(^|[-_.])linux([\-_.]|$)/.test(n) ? 'Linux' : '';
+  const arm = /(^|[-_.])arm64([\-_.]|$)/.test(n);
+  const x64 = /(^|[-_.])(x64|amd64)([\-_.]|$)/.test(n);
+  const arch = arm ? (os === 'macOS' ? 'Apple silicon, ARM64' : 'ARM64') : x64 ? '64-bit Intel/AMD' : '';
+  if (os && arch) return `${os} (${arch})`;
+  return os || arch;
+}
+
+// Most common systems first: Apple-silicon Macs, Windows PCs, then Linux PCs.
+const NATIVE_PRIORITY = [
+  (n) => /darwin-arm64/.test(n),
+  (n) => /(win32|windows).*?(x64|amd64)/.test(n),
+  (n) => /linux-(x64|amd64)/.test(n),
+  (n) => /darwin-(x64|amd64)/.test(n),
+  (n) => /linux-arm64/.test(n),
+  (n) => /(win32|windows).*?arm64/.test(n),
+];
+
+function prioritizeNative(names) {
+  const rank = (n) => {
+    const i = NATIVE_PRIORITY.findIndex((f) => f(n.toLowerCase()));
+    return i < 0 ? NATIVE_PRIORITY.length : i;
+  };
+  return [...names].sort((a, b) => rank(a) - rank(b) || a.localeCompare(b));
+}
+
+function nativeList(names) {
+  return prioritizeNative(names).map((n) => {
+    const label = platformLabel(n);
+    const text = label
+      ? `<span class="dl-platform">${esc(label)}</span> <span class="dl-name">${esc(n)}</span>`
+      : `<span class="dl-name">${esc(n)}</span>`;
+    return `<li><a href="./${esc(n)}" download>${text}</a></li>`;
+  }).join('\n');
+}
+
 function indexHtml(native, npm, licenses) {
-  const list = (names) => names.map((n) => `<li><a href="./${n}" download>${n}</a></li>`).join('\n');
+  const list = (names) => names.map((n) => `<li><a href="./${esc(n)}" download>${esc(n)}</a></li>`).join('\n');
   // Players install only the CLI tarball globally; developers install the SDK
   // tarball locally in a project. Never present the SDK as a global install.
   const cli = npm.filter((n) => !CLIENT_TGZ.test(n));
@@ -134,29 +180,50 @@ ${list(client)}
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="${FAVICON_URL}">
 <title>MUDcast downloads</title>
 <style>
-:root{color-scheme:light dark;font:112.5%/1.6 system-ui,sans-serif}
-body{max-width:42rem;margin:auto;padding:clamp(1rem,4vw,3rem);overflow-wrap:anywhere}
+:root{color-scheme:dark;--bg:#090e13;--surface:#101c26;--surface-elevated:#263348;--border:#334b60;--border-strong:#475569;--ink:#f8fafc;--ink-muted:#94a3b8;--link:#65afff;--link-hover:#93c5fd;--accent-action:#ffc461;--accent-ink:#161309;--focus:#93c5fd;--terminal-bg:#080d18;--terminal-ink:#e2e8f0;--radius:3px;font:100%/1.6 "Fira Sans",system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+:root[data-theme="light"]{color-scheme:light;--bg:#f8fafc;--surface:#fff;--surface-elevated:#f1f5f9;--border:#cbd5e1;--border-strong:#94a3b8;--ink:#0f172a;--ink-muted:#475569;--link:#1d4ed8;--link-hover:#1e40af;--focus:#2563eb;--terminal-bg:#0f172a;--terminal-ink:#e2e8f0}
+@media (prefers-color-scheme:light){:root:not([data-theme]){color-scheme:light;--bg:#f8fafc;--surface:#fff;--surface-elevated:#f1f5f9;--border:#cbd5e1;--border-strong:#94a3b8;--ink:#0f172a;--ink-muted:#475569;--link:#1d4ed8;--link-hover:#1e40af;--focus:#2563eb;--terminal-bg:#0f172a;--terminal-ink:#e2e8f0}}
+:root[data-theme="high-contrast"]{color-scheme:dark;--bg:#000;--surface:#000;--surface-elevated:#141414;--border:#00ffff;--border-strong:#ffff00;--ink:#fff;--ink-muted:#e5e5e5;--link:#ffff00;--link-hover:#00ffff;--focus:#ffff00;--terminal-bg:#000;--terminal-ink:#fff;--radius:2px}
+@media (prefers-contrast:more){:root:not([data-theme]){color-scheme:dark;--bg:#000;--surface:#000;--surface-elevated:#141414;--border:#00ffff;--border-strong:#ffff00;--ink:#fff;--ink-muted:#e5e5e5;--link:#ffff00;--link-hover:#00ffff;--focus:#ffff00;--terminal-bg:#000;--terminal-ink:#fff;--radius:2px}}
+body{margin:0;overflow-wrap:anywhere;background:var(--bg);color:var(--ink)}
+main{max-width:48rem;margin:auto;padding:clamp(1rem,4vw,3rem)}
 h1,h2{line-height:1.2;letter-spacing:-.025em}
 h1{font-size:clamp(1.7rem,6vw,2.6rem)}
-h2{margin-top:2rem;border-top:1px solid;padding-top:1rem}
-pre{white-space:pre-wrap;overflow-wrap:anywhere;border-inline-start:.25rem solid;padding:.75rem}
+h2{margin-top:2.25rem;border-top:1px solid var(--border);padding-top:1.25rem;font-size:1.35rem}
+p{max-width:70ch;color:var(--ink)}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;background:var(--terminal-bg);color:var(--terminal-ink);border:1px solid var(--border);border-radius:var(--radius);padding:1rem;font-size:.92rem}
+code{font-family:"Fira Mono",ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
 ul{padding-inline-start:1.2rem}
-a{text-underline-offset:.2em}
-li a{display:inline-block;padding:.42rem 0}
-a:focus-visible{outline:3px solid;outline-offset:3px}
-</style>
+a{color:var(--link);text-underline-offset:.2em}
+a:hover{color:var(--link-hover)}
+li a{display:inline-flex;align-items:center;min-height:44px;padding:.35rem 0}
+ul.dl{list-style:none;padding:0;display:grid;gap:.6rem}
+ul.dl li a{box-sizing:border-box;display:flex;flex-wrap:wrap;gap:.2rem .8rem;width:100%;min-height:44px;padding:.8rem 1rem;background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);color:var(--ink);text-decoration:none}
+ul.dl li a:hover{border-color:var(--border-strong);background:var(--surface-elevated)}
+.dl-platform{font-weight:700}
+.dl-name{font-family:"Fira Mono",ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;color:var(--link);overflow-wrap:anywhere}
+ul.dl li a:hover .dl-name{text-decoration:underline}
+::selection{background:var(--accent-action);color:var(--accent-ink)}
+main a:focus-visible,.skip:focus-visible{outline:3px solid var(--focus);outline-offset:2px}
+.skip{position:absolute;top:-10rem}
+.skip:focus{top:.5rem;left:.5rem;display:inline-flex;align-items:center;min-height:44px;background:var(--surface);color:var(--ink);padding:.5rem 1rem;border:2px solid var(--border-strong);border-radius:var(--radius)}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{transition:none!important;animation:none!important;scroll-behavior:auto!important}}
+${chromeCss()}</style>
 </head>
 <body>
-<main>
-<a href="/">MUDcast home</a> · <a href="/docs/guides/setup/">Setup guide</a>
+<a class="skip" href="#main">Skip to downloads</a>
+${renderHeader()}
+<main id="main">
 <h1>MUDcast downloads</h1>
+<p><a href="/docs/guides/setup/">Setup guide</a></p>
 <p>Native files need no Go and no Node.js. npm tarballs need Node.js but no Go. Check files against <a href="./${SUMS}">${SUMS}</a> (detects corruption; it is not a signature).</p>
 <h2>Native command line</h2>
-<p>Needs no Go and no Node.js. Choose <code>darwin</code> for macOS, <code>win32</code> for Windows or <code>linux</code> for Linux. Choose <code>arm64</code> for Apple silicon or ARM64 devices and <code>x64</code> for Intel or AMD PCs. On macOS and Linux, make the file executable with <code>chmod +x FILENAME</code>. Run it with <code>--help</code> for its flags.</p>
-<ul>
-${list(native)}
+<p>Needs no Go and no Node.js. Start with the download for your system — macOS Apple silicon, Windows, and Linux 64-bit builds come first. Pick <strong>Apple silicon (ARM64)</strong> for M1/M2/M3/M4 Macs and <strong>64-bit Intel/AMD</strong> for other PCs. On macOS and Linux, make the file executable with <code>chmod +x FILENAME</code>. Run it with <code>--help</code> for its flags.</p>
+<ul class="dl">
+${nativeList(native)}
 </ul>
 ${sections.join('\n')}
 <h2>Mudlet</h2>
@@ -174,6 +241,7 @@ ${list(['mudcast.tin'])}
 ${list(licenses)}
 </ul>
 </main>
+${renderFooter()}
 </body>
 </html>
 `;

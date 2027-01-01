@@ -1,0 +1,121 @@
+{
+  "schema": "mudcast-compat/1",
+  "claim": "untested",
+  "run_date": null,
+  "subject": {
+    "name": "",
+    "version": "",
+    "encoding": "utf-8",
+    "integration": "proxy",
+    "synthetic": false
+  },
+  "revision": {
+    "commit": null,
+    "dirty": null,
+    "binaries_sha256": {}
+  },
+  "capabilities": {
+    "identity": {
+      "status": "unverified",
+      "evidence": []
+    },
+    "privacy_filter": {
+      "mode": "heuristic",
+      "evidence": []
+    },
+    "delay_sec": null
+  },
+  "checks": {
+    "greeting": {
+      "greeting_after_delay": {
+        "status": "not_run",
+        "evidence": [],
+        "note": ""
+      },
+      "late_joiner_not_ahead": {
+        "status": "not_run",
+        "evidence": [],
+        "note": ""
+      },
+      "passthrough": {
+        "status": "not_run",
+        "evidence": [],
+        "note": ""
+      },
+      "clean_stop": {
+        "status": "not_run",
+        "evidence": [],
+        "note": ""
+      }
+    },
+    "gameplay": {
+      "commands_and_output": {
+        "status": "not_run",
+        "evidence": [],
+        "note": ""
+      },
+      "secret_not_published": {
+        "status": "not_run",
+        "evidence": [],
+        "note": ""
+      },
+      "delay_enforced": {
+        "status": "not_run",
+        "evidence": [],
+        "note": ""
+      },
+      "mask_blackout": {
+        "status": "not_run",
+        "evidence": [],
+        "note": ""
+      },
+      "panic_purge": {
+        "status": "not_run",
+        "evidence": [],
+        "note": ""
+      },
+      "client_unaffected": {
+        "status": "not_run",
+        "evidence": [],
+        "note": ""
+      },
+      "clean_stop": {
+        "status": "not_run",
+        "evidence": [],
+        "note": ""
+      }
+    },
+    "native": {
+      "no_proxy_required": {
+        "status": "not_run",
+        "evidence": [],
+        "note": ""
+      },
+      "playing_state_gate": {
+        "status": "not_run",
+        "evidence": [],
+        "note": ""
+      },
+      "policy_delay": {
+        "status": "not_run",
+        "evidence": [],
+        "note": ""
+      },
+      "native_panic": {
+        "status": "not_run",
+        "evidence": [],
+        "note": ""
+      },
+      "no_telnet_credentials": {
+        "status": "not_run",
+        "evidence": [],
+        "note": ""
+      }
+    }
+  },
+  "evidence": [],
+  "privacy": {
+    "redaction_reviewed": false
+  },
+  "limitations": []
+}

@@ -25,8 +25,9 @@
         autocomplete="off"
         spellcheck="false"
         placeholder="e.g. darkpawns"
+        aria-describedby="mc-slug-hint"
       />
-      <span class="mc-hint">Matches your <code>/.well-known/mudcast.json</code> slug or domain.</span>
+      <span class="mc-hint" id="mc-slug-hint">Matches your <code>/.well-known/mudcast.json</code> slug or domain.</span>
     </div>
 
     <div class="mc-field">
@@ -39,8 +40,9 @@
         autocomplete="off"
         spellcheck="false"
         placeholder="https://mudcast.org"
+        aria-describedby="mc-hub-hint"
       />
-      <span class="mc-hint">Use <code>https://mudcast.org</code> or your self-hosted hub URL.</span>
+      <span class="mc-hint" id="mc-hub-hint">Use <code>https://mudcast.org</code> or your self-hosted hub URL.</span>
     </div>
 
     <div class="mc-field">
@@ -107,7 +109,8 @@
       <span class="mc-preview-title">Live SVG Preview</span>
       <code id="mc-badge-url" class="mc-url-pill"></code>
     </div>
-    <div id="mc-preview-stage" class="mc-preview-stage" aria-live="polite"></div>
+    <!-- Redrawn on every keystroke, so it must not be a live region. -->
+    <div id="mc-preview-stage" class="mc-preview-stage"></div>
     <p id="mc-url-error" class="mc-error" role="alert" hidden></p>
   </div>
 
@@ -308,11 +311,17 @@
       const previewState =
         (form.querySelector('input[name="previewState"]:checked') as HTMLInputElement)?.value || 'live';
 
-      if (!safeHub) {
-        urlErrorEl.textContent = 'Hub URL must be a valid http:// or https:// URL.';
+      // Written once when the URL becomes invalid: an alert repeats on every write.
+      if (!safeHub && urlErrorEl.hidden) {
         urlErrorEl.hidden = false;
-      } else {
+        urlErrorEl.textContent = 'Hub URL must be a valid http:// or https:// URL.';
+        hubInput.setAttribute('aria-invalid', 'true');
+        hubInput.setAttribute('aria-describedby', 'mc-hub-hint mc-url-error');
+      } else if (safeHub && !urlErrorEl.hidden) {
         urlErrorEl.hidden = true;
+        urlErrorEl.textContent = '';
+        hubInput.removeAttribute('aria-invalid');
+        hubInput.setAttribute('aria-describedby', 'mc-hub-hint');
       }
 
       const hub = safeHub || 'https://mudcast.org';
@@ -349,6 +358,8 @@
     form.addEventListener('change', update);
 
     document.querySelectorAll<HTMLButtonElement>('.mc-copy-btn').forEach((btn) => {
+      // Read once: a second press must not take "Copied!" for the button's name.
+      const name = btn.textContent;
       btn.addEventListener('click', async () => {
         const targetId = btn.dataset.copyTarget;
         if (!targetId) return;
@@ -357,11 +368,11 @@
 
         try {
           await navigator.clipboard.writeText(target.textContent);
-          const prev = btn.textContent;
           btn.textContent = 'Copied!';
           copyStatus.textContent = 'Snippet copied to clipboard.';
           setTimeout(() => {
-            btn.textContent = prev;
+            btn.textContent = name;
+            copyStatus.textContent = ''; // so the next copy is announced too
           }, 1600);
         } catch {
           copyStatus.textContent = 'Clipboard copy failed. Select and copy manually.';
@@ -547,6 +558,14 @@
     font-size: 0.8rem;
     font-weight: 600;
     cursor: pointer;
+  }
+
+  @media (pointer: coarse) {
+    .mc-copy-btn,
+    .mc-radio,
+    .mc-field input {
+      min-block-size: 44px;
+    }
   }
 
   .mc-copy-btn:hover {

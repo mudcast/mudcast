@@ -56,6 +56,8 @@ describe("player map mask clears agent trace (S3-03)", () => {
       _renderLocation() {},
       _renderAgent() {},
       _announceSafety() {},
+      _clearAssertive() {},
+      _clearPolite() {},
     };
     MUDcastPlayer.prototype._applyMaskUpdate.call(player, "map");
     assert.equal(player._mask, "map");

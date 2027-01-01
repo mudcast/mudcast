@@ -25,8 +25,13 @@ export interface StreamInfo {
   viewer_count?: number;
   effective_delay_sec?: number;
   play_url?: string;
+  started_at?: string;
   state?: string;
   capabilities?: StreamCapabilities;
+  /** Hub-bound: "public" | "unlisted". The live list only ever carries public
+   *  streams; "unlisted" arrives through the by-id lookup of a share link. */
+  visibility?: "public" | "unlisted" | string;
+  retention?: { allow_clips?: boolean; allow_vod?: boolean };
 }
 
 export interface ClipInfo {
@@ -41,6 +46,9 @@ export interface ClipInfo {
   frame_count?: number;
   created_at?: string;
   clip_url?: string;
+  /** Only on the save response's record: a clip cut from an unlisted stream. */
+  unlisted?: boolean;
+  visibility?: "public" | "unlisted" | string;
 }
 
 export interface MudInfo {
@@ -53,6 +61,14 @@ export interface MudInfo {
   privacy_mode?: string;
   delay_enforced?: boolean;
   policy_checked_at?: string;
+  /** Hub-recorded time of the last published verified broadcast for this game. */
+  last_broadcast_at?: string;
+  declaration_checked_at?: string;
+  declaration_failures?: number;
+  /** Set after three consecutive failed daily declaration checks. The listing stays listed pending human review. */
+  declaration_needs_review?: boolean;
+  mssp?: Record<string, string>;
+  last_crawled?: string;
   telnet?: string;
   telnet_tls?: string;
   play_url?: string;
@@ -76,7 +92,7 @@ export interface AuthMeResponse {
 
 export interface MudcastPlayerElement extends HTMLElement {
   streamId?: string;
-  loadStream?: (streamId: string, hubUrl?: string) => void;
+  loadStream?: (streamId: string, hubUrl?: string, options?: { synthetic?: boolean }) => void;
   loadReplay?: (ndjsonText: string, options?: { autoplay?: boolean }) => void;
   focusTerminal?: () => void;
   disconnect?: () => void;

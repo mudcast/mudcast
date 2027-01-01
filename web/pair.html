@@ -3,70 +3,82 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Pair a Broadcast — MUDcast</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2016%2016%22%20shape-rendering%3D%22crispEdges%22%3E%3Crect%20width%3D%2216%22%20height%3D%2216%22%20rx%3D%222%22%20fill%3D%22%23090e13%22%2F%3E%3Cpath%20fill%3D%22%23509eff%22%20transform%3D%22translate(2%204)%22%20d%3D%22M0%200H2V1H3V2H4V3H5V4H4V5H3V6H2V7H0V6H1V5H2V4H3V3H2V2H1V1H0Z%22%2F%3E%3Cpath%20fill%3D%22%23ffc461%22%20transform%3D%22translate(8%209.5)%22%20d%3D%22M0%200h5v1.5H0Z%22%2F%3E%3C%2Fsvg%3E" />
+  <title>Pair your client — MUDcast</title>
   <style>
     :root {
       color-scheme: dark;
-      --bg: #0b0d11;
-      --surface: #12151d;
-      --surface-elevated: #171b25;
-      --surface-hover: #1d2230;
-      --border: #2c3342;
-      --border-strong: #465066;
-      --ink: #f3efe6;
-      --ink-muted: #c2c8d4;
-      --accent: #c43b33;
-      --accent-hover: #a62f28;
-      --accent-ink: #ffffff;
+      --bg: #090e13;
+      --surface: #101b26;
+      --surface-elevated: #172636;
+      --surface-hover: #172636;
+      --border: #334b60;
+      --border-strong: #5d7892;
+      --ink: #f7f7ec;
+      --ink-muted: #bccbd5;
+      --accent: #ffc461;
+      --accent-hover: #65afff;
+      --accent-action: #ffc461;
+      --accent-action-hover: #ffda91;
+      --accent-ink: #161309;
+      --link: #65afff;
+      --link-hover: #93c5fd;
       --ok: #6ee78a;
       --ok-bg: #102417;
       --ok-border: #3fb950;
       --err: #ffb4ae;
       --err-bg: #2a1215;
       --err-border: #e5534b;
-      --focus: #ffd166;
+      --focus: #93c5fd;
       --radius: 3px;
-      --font-display: "DM Serif Display", "Iowan Old Style", Georgia, serif;
-      --font-body: "Source Serif 4", Charter, Georgia, serif;
-      --font-mono: "JetBrains Mono", "Fira Code", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      --font-sans: "Fira Sans", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      --font-mono: "Fira Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
     }
 
-    html[data-theme="paperback"] {
+    html[data-theme="light"] {
       color-scheme: light;
-      --bg: #EFE7D6;
-      --surface: #F7F1E3;
-      --surface-elevated: #E5DAC1;
-      --surface-hover: #DCD0B3;
-      --border: rgba(26, 22, 20, 0.35);
-      --border-strong: #1A1614;
-      --ink: #14110F;
-      --ink-muted: #3A342F;
-      --accent: #8F1B16;
-      --accent-hover: #6E1410;
-      --accent-ink: #FFFFFF;
+      --bg: #f8fafc;
+      --surface: #ffffff;
+      --surface-elevated: #f1f5f9;
+      --surface-hover: #f1f5f9;
+      --border: #cbd5e1;
+      --border-strong: #6d8191;
+      --ink: #0f172a;
+      --ink-muted: #475569;
+      --accent: #1d4ed8;
+      --accent-hover: #1d4ed8;
+      --accent-action: #2563eb;
+      --accent-action-hover: #1d4ed8;
+      --accent-ink: #ffffff;
+      --link: #1d4ed8;
+      --link-hover: #1e40af;
       --ok: #144D1E;
       --ok-bg: #E1EFE2;
       --ok-border: #1F6E2C;
       --err: #6B1111;
       --err-bg: #F6DFDF;
       --err-border: #8F1B16;
-      --focus: #14110F;
-      --radius: 0px;
+      --focus: #2563eb;
+      --radius: 3px;
     }
 
     html[data-theme="high-contrast"] {
       color-scheme: dark;
       --bg: #000000;
       --surface: #000000;
-      --surface-elevated: #000000;
-      --surface-hover: #1a1a1a;
+      --surface-elevated: #141414;
+      --surface-hover: #141414;
       --border: #00FFFF;
       --border-strong: #FFFF00;
       --ink: #FFFFFF;
       --ink-muted: #F0F0F0;
       --accent: #FFFF00;
       --accent-hover: #00FFFF;
+      --accent-action: #FFFF00;
+      --accent-action-hover: #00FFFF;
       --accent-ink: #000000;
+      --link: #FFFF00;
+      --link-hover: #00FFFF;
       --ok: #00FF00;
       --ok-bg: #000000;
       --ok-border: #00FF00;
@@ -74,7 +86,7 @@
       --err-bg: #000000;
       --err-border: #FF6B6B;
       --focus: #FFFF00;
-      --radius: 0px;
+      --radius: 2px;
     }
 
     *, *::before, *::after {
@@ -87,7 +99,7 @@
       min-height: 100%;
       background: var(--bg);
       color: var(--ink);
-      font-family: var(--font-body);
+      font-family: var(--font-sans);
       line-height: 1.55;
     }
 
@@ -96,11 +108,11 @@
       top: -100vh;
       left: 0.75rem;
       padding: 0.5rem 0.9rem;
-      background: var(--accent);
+      background: var(--accent-action);
       color: var(--accent-ink);
       border: 2px solid var(--border-strong);
       border-radius: var(--radius);
-      font-family: var(--font-mono);
+      font-family: var(--font-sans);
       font-size: 0.85rem;
       font-weight: 700;
       text-decoration: none;
@@ -137,92 +149,48 @@
     .page {
       display: flex;
       flex-direction: column;
-      min-height: 100dvh;
-      max-width: 920px;
+      min-height: calc(100dvh - 170px);
+      width: 92%;
+      max-width: 540px;
       margin: 0 auto;
-      padding: 0.9rem 1.1rem 2.5rem;
-      gap: 1.5rem;
+      padding: 3.5rem 0 4.5rem;
     }
 
-    .masthead {
+    /* The pairing page has just one tool, even on narrow screens. */
+    .mc-header .mc-header-inner .mc-tools {
+      width: auto;
+      margin-inline-start: 0;
+    }
+    .theme-picker {
+      position: relative;
       display: flex;
-      flex-wrap: wrap;
       align-items: center;
-      justify-content: space-between;
-      gap: 0.75rem 1rem;
-      padding-bottom: 0.75rem;
-      border-bottom: 1px solid var(--border-strong);
-    }
-
-    .brand {
-      display: flex;
-      align-items: baseline;
-      gap: 0.6rem;
-    }
-
-    .brand-link {
-      color: var(--ink);
-      text-decoration: none;
-    }
-
-    .brand-link:hover {
-      text-decoration: underline;
-    }
-
-    .wordmark {
-      margin: 0;
-      font-family: var(--font-display);
-      font-size: 1.6rem;
-      font-weight: 400;
-      letter-spacing: 0.01em;
-      line-height: 1;
-    }
-
-    .protocol-tag {
-      font-family: var(--font-mono);
-      font-size: 0.72rem;
-      letter-spacing: 0.08em;
-      text-transform: uppercase;
+      justify-content: center;
+      gap: 3px;
+      min-width: 44px;
+      min-height: 44px;
       color: var(--ink-muted);
-      padding: 0.16rem 0.45rem;
-      border: 1px solid var(--border);
-      border-radius: var(--radius);
     }
-
-    .header-actions {
-      display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      gap: 0.6rem;
-    }
-
-    .theme-group {
-      display: inline-flex;
-      border: 1px solid var(--border-strong);
-      border-radius: var(--radius);
-      overflow: hidden;
-    }
-
-    .theme-btn {
-      font: inherit;
-      font-family: var(--font-mono);
-      font-size: 0.78rem;
-      min-height: 36px;
-      padding: 0.4rem 0.7rem;
-      border: none;
-      background: var(--surface);
-      color: var(--ink);
+    .theme-picker select {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      font-size: 1rem;
+      opacity: 0;
       cursor: pointer;
     }
-
-    .theme-btn:not(:last-child) {
-      border-right: 1px solid var(--border-strong);
+    .theme-picker:hover, .theme-picker:focus-within {
+      color: var(--ink);
     }
-
-    .theme-btn[aria-pressed="true"] {
-      background: var(--accent);
-      color: var(--accent-ink);
-      font-weight: 700;
+    .theme-picker:has(select:focus-visible) {
+      outline: 3px solid var(--focus);
+      outline-offset: 2px;
+    }
+    html:not([data-theme="dark"]) .theme-dark,
+    html:not([data-theme="light"]) .theme-light,
+    html:not([data-theme="high-contrast"]) .theme-contrast {
+      display: none;
     }
 
     :is(a, button, input, [tabindex="-1"]):focus-visible {
@@ -241,11 +209,10 @@
       justify-content: center;
       gap: 0.45rem;
       font: inherit;
-      font-family: var(--font-mono);
-      font-size: 0.85rem;
+      font-family: var(--font-sans);
+      font-size: 1rem;
       font-weight: 600;
-      letter-spacing: 0.03em;
-      padding: 0.58rem 1rem;
+      padding: 0.5rem 1rem;
       min-height: 44px;
       border: 1px solid var(--border-strong);
       border-radius: var(--radius);
@@ -267,49 +234,41 @@
     }
 
     .btn-primary {
-      background: var(--accent);
+      background: var(--accent-action);
       color: var(--accent-ink);
-      border-color: var(--accent);
+      border-color: var(--accent-action);
     }
 
     .btn-primary:hover:not(:disabled) {
-      background: var(--accent-hover);
-      border-color: var(--accent-hover);
-    }
-
-    .nav-link {
-      font-family: var(--font-mono);
-      font-size: 0.8rem;
-      color: var(--ink);
-      text-decoration: underline;
-      text-underline-offset: 3px;
+      background: var(--accent-action-hover);
+      border-color: var(--accent-action-hover);
     }
 
     .main-wrap {
       width: 100%;
-      max-width: 560px;
-      margin: 0.5rem auto 0;
-    }
-
-    .card {
-      background: var(--surface);
-      border: 1px solid var(--border-strong);
-      border-radius: var(--radius);
-      padding: 1.5rem 1.5rem 1.6rem;
+      overflow-wrap: anywhere;
     }
 
     .page-title {
-      margin: 0 0 0.4rem;
-      font-family: var(--font-display);
-      font-size: 1.85rem;
-      font-weight: 400;
-      line-height: 1.15;
+      margin: 0 0 1rem;
+      font-size: clamp(2.125rem, 4vw, 3.25rem);
+      font-weight: 700;
+      letter-spacing: -0.025em;
+      line-height: 1.12;
     }
 
-    .lead {
-      margin: 0 0 1.4rem;
+    .next-step {
+      margin: 0 0 2rem;
       color: var(--ink-muted);
-      font-size: 1rem;
+      font-size: 1.25rem;
+    }
+
+    .pair-help {
+      margin-top: 2rem;
+    }
+
+    .pair-help p {
+      margin: 0.4rem 0;
     }
 
     .field {
@@ -320,11 +279,7 @@
     }
 
     .label {
-      font-family: var(--font-mono);
-      font-size: 0.82rem;
-      font-weight: 700;
-      letter-spacing: 0.04em;
-      text-transform: uppercase;
+      font-size: 1rem;
       color: var(--ink);
     }
 
@@ -347,9 +302,14 @@
     }
 
     .input-code {
-      font-size: 1.45rem;
-      font-weight: 700;
-      letter-spacing: 0.16em;
+      font-size: 1.875rem;
+      padding: 1rem 0.5rem;
+      line-height: 1.2;
+      background: var(--surface);
+      color: var(--accent);
+      caret-color: currentColor;
+      border-radius: 0;
+      letter-spacing: 0.14em;
       text-transform: uppercase;
       text-align: center;
     }
@@ -383,23 +343,23 @@
 
     .confirm-box {
       margin-top: 1.25rem;
-      padding: 1.15rem 1.15rem 1.25rem;
-      background: var(--surface-elevated);
-      border: 1px solid var(--border-strong);
-      border-radius: var(--radius);
+      padding-top: 1.25rem;
+      border-top: 1px solid var(--border);
     }
 
     .section-heading {
       margin: 0 0 0.65rem;
-      font-family: var(--font-display);
-      font-size: 1.3rem;
-      font-weight: 400;
+      font-family: var(--font-sans);
+      font-size: 1.625rem;
+      font-weight: 600;
+      letter-spacing: -0.01em;
     }
 
     .meta-grid {
+      font-variant-numeric: tabular-nums;
       margin: 0 0 1.1rem;
       display: grid;
-      grid-template-columns: max-content 1fr;
+      grid-template-columns: minmax(0, 42%) minmax(0, 1fr);
       gap: 0.4rem 1rem;
       font-size: 0.95rem;
     }
@@ -421,6 +381,26 @@
 
     .mono {
       font-family: var(--font-mono);
+      font-variant-numeric: tabular-nums;
+    }
+
+    a {
+      color: var(--link);
+      text-underline-offset: 0.2em;
+    }
+
+    a:hover {
+      color: var(--link-hover);
+    }
+
+    ::selection {
+      background: var(--accent-action);
+      color: var(--accent-ink);
+    }
+
+    html {
+      scrollbar-color: var(--border-strong) var(--bg);
+      scrollbar-width: thin;
     }
 
     .hidden {
@@ -434,11 +414,9 @@
     }
 
     .auth-panel {
-      margin-bottom: 1.25rem;
-      padding: 0.9rem 1rem;
-      background: var(--surface-elevated);
-      border: 1px solid var(--border-strong);
-      border-radius: var(--radius);
+      margin-top: 1.5rem;
+      padding-top: 1.25rem;
+      border-top: 1px solid var(--border);
     }
 
     .auth-signed-in {
@@ -510,7 +488,7 @@
       height: 22px;
       flex: 0 0 auto;
       margin-top: 0.15rem;
-      accent-color: var(--accent);
+      accent-color: var(--accent-action);
       cursor: pointer;
     }
 
@@ -538,30 +516,14 @@
 
     @media (max-width: 520px) {
       .page {
-        padding: 0.75rem 0.6rem 2rem;
+        padding: 2rem 0 2.75rem;
       }
-      .card {
-        padding: 1rem;
-      }
-      .page-title {
-        font-size: 1.55rem;
-      }
-      .masthead {
-        align-items: flex-start;
-      }
-      .header-actions {
-        width: 100%;
-      }
-      .theme-group {
-        flex: 1 1 100%;
-        flex-wrap: wrap;
-        max-width: 100%;
-      }
-      .theme-btn {
-        flex: 1 1 auto;
+      .next-step {
+        font-size: 1.125rem;
+        margin-bottom: 1.5rem;
       }
       .input-code {
-        font-size: 1.2rem;
+        font-size: 1.625rem;
         letter-spacing: 0.1em;
       }
       .meta-grid {
@@ -581,56 +543,430 @@
     }
 
     @media (pointer: coarse) {
-      .theme-btn {
-        min-height: 44px;
-      }
-      .nav-link {
-        display: inline-flex;
-        align-items: center;
-        min-height: 44px;
-        padding-inline: 0.25rem;
-      }
       .consent-field input[type="checkbox"] {
         width: 26px;
         height: 26px;
       }
     }
   </style>
+<!-- mc-style:start -->
+<style>
+/* Shared MUDcast header/footer styles (DESIGN.md tokens). Scoped to .mc-chrome
+   so it can be dropped into the app, Starlight and static pages alike. */
+
+.mc-chrome {
+  --mcc-bg: #0c131c;
+  --mcc-surface: #101c26;
+  --mcc-border: #334b60;
+  --mcc-ink: #f6f6ed;
+  --mcc-muted: #bdcedb;
+  --mcc-accent: #ffc461;
+  --mcc-link: #65afff;
+  box-sizing: border-box;
+  background: var(--mcc-bg);
+  color: var(--mcc-ink);
+  font-family: "Fira Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  font-size: 0.9rem;
+  line-height: 1.5;
+  text-align: start;
+}
+
+:root[data-theme="light"] .mc-chrome {
+  --mcc-bg: #f8fafc;
+  --mcc-surface: #ffffff;
+  --mcc-border: #cbd5e1;
+  --mcc-ink: #0f172a;
+  --mcc-muted: #475569;
+  --mcc-accent: #2563eb;
+  --mcc-link: #1d4ed8;
+}
+
+:root[data-theme="paperback"] .mc-chrome {
+  --mcc-bg: #efe7d6;
+  --mcc-surface: #f7f1e3;
+  --mcc-border: #6b625a;
+  --mcc-ink: #14110f;
+  --mcc-muted: #3a342f;
+  --mcc-accent: #8f1b16;
+  --mcc-link: #8f1b16;
+}
+
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme]) .mc-chrome {
+    --mcc-bg: #f8fafc;
+    --mcc-surface: #ffffff;
+    --mcc-border: #cbd5e1;
+    --mcc-ink: #0f172a;
+    --mcc-muted: #475569;
+    --mcc-accent: #2563eb;
+    --mcc-link: #1d4ed8;
+  }
+}
+
+:root[data-theme="high-contrast"] .mc-chrome {
+  --mcc-bg: #000000;
+  --mcc-surface: #000000;
+  --mcc-border: #00ffff;
+  --mcc-ink: #ffffff;
+  --mcc-muted: #e5e5e5;
+  --mcc-accent: #ffff00;
+  --mcc-link: #ffff00;
+}
+
+/* Pages with no explicit high-contrast choice (static, or Starlight) follow the OS. */
+@media (prefers-contrast: more) {
+  :root:not([data-theme]) .mc-chrome,
+  :root:has(starlight-theme-select) .mc-chrome {
+    --mcc-bg: #000000;
+    --mcc-surface: #000000;
+    --mcc-border: #00ffff;
+    --mcc-ink: #ffffff;
+    --mcc-muted: #e5e5e5;
+    --mcc-accent: #ffff00;
+    --mcc-link: #ffff00;
+  }
+}
+
+.mc-chrome *,
+.mc-chrome *::before,
+.mc-chrome *::after {
+  box-sizing: border-box;
+}
+
+/* Neutralise host-page flow spacing (Starlight content margins). */
+.mc-chrome :is(ul, li, p, h2, nav, details, summary) {
+  margin: 0;
+}
+
+.mc-chrome ul {
+  display: flex;
+  flex-wrap: wrap;
+  padding: 0;
+  list-style: none;
+}
+
+.mc-chrome a {
+  color: var(--mcc-link);
+  text-underline-offset: 0.2em;
+}
+
+.mc-chrome :is(a, summary):focus-visible {
+  outline: 3px solid var(--mcc-accent);
+  outline-offset: -3px;
+}
+
+.mc-nav ul {
+  gap: 0 0.2rem;
+}
+
+.mc-nav a,
+.mc-nav-menu summary {
+  display: inline-flex;
+  align-items: center;
+  min-block-size: 44px;
+  padding-inline: 0.7rem;
+  color: var(--mcc-muted);
+  font-weight: 500;
+  text-decoration: none;
+}
+
+.mc-nav a:hover,
+.mc-nav-menu summary:hover {
+  color: var(--mcc-ink);
+  text-decoration: underline;
+}
+
+.mc-nav a[aria-current="page"] {
+  color: var(--mcc-ink);
+  font-weight: 700;
+  text-decoration: underline;
+  text-decoration-color: var(--mcc-accent);
+  text-decoration-thickness: 3px;
+  text-underline-offset: 0.55em;
+}
+
+/* Static page header */
+.mc-header {
+  border-bottom: 1px solid var(--mcc-border);
+}
+
+/* The app and docs headers are white in the light theme. */
+:root[data-theme="light"] .mc-header {
+  background: var(--mcc-surface);
+}
+
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme]) .mc-header {
+    background: var(--mcc-surface);
+  }
+}
+
+@media (prefers-contrast: more) {
+  :root:not([data-theme]) .mc-header {
+    background: var(--mcc-bg);
+  }
+}
+
+.mc-header-inner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem 1.25rem;
+  max-width: 1260px;
+  margin-inline: auto;
+  padding: 0.45rem 1.25rem;
+}
+
+.mc-chrome .mc-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.55rem;
+  min-block-size: 44px;
+  color: var(--mcc-ink);
+  font-size: 1.22rem;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  text-decoration: none;
+}
+
+.mc-brand-icon {
+  color: var(--mcc-accent);
+  flex-shrink: 0;
+}
+
+.mc-tools {
+  margin-inline-start: auto;
+  max-width: 100%;
+}
+
+.mc-header-inner > .mc-strip {
+  flex: 1;
+  min-width: 0;
+}
+
+/* Shared site navigation on content pages */
+.mc-strip {
+  background: transparent;
+}
+
+.mc-nav-menu {
+  display: none;
+  position: relative;
+}
+
+.mc-nav-menu summary {
+  cursor: pointer;
+  gap: 0.4rem;
+  display: flex;
+}
+
+.mc-nav-menu summary::after {
+  content: "";
+  inline-size: 0.45em;
+  block-size: 0.45em;
+  border: solid currentColor;
+  border-width: 0 2px 2px 0;
+  transform: rotate(45deg);
+}
+
+.mc-nav-menu[open] summary::after {
+  transform: rotate(-135deg);
+}
+
+.mc-nav-menu nav {
+  position: absolute;
+  z-index: 20;
+  inset-inline-end: 0;
+  min-width: min(15rem, 68vw);
+  max-height: 60dvh;
+  overflow-y: auto;
+  border: 1px solid var(--mcc-border);
+  border-radius: 3px;
+  background: var(--mcc-surface);
+}
+
+@media (max-width: 68rem) {
+  .mc-strip .mc-nav-wide {
+    display: none;
+  }
+
+  .mc-nav-menu {
+    display: block;
+  }
+}
+
+/* Footer */
+.mc-footer {
+  border-top: 1px solid var(--mcc-border);
+}
+
+.mc-footer-inner {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2rem 3rem;
+  max-width: 1260px;
+  margin-inline: auto;
+  padding: 2.25rem 1.25rem 2.5rem;
+}
+
+.mc-invite {
+  flex: 1 1 16rem;
+  max-width: 24rem;
+}
+
+.mc-chrome .mc-invite p + p {
+  margin-block-start: 0.6rem;
+}
+
+.mc-invite p {
+  color: var(--mcc-muted);
+}
+
+.mc-chrome .mc-invite-title {
+  color: var(--mcc-ink);
+  font-size: 1.1rem;
+  font-weight: 700;
+}
+
+.mc-invite a {
+  display: inline-flex;
+  align-items: center;
+  min-block-size: 44px;
+  margin-inline-end: 1.25rem;
+  font-weight: 600;
+}
+
+.mc-footer-groups {
+  flex: 3 1 30rem;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr));
+  gap: 1.5rem;
+  align-content: start;
+}
+
+.mc-chrome .mc-footer h2 {
+  font-size: 0.9rem;
+}
+
+.mc-footer-groups h2 {
+  color: var(--mcc-ink);
+  font-family: inherit;
+  font-size: 0.9rem;
+  font-weight: 700;
+  line-height: 1.5;
+  border: 0;
+  padding: 0;
+}
+
+.mc-footer-groups ul {
+  flex-direction: column;
+  align-items: flex-start;
+}
+
+.mc-footer-groups a {
+  display: inline-flex;
+  align-items: center;
+  min-block-size: 32px;
+  color: var(--mcc-muted);
+  text-decoration: none;
+}
+
+.mc-footer-groups a:hover {
+  color: var(--mcc-ink);
+  text-decoration: underline;
+}
+
+@media (pointer: coarse), (max-width: 640px) {
+  .mc-footer-groups a {
+    min-block-size: 44px;
+  }
+}
+
+@media print {
+  .mc-chrome {
+    display: none;
+  }
+}
+
+/* Keep the same pixel grid in all hosts, including the Svelte header. */
+:root[data-theme="light"], :root[data-theme="paperback"] {
+  --mc-pixel: #19539a;
+  --mc-word: #794200;
+}
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme]) { --mc-pixel: #19539a; --mc-word: #794200; }
+}
+:root[data-theme="high-contrast"] { --mc-pixel: cyan; --mc-word: yellow; }
+@media (prefers-contrast: more) {
+  :root:not([data-theme]), :root:has(starlight-theme-select) { --mc-pixel: cyan; --mc-word: yellow; }
+}
+.mc-header-inner { min-height: 74px; }
+.mc-brand-icon { width: 172px; height: auto; display: block; }
+.mc-chrome .mc-go {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 0 1rem;
+  background: var(--mcc-accent);
+  color: var(--mcc-bg);
+  font-weight: 600;
+  text-decoration: none;
+  border-radius: 3px;
+}
+.mc-chrome .mc-go:hover { text-decoration: underline; }
+.mc-chrome .mc-go:focus-visible { outline-offset: 3px; }
+.mc-nav-menu nav ul { flex-direction: column; }
+.mc-nav-menu nav a { width: 100%; }
+@media (max-width: 68rem) {
+  .mc-header-inner > .mc-strip { flex: none; margin-inline-start: auto; }
+  .mc-nav-menu summary { padding-inline: .4rem; }
+  .mc-header-inner { gap: .35rem .75rem; min-height: 60px; }
+}
+@media (max-width: 42rem) {
+  .mc-header-inner { padding: .45rem 4%; gap: .4rem; }
+  .mc-header-inner .mc-tools { width: 100%; order: 4; }
+  .mc-brand-icon { width: 138px; }
+  .mc-chrome .mc-go { padding-inline: .55rem; }
+}
+</style>
+<!-- mc-style:end -->
 </head>
 <body>
   <a class="skip-link" href="#main-content">Skip to pairing form</a>
 
+  <!-- mc-header:start -->
+<header class="mc-chrome mc-header"><div class="mc-header-inner"><a class="mc-brand" href="/" data-mc-global aria-label="MUDcast home"><svg class="mc-brand-icon" width="174" height="32" viewBox="0 0 189 35" aria-hidden="true" shape-rendering="crispEdges"><path fill="var(--mc-pixel, #509eff)" transform="translate(0 6) scale(3.25)" d="M0 0H2V1H3V2H4V3H5V4H4V5H3V6H2V7H0V6H1V5H2V4H3V3H2V2H1V1H0Z"/><path fill="var(--mc-word, #ffc461)" transform="translate(-18 -1.5)" d="M54.4 19.0H51.8V16.4H49.2V32.0H44.0V6.0H49.2V8.6H51.8V11.2H54.4V13.8H57.0V11.2H59.6V8.6H62.2V6.0H67.4V32.0H62.2V16.4H59.6V19.0H57.0V21.6H54.4ZM80.4 24.2H83.0V6.0H88.2V29.4H85.6V32.0H72.6V29.4H70.0V6.0H75.2V24.2H77.8V26.8H80.4ZM90.8 6.0H106.4V8.6H109.0V29.4H106.4V32.0H90.8ZM101.2 24.2H103.8V13.8H101.2V11.2H96.0V26.8H101.2ZM124.6 24.2H129.8V29.4H127.2V32.0H114.2V29.4H111.6V13.8H114.2V11.2H127.2V13.8H129.8V19.0H124.6V16.4H116.8V26.8H124.6ZM135.0 29.4H132.4V21.6H135.0V19.0H145.4V16.4H132.4V13.8H135.0V11.2H148.0V13.8H150.6V32.0H145.4V29.4H142.8V32.0H135.0ZM137.6 26.8H145.4V24.2H137.6ZM155.8 29.4H153.2V26.8H163.6V24.2H155.8V21.6H153.2V13.8H155.8V11.2H166.2V13.8H168.8V16.4H158.4V19.0H166.2V21.6H168.8V29.4H166.2V32.0H155.8ZM171.4 13.8H174.0V8.6H176.6V6.0H179.2V13.8H184.4V19.0H179.2V26.8H184.4V32.0H176.6V29.4H174.0V19.0H171.4Z"/><path fill="var(--mc-pixel, #509eff)" transform="translate(172 25.625) scale(3.25)" d="M0 0h5v1.5H0Z"/></svg></a><div class="mc-chrome mc-strip"><nav class="mc-nav mc-nav-wide" aria-label="MUDcast site"><ul><li><a href="/" data-mc-global>Watch</a></li><li><a href="/?view=clips" data-mc-global>Clips</a></li><li><a href="/?view=muds" data-mc-global>MUDs</a></li><li><a href="/docs/" data-mc-global>Docs</a></li></ul></nav><details class="mc-nav-menu"><summary>Menu</summary><nav class="mc-nav" aria-label="MUDcast site"><ul><li><a href="/" data-mc-global>Watch</a></li><li><a href="/?view=clips" data-mc-global>Clips</a></li><li><a href="/?view=muds" data-mc-global>MUDs</a></li><li><a href="/docs/" data-mc-global>Docs</a></li></ul></nav></details></div><div class="mc-tools"><label class="theme-picker" title="Color theme">
+<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+  <path class="theme-dark" d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" stroke-linejoin="round"/>
+  <g class="theme-light">
+    <circle cx="12" cy="12" r="4"/>
+    <path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M4.93 19.07l1.41-1.41m11.32-11.32 1.41-1.41" stroke-linecap="round"/>
+  </g>
+  <g class="theme-contrast">
+    <circle cx="12" cy="12" r="9"/>
+    <path d="M12 3a9 9 0 0 1 0 18V3z" fill="currentColor"/>
+  </g>
+</svg>
+<svg width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden="true">
+  <path d="m1 3 4 4 4-4" stroke="currentColor" stroke-width="1.5"/>
+</svg>
+<select aria-label="Color theme">
+  <option data-theme-choice="dark" value="dark">Dark</option>
+  <option data-theme-choice="light" value="light">Light</option>
+  <option data-theme-choice="high-contrast" value="high-contrast">High contrast</option>
+</select>
+</label></div></div></header>
+<!-- mc-header:end -->
+
   <div class="page">
-    <header class="masthead">
-      <div class="brand">
-        <a class="brand-link" href="/">
-          <span class="wordmark">MUDcast</span>
-        </a>
-        <span class="protocol-tag">MCSP v0.2</span>
-      </div>
-
-      <div class="header-actions">
-        <div class="theme-group" role="group" aria-label="Color theme">
-          <button type="button" class="theme-btn" data-theme-choice="dark" aria-pressed="true">Dark</button>
-          <button type="button" class="theme-btn" data-theme-choice="paperback" aria-pressed="false">Haunted Paperback</button>
-          <button type="button" class="theme-btn" data-theme-choice="high-contrast" aria-pressed="false">High Contrast</button>
-        </div>
-        <a class="nav-link" href="/">Live Streams</a>
-      </div>
-    </header>
-
     <main id="main-content" class="main-wrap" tabindex="-1">
-      <section class="card" aria-labelledby="pair-heading">
-        <h1 id="pair-heading" class="page-title">Pair a Broadcast</h1>
-        <p class="lead">
-          Enter the 6-character code shown by your MUD client or harness to review and authorize a live stream.
-        </p>
-
-        <section id="auth-panel" class="auth-panel hidden" aria-label="Account status"></section>
+      <section aria-labelledby="pair-heading">
+        <h1 id="pair-heading" class="page-title">Pair your client</h1>
+        <p id="next-step" class="next-step">To review your broadcast, type the code your MUD client shows, then press Continue.</p>
 
         <form id="lookup-form" novalidate>
           <div class="field">
-            <label class="label" for="user-code">Pairing Code</label>
+            <label class="label" for="user-code">Pairing code</label>
             <input
               id="user-code"
               name="user_code"
@@ -640,16 +976,15 @@
               autocomplete="one-time-code"
               spellcheck="false"
               maxlength="12"
-              placeholder="K7P-9X2"
               aria-describedby="code-hint"
               required
             />
             <p id="code-hint" class="hint">
-              Hyphens and letter case are ignored. Codes expire after 5 minutes.
+              6 letters and numbers. Codes expire after 5 minutes.
             </p>
           </div>
           <div class="row-actions">
-            <button type="submit" id="lookup-btn" class="btn">Look Up Code</button>
+            <button type="submit" id="lookup-btn" class="btn btn-primary">Continue</button>
           </div>
         </form>
 
@@ -660,10 +995,12 @@
         <div id="status-info" class="hint hidden" role="status" aria-live="polite" style="margin-top: 0.75rem;"></div>
         <div id="status-announcer" class="sr-only" aria-live="polite" aria-atomic="true"></div>
 
+        <section id="auth-panel" class="auth-panel hidden" aria-label="Account status"></section>
+
         <section id="confirm-panel" class="confirm-box hidden" aria-labelledby="confirm-heading">
-          <h2 id="confirm-heading" class="section-heading" tabindex="-1">Confirm Broadcast Details</h2>
+          <h2 id="confirm-heading" class="section-heading" tabindex="-1" aria-describedby="next-step">Check the broadcast details</h2>
           <p class="hint" style="margin-bottom: 0.9rem;">
-            Only approve this pairing if you recognize the client, game, and character below.
+            Only approve if you started this yourself and recognize the game and character. Your client reports these details.
           </p>
 
 
@@ -674,34 +1011,34 @@
             <dd id="detail-character">—</dd>
             <dt>Title</dt>
             <dd id="detail-title">—</dd>
-            <dt>Hub</dt>
+            <dt>MUDcast server</dt>
             <dd id="detail-hub" class="mono">—</dd>
-            <dt>Delay</dt>
+            <dt>Viewer delay</dt>
             <dd id="detail-delay">—</dd>
-            <dt>Privacy Filtering</dt>
+            <dt>Privacy filter</dt>
             <dd id="detail-privacy">—</dd>
-            <dt>MUD Verified by Hub</dt>
+            <dt>MUD identity verified</dt>
             <dd id="detail-verified">—</dd>
-            <dt>Viewer Clips</dt>
+            <dt>Viewers can clip</dt>
             <dd id="detail-clips">—</dd>
-            <dt>Video on Demand</dt>
+            <dt>Replays after the stream</dt>
             <dd id="detail-vod">—</dd>
-            <dt>GMCP Sharing</dt>
+            <dt>Game data (GMCP) sharing</dt>
             <dd id="detail-gmcp">—</dd>
-            <dt>Expires In</dt>
+            <dt>Code expires in</dt>
             <dd id="detail-expires" class="mono">—</dd>
           </dl>
 
           <div id="confirm-signin-block" class="hidden">
-            <h3 class="section-heading" style="font-size: 1.05rem; margin-bottom: 0.3rem;">Sign in to Approve</h3>
-            <p class="hint">Sign in with an account to bind your broadcaster identity. Your pairing code will be preserved.</p>
+            <h3 class="section-heading" style="font-size: 1.05rem; margin-bottom: 0.3rem;">Sign in to continue</h3>
+            <p class="hint">We keep your code while you sign in, then you come back here to approve. Signing in sets a 24-hour session cookie, and your broadcaster handle is public on your streams. <a href="/docs/privacy/">Privacy notice</a>.</p>
             <div id="confirm-signin-actions" class="auth-providers" style="margin-top: 0.65rem;"></div>
           </div>
 
           <form id="approve-form" novalidate>
             <div id="verified-handle-display" class="verified-handle-box hidden"></div>
             <div id="broadcaster-field" class="field">
-              <label class="label" for="broadcaster-handle">Your Broadcaster Handle</label>
+              <label class="label" for="broadcaster-handle">Your public broadcaster name</label>
               <input
                 id="broadcaster-handle"
                 name="broadcaster"
@@ -710,12 +1047,11 @@
                 autocomplete="username"
                 spellcheck="false"
                 maxlength="64"
-                placeholder="zax"
                 aria-describedby="broadcaster-hint"
                 required
               />
               <p id="broadcaster-hint" class="hint">
-                Shown on your stream and bound to the issued ingest token. Remembered on this browser.
+                Viewers see this name on your stream. This browser remembers it.
               </p>
             </div>
             <div id="oauth-required-notice" class="alert alert-error hidden" role="note"></div>
@@ -729,36 +1065,46 @@
               />
               <div>
                 <label class="consent-label" for="consent-checkbox">
-                  I recognize this client, MUD, and character, and I authorize a scoped 24-hour ingest token for this broadcast.
+                  I recognize this MUD client, game, and character, and I allow it to stream this broadcast for up to 24 hours.
                 </label>
-                <p id="consent-hint" class="hint">Approval stays disabled until you check this box.</p>
+                <p id="consent-hint" class="hint">Tick this box to turn on the approve button.</p>
               </div>
             </div>
             <div class="row-actions">
-              <button type="submit" id="approve-btn" class="btn btn-primary" aria-describedby="consent-hint">Approve &amp; Go Live</button>
-              <button type="button" id="cancel-btn" class="btn">Cancel</button>
+              <button type="submit" id="approve-btn" class="btn btn-primary" aria-describedby="consent-hint">Approve &amp; go live</button>
+              <button type="button" id="cancel-btn" class="btn">Use a different code</button>
             </div>
           </form>
         </section>
 
         <section id="success-panel" class="alert alert-ok hidden" role="status" aria-live="polite">
-          <h2 class="section-heading" style="margin-bottom: 0.35rem;">Broadcast Authorized</h2>
+          <h2 class="section-heading" style="margin-bottom: 0.35rem;">Approved</h2>
           <p style="margin: 0 0 0.75rem;">
-            Your client can now begin streaming. Stream ID:
+            Go back to your MUD client. It can now start streaming. Stream ID:
             <strong id="approved-stream-id" class="mono"></strong>
           </p>
           <div class="row-actions">
-            <a id="watch-link" class="btn btn-primary" href="/">Watch Stream</a>
-            <button type="button" id="pair-another-btn" class="btn">Pair Another Device</button>
+            <a id="watch-link" class="btn btn-primary" href="/">Watch your stream</a>
+            <button type="button" id="pair-another-btn" class="btn">Connect another client</button>
           </div>
         </section>
 
         <p class="footer-note">
-          Authorization grants a scoped 24-hour Bearer ingest token for this broadcast only (RFC 8628 device flow).
+          Approval lets your client stream this one broadcast for up to 24 hours. It does not give your client your sign-in password.
         </p>
+
+        <section id="pair-help" class="pair-help" aria-labelledby="help-heading">
+          <h2 id="help-heading" class="section-heading">Need a code?</h2>
+          <p>Using the MUDcast proxy? Type <code class="mono">##live</code> in your MUD client.</p>
+          <p><a href="/docs/guides/go-live/">Get started with your MUD client</a></p>
+        </section>
       </section>
     </main>
   </div>
+
+  <!-- mc-footer:start -->
+<footer class="mc-chrome mc-footer"><div class="mc-footer-inner"><div class="mc-invite"><p class="mc-invite-title">Help build MUDcast</p><p>MUDcast is open source and you can host it yourself. Code, docs, bug reports and accessibility testing are all welcome.</p><p><a href="https://github.com/mudcast/mudcast/contribute">Contribute on GitHub</a> <a href="/docs/community/" data-mc-global>Join the community</a></p></div><div class="mc-footer-groups"><nav aria-label="Watch and stream"><h2>Watch and stream</h2><ul><li><a href="/" data-mc-global>Live streams</a></li><li><a href="/?view=clips" data-mc-global>Clips</a></li><li><a href="/?view=muds" data-mc-global>MUD directory</a></li><li><a href="/pair" data-mc-global>Pair a client</a></li><li><a href="/downloads/" data-mc-global>Downloads</a></li></ul></nav><nav aria-label="Documentation"><h2>Documentation</h2><ul><li><a href="/?view=devkit" data-mc-global>Dev Kit</a></li><li><a href="/docs/guides/go-live/" data-mc-global>Go live guide</a></li><li><a href="/docs/guides/self-hosting/" data-mc-global>Self-hosting</a></li><li><a href="/docs/reference/protocol/" data-mc-global>Protocol</a></li><li><a href="/docs/reference/accessibility/" data-mc-global>Accessibility</a></li></ul></nav><nav aria-label="Community"><h2>Community</h2><ul><li><a href="/docs/community/" data-mc-global>Community</a></li><li><a href="https://github.com/mudcast/mudcast/contribute">Contribute on GitHub</a></li><li><a href="https://github.com/mudcast/mudcast">Source code</a></li><li><a href="https://github.com/mudcast/mudcast/issues">Report an issue</a></li><li><a href="/docs/privacy/" data-mc-global>Privacy</a></li><li><a href="/docs/terms/" data-mc-global>Terms</a></li></ul></nav></div></div></footer>
+<!-- mc-footer:end -->
 
   <script type="module">
     import { safeHttpUrl } from "/packages/core/index.js";
@@ -772,7 +1118,7 @@
       github: "GitHub",
     };
 
-    const themeBtns = [...document.querySelectorAll("[data-theme-choice]")];
+    const themeSelect = document.querySelector(".theme-picker select");
     const authPanel = document.getElementById("auth-panel");
     const lookupForm = document.getElementById("lookup-form");
     const lookupBtn = document.getElementById("lookup-btn");
@@ -793,6 +1139,8 @@
     const watchLink = document.getElementById("watch-link");
     const pairAnotherBtn = document.getElementById("pair-another-btn");
 
+    const nextStep = document.getElementById("next-step");
+    const consentField = document.querySelector(".consent-field");
     const confirmHeading = document.getElementById("confirm-heading");
     const confirmSigninBlock = document.getElementById("confirm-signin-block");
     const confirmSigninActions = document.getElementById("confirm-signin-actions");
@@ -899,6 +1247,35 @@
         confirmHeading.focus({ preventScroll: true });
       }
       approveBtn.disabled = shouldDisable;
+      syncStep();
+    }
+
+    // Presentation only: show one next action for the current state.
+    function syncStep() {
+      const reviewing = !confirmPanel.classList.contains("hidden");
+      const done = !successPanel.classList.contains("hidden");
+      const needsSignin = oauthRequired();
+
+      lookupForm.classList.toggle("hidden", reviewing || done);
+      document.getElementById("pair-help").classList.toggle("hidden", reviewing || done);
+      consentField.classList.toggle("hidden", needsSignin);
+      approveBtn.classList.toggle("hidden", needsSignin);
+      // The review panel has its own sign-in buttons; don't show two notices.
+      if (needsSignin) authPanel.classList.toggle("hidden", reviewing || done);
+
+      let next = "To review your broadcast, type the code your MUD client shows, then press Continue.";
+      if (done) {
+        next = "Done. Go back to your MUD client.";
+      } else if (reviewing && (pairingDenied || isExpired())) {
+        next = "Get a new code from your MUD client.";
+      } else if (reviewing && needsSignin) {
+        next = "Check the details below, then sign in.";
+      } else if (reviewing && consentCheckbox.checked) {
+        next = "Now press Approve & go live.";
+      } else if (reviewing) {
+        next = "Check the details below, tick the box, then press Approve & go live.";
+      }
+      nextStep.textContent = next;
     }
 
     function markFieldInvalid(input, hintId) {
@@ -1009,12 +1386,12 @@
         verifiedHandleDisplay.textContent = "";
         const handleStrong = document.createElement("strong");
         handleStrong.textContent = authState.user.handle || authState.user.display_name || "Signed-in user";
-        verifiedHandleDisplay.appendChild(document.createTextNode("Broadcaster: "));
+        verifiedHandleDisplay.appendChild(document.createTextNode("Streaming as: "));
         verifiedHandleDisplay.appendChild(handleStrong);
         const via = document.createElement("span");
         via.className = "hint";
         via.style.color = "inherit";
-        via.textContent = `(${providerLabel(authState.user.provider)} — bound automatically)`;
+        via.textContent = `(signed in with ${providerLabel(authState.user.provider)})`;
         verifiedHandleDisplay.appendChild(via);
         verifiedHandleDisplay.classList.remove("hidden");
 
@@ -1030,8 +1407,7 @@
       if (!authState.dev_fallback && authState.providers.length > 0) {
         broadcasterField.classList.add("hidden");
         broadcasterInput.required = false;
-        oauthRequiredNotice.textContent = "Sign in above with an account before approving this pairing code.";
-        oauthRequiredNotice.classList.remove("hidden");
+        oauthRequiredNotice.classList.add("hidden");
         const capturedSigninFocus = captureKeyedFocus(confirmSigninActions);
         confirmSigninActions.textContent = "";
         const providerButtons = createProviderButtons(authState.providers);
@@ -1049,8 +1425,8 @@
       broadcasterInput.required = true;
       oauthRequiredNotice.classList.add("hidden");
       broadcasterHint.textContent = authState.dev_fallback
-        ? "Local dev mode active — shown on your stream and bound to the issued ingest token."
-        : "Shown on your stream and bound to the issued ingest token. Remembered on this browser.";
+        ? "Local test mode. Viewers see this name on your stream."
+        : "Viewers see this name on your stream. This browser remembers it.";
       confirmSigninBlock.classList.add("hidden");
       confirmSigninActions.textContent = "";
       updateApproveState();
@@ -1092,7 +1468,7 @@
         const sub = document.createElement("p");
         sub.className = "hint";
         sub.style.fontSize = "0.82rem";
-        sub.textContent = "Signed in — your broadcaster handle will be bound automatically.";
+        sub.textContent = "Signed in. Your stream will use this name.";
         textWrap.appendChild(sub);
 
         identity.appendChild(textWrap);
@@ -1113,7 +1489,7 @@
           }
           await loadAuthMe();
           if (hadFocus) {
-            (authPanel.querySelector("a[href], button:not([disabled])") || codeInput).focus();
+            (lookupForm.classList.contains("hidden") ? confirmHeading : codeInput).focus();
           }
         });
         row.appendChild(signOutBtn);
@@ -1130,15 +1506,18 @@
         heading.className = "section-heading";
         heading.style.fontSize = "1.1rem";
         heading.style.marginBottom = "0.3rem";
-        heading.textContent = "Sign in to Authorize";
+        heading.textContent = "You will sign in after entering your code";
         authPanel.appendChild(heading);
 
         const note = document.createElement("p");
         note.className = "hint";
-        note.textContent = "Sign in to bind your broadcaster identity. Your pairing code will be preserved.";
+        note.appendChild(document.createTextNode("Signing in sets a 24-hour session cookie, and your broadcaster handle is public on your streams. "));
+        const privacyLink = document.createElement("a");
+        privacyLink.href = "/docs/privacy/";
+        privacyLink.textContent = "Privacy notice";
+        note.appendChild(privacyLink);
+        note.appendChild(document.createTextNode("."));
         authPanel.appendChild(note);
-
-        authPanel.appendChild(createProviderButtons(authState.providers));
         authPanel.classList.remove("hidden");
         syncApproveFormAuth();
         restoreKeyedFocus(authPanel, capturedAuthFocus, authPanel.querySelector("a[href], button"));
@@ -1148,7 +1527,7 @@
       if (authState.dev_fallback) {
         const note = document.createElement("p");
         note.className = "dev-note";
-        note.textContent = "Local dev mode active — enter any broadcaster handle below to pair.";
+        note.textContent = "Local test mode: no sign-in needed. You will choose a broadcaster name before approving.";
         authPanel.appendChild(note);
         if (authState.providers.length > 0) {
           authPanel.appendChild(createProviderButtons(authState.providers));
@@ -1187,18 +1566,16 @@
     }
 
     function normalizeTheme(theme) {
-      if (theme === "paperback" || theme === "high-contrast" || theme === "dark") {
-        return theme;
-      }
+      // "paperback" was stored by earlier versions of this page.
+      if (theme === "paperback" || theme === "light") return "light";
+      if (theme === "high-contrast" || theme === "dark") return theme;
       return "dark";
     }
 
     function applyTheme(theme, persist = true) {
       const normalized = normalizeTheme(theme);
       document.documentElement.dataset.theme = normalized;
-      for (const btn of themeBtns) {
-        btn.setAttribute("aria-pressed", String(btn.dataset.themeChoice === normalized));
-      }
+      themeSelect.value = normalized;
       if (persist) {
         try {
           localStorage.setItem(STORAGE_THEME_KEY, normalized);
@@ -1215,15 +1592,27 @@
         return null;
       }
     })();
-    if (savedTheme === "paperback" || savedTheme === "high-contrast" || savedTheme === "dark") {
+    if (savedTheme === "paperback" || savedTheme === "light" || savedTheme === "high-contrast" || savedTheme === "dark") {
       applyTheme(savedTheme, false);
     } else if (window.matchMedia && window.matchMedia("(prefers-contrast: more)").matches) {
       applyTheme("high-contrast", false);
+    } else if (window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches) {
+      applyTheme("light", false);
     }
 
-    for (const btn of themeBtns) {
-      btn.addEventListener("click", () => applyTheme(btn.dataset.themeChoice, true));
-    }
+    themeSelect.addEventListener("change", () => applyTheme(themeSelect.value));
+    const siteMenu = document.querySelector(".mc-nav-menu");
+    siteMenu.addEventListener("keydown", (event) => {
+      if (event.key === "Escape" && siteMenu.open) {
+        siteMenu.open = false;
+        siteMenu.querySelector("summary").focus();
+      }
+    });
+    const dismissOutside = (event) => {
+      if (siteMenu.open && !siteMenu.contains(event.target)) siteMenu.open = false;
+    };
+    document.addEventListener("click", dismissOutside);
+    document.addEventListener("focusin", dismissOutside);
 
     try {
       const savedHandle = localStorage.getItem(STORAGE_BROADCASTER_KEY);
@@ -1365,7 +1754,7 @@
       updateApproveState();
 
       if (!normalized) {
-        showError("Enter the 6-character pairing code from your client.");
+        showError("Enter the 6-character code from your MUD client.");
         markFieldInvalid(codeInput, "code-hint");
         codeInput.focus();
         return;

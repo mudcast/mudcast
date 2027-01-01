@@ -1,0 +1,12 @@
+---
+// Starlight's frame, followed by the shared footer at full page width.
+import Default from '@astrojs/starlight/components/PageFrame.astro';
+import Footer from './Footer.astro';
+---
+
+<Default>
+  <slot name="header" slot="header" />
+  <slot name="sidebar" slot="sidebar" />
+  <slot />
+</Default>
+<Footer />

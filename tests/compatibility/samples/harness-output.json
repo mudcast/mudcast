@@ -1,0 +1,191 @@
+{
+ "label": "no gameplay, synthetic auth, loopback only",
+ "delay_sec": 5,
+ "binaries_sha256": {
+  "hub": "d665a32573929a2be41024d7b9b671a608056e163b38377d34dece32ffcd92f1",
+  "cli": "2d23ce8b430779d999b8bcab9431b6dcc452ce04fddc1c21cc778568c6774c4f"
+ },
+ "checks": [
+  {
+   "check": "hub_up_require_auth",
+   "engine": "",
+   "ok": true
+  },
+  {
+   "check": "proxy_listening",
+   "engine": "synthetic-a",
+   "ok": true
+  },
+  {
+   "check": "device_code_issued",
+   "engine": "synthetic-a",
+   "ok": true
+  },
+  {
+   "check": "anonymous_approve_refused",
+   "engine": "synthetic-a",
+   "ok": true,
+   "http": 401
+  },
+  {
+   "check": "synthetic_session_approve",
+   "engine": "synthetic-a",
+   "ok": true,
+   "http": 200
+  },
+  {
+   "check": "stream_live",
+   "engine": "synthetic-a",
+   "ok": true
+  },
+  {
+   "check": "proxy_listening",
+   "engine": "synthetic-b",
+   "ok": true
+  },
+  {
+   "check": "device_code_issued",
+   "engine": "synthetic-b",
+   "ok": true
+  },
+  {
+   "check": "synthetic_session_approve",
+   "engine": "synthetic-b",
+   "ok": true,
+   "http": 200
+  },
+  {
+   "check": "stream_live",
+   "engine": "synthetic-b",
+   "ok": true
+  },
+  {
+   "check": "distinct_streams_concurrently_live",
+   "engine": "",
+   "ok": true,
+   "count": 2
+  },
+  {
+   "check": "gated_before_release",
+   "engine": "synthetic-a",
+   "ok": true
+  },
+  {
+   "check": "gated_before_release",
+   "engine": "synthetic-b",
+   "ok": true
+  },
+  {
+   "check": "late_joiner_not_ahead_of_delay",
+   "engine": "synthetic-a",
+   "ok": true,
+   "age_s": 2.56
+  },
+  {
+   "check": "late_joiner_not_ahead_of_delay",
+   "engine": "synthetic-b",
+   "ok": true,
+   "age_s": 2.56
+  },
+  {
+   "check": "source_marker_from_engine",
+   "engine": "synthetic-a",
+   "ok": true,
+   "bytes": 43,
+   "gate_error": "none",
+   "engine_closed": false
+  },
+  {
+   "check": "source_marker_from_engine",
+   "engine": "synthetic-b",
+   "ok": true,
+   "bytes": 43,
+   "gate_error": "none",
+   "engine_closed": false
+  },
+  {
+   "check": "proxy_passthrough_marker",
+   "engine": "synthetic-a",
+   "ok": true
+  },
+  {
+   "check": "proxy_passthrough_marker",
+   "engine": "synthetic-b",
+   "ok": true
+  },
+  {
+   "check": "marker_via_watcher_after_delay",
+   "engine": "synthetic-a",
+   "ok": true,
+   "elapsed_s": 5.01
+  },
+  {
+   "check": "marker_via_watcher_after_delay",
+   "engine": "synthetic-b",
+   "ok": true,
+   "elapsed_s": 5.01
+  },
+  {
+   "check": "published_lines_from_own_engine",
+   "engine": "synthetic-a",
+   "ok": true,
+   "lines": 1,
+   "unmatched": 0
+  },
+  {
+   "check": "no_cross_talk",
+   "engine": "synthetic-a",
+   "ok": true,
+   "leaked_from": "none"
+  },
+  {
+   "check": "nothing_sent_to_engine",
+   "engine": "synthetic-a",
+   "ok": true,
+   "discarded_bytes": 0
+  },
+  {
+   "check": "published_lines_from_own_engine",
+   "engine": "synthetic-b",
+   "ok": true,
+   "lines": 1,
+   "unmatched": 0
+  },
+  {
+   "check": "no_cross_talk",
+   "engine": "synthetic-b",
+   "ok": true,
+   "leaked_from": "none"
+  },
+  {
+   "check": "nothing_sent_to_engine",
+   "engine": "synthetic-b",
+   "ok": true,
+   "discarded_bytes": 0
+  },
+  {
+   "check": "all_streams_still_live",
+   "engine": "",
+   "ok": true,
+   "count": 2,
+   "seconds_after_release": 12.1
+  },
+  {
+   "check": "stopped",
+   "engine": "synthetic-a",
+   "ok": true
+  },
+  {
+   "check": "stopped",
+   "engine": "synthetic-b",
+   "ok": true
+  },
+  {
+   "check": "cleanup",
+   "engine": "",
+   "ok": true
+  }
+ ],
+ "passed": 31,
+ "failed": 0
+}

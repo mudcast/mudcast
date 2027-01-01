@@ -1,0 +1,144 @@
+{
+  "schema": "mudcast-compat/1",
+  "claim": "tested",
+  "run_date": "2026-12-28",
+  "subject": {
+    "name": "synthetic-b",
+    "version": "synthetic",
+    "encoding": "utf-8",
+    "integration": "proxy",
+    "synthetic": true
+  },
+  "revision": {
+    "commit": "c4e9af4bc21fbdce98ce43ceb7aa24cf6102157f",
+    "dirty": true,
+    "binaries_sha256": {
+      "hub": "d665a32573929a2be41024d7b9b671a608056e163b38377d34dece32ffcd92f1",
+      "cli": "2d23ce8b430779d999b8bcab9431b6dcc452ce04fddc1c21cc778568c6774c4f"
+    }
+  },
+  "capabilities": {
+    "identity": {
+      "status": "unverified",
+      "evidence": []
+    },
+    "privacy_filter": {
+      "mode": "heuristic",
+      "evidence": []
+    },
+    "delay_sec": 5
+  },
+  "checks": {
+    "greeting": {
+      "greeting_after_delay": {
+        "status": "pass",
+        "evidence": [
+          "harness"
+        ],
+        "note": ""
+      },
+      "late_joiner_not_ahead": {
+        "status": "pass",
+        "evidence": [
+          "harness"
+        ],
+        "note": ""
+      },
+      "passthrough": {
+        "status": "pass",
+        "evidence": [
+          "harness"
+        ],
+        "note": ""
+      },
+      "clean_stop": {
+        "status": "pass",
+        "evidence": [
+          "harness"
+        ],
+        "note": ""
+      }
+    },
+    "gameplay": {
+      "commands_and_output": {
+        "status": "not_run",
+        "evidence": [],
+        "note": ""
+      },
+      "secret_not_published": {
+        "status": "not_run",
+        "evidence": [],
+        "note": ""
+      },
+      "delay_enforced": {
+        "status": "not_run",
+        "evidence": [],
+        "note": ""
+      },
+      "mask_blackout": {
+        "status": "not_run",
+        "evidence": [],
+        "note": ""
+      },
+      "panic_purge": {
+        "status": "not_run",
+        "evidence": [],
+        "note": ""
+      },
+      "client_unaffected": {
+        "status": "not_run",
+        "evidence": [],
+        "note": ""
+      },
+      "clean_stop": {
+        "status": "not_run",
+        "evidence": [],
+        "note": ""
+      }
+    },
+    "native": {
+      "no_proxy_required": {
+        "status": "not_run",
+        "evidence": [],
+        "note": ""
+      },
+      "playing_state_gate": {
+        "status": "not_run",
+        "evidence": [],
+        "note": ""
+      },
+      "policy_delay": {
+        "status": "not_run",
+        "evidence": [],
+        "note": ""
+      },
+      "native_panic": {
+        "status": "not_run",
+        "evidence": [],
+        "note": ""
+      },
+      "no_telnet_credentials": {
+        "status": "not_run",
+        "evidence": [],
+        "note": ""
+      }
+    }
+  },
+  "evidence": [
+    {
+      "id": "harness",
+      "kind": "harness-output",
+      "path": "harness-output.json",
+      "sha256": "dc229b4bf89a6a2f350c2cdc8463b7aef21a4c82ce24d48110c5217876071e4d",
+      "description": "engine-output.py results"
+    }
+  ],
+  "privacy": {
+    "redaction_reviewed": false
+  },
+  "limitations": [
+    "Greeting only: no login, commands or gameplay.",
+    "Loopback with synthetic auth; identity is unverified.",
+    "revision is the checkout at run time; the binaries were not necessarily built from it (see binaries_sha256)."
+  ]
+}

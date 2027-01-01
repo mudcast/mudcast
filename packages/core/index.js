@@ -8,6 +8,21 @@ export const DEFAULT_PANE = "main";
 export const MAX_LINES = 1000;
 export const MAX_AGENT_TRACE = 50;
 
+/**
+ * Viewer keepalive interval. The hub (`internal/hub/http.go` handleWatchWS) closes a
+ * watch socket that sends nothing for its 60s read timeout, which made live viewers
+ * reconnect every minute. Browsers cannot emit WebSocket protocol-level ping frames,
+ * so the client sends this JSON text envelope (answered with `{"type":"pong"}`) well
+ * inside that window while the socket is open.
+ */
+export const WATCH_PING_INTERVAL_MS = 20_000;
+export const WATCH_PING_PAYLOAD = '{"type":"ping"}';
+
+function normalizePingIntervalMs(value) {
+  const n = Number(value);
+  return Number.isFinite(n) && n > 0 ? n : WATCH_PING_INTERVAL_MS;
+}
+
 // Standard and bright ANSI palette using CSS custom properties with crisp fallbacks.
 const ANSI_FG = {
   30: "var(--mc-ansi-0, #4b5263)",
@@ -29,22 +44,22 @@ const ANSI_FG = {
 };
 
 const ANSI_BG = {
-  40: "var(--mc-ansi-0, #1a1d24)",
-  41: "var(--mc-ansi-1, #8f2d36)",
-  42: "var(--mc-ansi-2, #2a6a3f)",
-  43: "var(--mc-ansi-3, #7c6021)",
-  44: "var(--mc-ansi-4, #26547c)",
-  45: "var(--mc-ansi-5, #693678)",
-  46: "var(--mc-ansi-6, #21636b)",
-  47: "var(--mc-ansi-7, #c8c4bc)",
-  100: "var(--mc-ansi-8, #4b5263)",
-  101: "var(--mc-ansi-9, #b83b46)",
-  102: "var(--mc-ansi-10, #3a8a55)",
-  103: "var(--mc-ansi-11, #a8822e)",
-  104: "var(--mc-ansi-12, #3774aa)",
-  105: "var(--mc-ansi-13, #8f4ba3)",
-  106: "var(--mc-ansi-14, #2f8a94)",
-  107: "var(--mc-ansi-15, #eae6dc)",
+  40: "var(--mc-ansi-bg-0, var(--mc-ansi-0, #1a1d24))",
+  41: "var(--mc-ansi-bg-1, var(--mc-ansi-1, #8f2d36))",
+  42: "var(--mc-ansi-bg-2, var(--mc-ansi-2, #2a6a3f))",
+  43: "var(--mc-ansi-bg-3, var(--mc-ansi-3, #7c6021))",
+  44: "var(--mc-ansi-bg-4, var(--mc-ansi-4, #26547c))",
+  45: "var(--mc-ansi-bg-5, var(--mc-ansi-5, #693678))",
+  46: "var(--mc-ansi-bg-6, var(--mc-ansi-6, #21636b))",
+  47: "var(--mc-ansi-bg-7, var(--mc-ansi-7, #c8c4bc))",
+  100: "var(--mc-ansi-bg-8, var(--mc-ansi-8, #4b5263))",
+  101: "var(--mc-ansi-bg-9, var(--mc-ansi-9, #b83b46))",
+  102: "var(--mc-ansi-bg-10, var(--mc-ansi-10, #3a8a55))",
+  103: "var(--mc-ansi-bg-11, var(--mc-ansi-11, #a8822e))",
+  104: "var(--mc-ansi-bg-12, var(--mc-ansi-12, #3774aa))",
+  105: "var(--mc-ansi-bg-13, var(--mc-ansi-13, #8f4ba3))",
+  106: "var(--mc-ansi-bg-14, var(--mc-ansi-14, #2f8a94))",
+  107: "var(--mc-ansi-bg-15, var(--mc-ansi-15, #eae6dc))",
 };
 
 const ANSI_256_BASE = [
@@ -296,6 +311,10 @@ function emptyStyle() {
   };
 }
 
+function isFixedColor(color) {
+  return Boolean(color) && !color.startsWith("var(");
+}
+
 function styleToCss(style) {
   const parts = [];
   if (style.bold) parts.push("font-weight:700");
@@ -304,6 +323,10 @@ function styleToCss(style) {
   if (style.underline) parts.push("text-decoration:underline");
   if (style.fg) parts.push(`color:${style.fg}`);
   if (style.bg) parts.push(`background-color:${style.bg}`);
+  // 256-color and truecolor values bypass the themed palette. Repeat them as
+  // custom properties so a high-contrast theme can adjust them in CSS.
+  if (isFixedColor(style.fg)) parts.push(`--mc-sgr-fg:${style.fg}`);
+  if (isFixedColor(style.bg)) parts.push(`--mc-sgr-bg:${style.bg}`);
   return parts.join(";");
 }
 
@@ -612,11 +635,11 @@ export function formatCapabilities(meta, effectiveDelaySec) {
   if (isAI) parts.push("AI Agent");
 
   if (privacyMode === "structural") {
-    parts.push("Native capture");
+    parts.push("Structural filter");
   } else if (privacyMode === "heuristic") {
     parts.push("Heuristic filter");
   } else {
-    parts.push("Client capture");
+    parts.push(caps.privacy_mode === "none" ? "No privacy filter" : "Privacy unknown");
   }
 
   if (delaySec > 0) {
@@ -657,7 +680,7 @@ export class MUDcastClient extends EventTarget {
   /**
    * @param {string} streamId
    * @param {string} [hubUrl]
-   * @param {{ maxLines?: number, maxAgentTrace?: number, WebSocket?: typeof WebSocket, reconnectBaseMs?: number, reconnectMaxMs?: number }} [options]
+   * @param {{ maxLines?: number, maxAgentTrace?: number, WebSocket?: typeof WebSocket, reconnectBaseMs?: number, reconnectMaxMs?: number, pingIntervalMs?: number }} [options]
    */
   constructor(streamId, hubUrl = typeof window !== "undefined" ? window.location.origin : "", options = {}) {
     super();
@@ -668,6 +691,9 @@ export class MUDcastClient extends EventTarget {
     this._WebSocket = options.WebSocket ?? globalThis.WebSocket;
     this._reconnectBaseMs = options.reconnectBaseMs ?? 500;
     this._reconnectMaxMs = options.reconnectMaxMs ?? 15000;
+    // Invalid or missing values fall back to the default; the keepalive cannot be disabled
+    // because every hub built from this repo enforces the 60s viewer read timeout.
+    this._pingIntervalMs = normalizePingIntervalMs(options.pingIntervalMs ?? WATCH_PING_INTERVAL_MS);
 
     this.meta = null;
     this.state = "idle";
@@ -686,6 +712,7 @@ export class MUDcastClient extends EventTarget {
     this._ended = false;
     this._attempt = 0;
     this._reconnectTimer = null;
+    this._pingTimer = null;
   }
 
   get wsUrl() {
@@ -696,6 +723,7 @@ export class MUDcastClient extends EventTarget {
     if (this._ws) {
       this._teardownSocket();
     }
+    this._stopPing();
     this._closed = false;
     this._ended = false;
     this._clearReconnectTimer();
@@ -736,6 +764,7 @@ export class MUDcastClient extends EventTarget {
       if (this._ws !== ws) return;
       this.connected = true;
       this._attempt = 0;
+      this._startPing(ws);
     });
 
     ws.addEventListener("message", (event) => {
@@ -750,6 +779,7 @@ export class MUDcastClient extends EventTarget {
 
     ws.addEventListener("close", () => {
       if (this._ws !== ws) return;
+      this._stopPing();
       this._ws = null;
       this.connected = false;
       if (!this._closed && !this._ended) {
@@ -758,8 +788,36 @@ export class MUDcastClient extends EventTarget {
     });
   }
 
+  /**
+   * Starts the JSON keepalive for `ws`. Scoped to that socket: it only runs while `ws`
+   * is the current, open socket and is cleared on close, teardown, and disconnect.
+   */
+  _startPing(ws) {
+    this._stopPing();
+    this._pingTimer = setInterval(() => {
+      if (this._ws !== ws || this._closed) {
+        this._stopPing();
+        return;
+      }
+      try {
+        ws.send(WATCH_PING_PAYLOAD);
+      } catch {
+        // Socket is no longer usable; its pending "close" event drives reconnect.
+        this._stopPing();
+      }
+    }, this._pingIntervalMs);
+  }
+
+  _stopPing() {
+    if (this._pingTimer !== null) {
+      clearInterval(this._pingTimer);
+      this._pingTimer = null;
+    }
+  }
+
   _teardownSocket() {
     const ws = this._ws;
+    this._stopPing();
     this._ws = null;
     if (ws) {
       try {

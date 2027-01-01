@@ -173,3 +173,37 @@ test('guides show exact global-CLI and local-SDK installs, never a global SDK', 
   assert.ok(release.includes('no Node.js either'), 'RELEASE native route needs no Node');
   noGlobalSdk('RELEASE.md', release);
 });
+
+test('native downloads prioritize common systems with platform labels, keeping raw filenames', (t) => {
+  const { repo, out } = fixture(t, {
+    'mudcast-linux-x64': 'b', 'mudcast-darwin-x64': 'b', 'mudcast-win32-x64.exe': 'b',
+    'mudcast-darwin-arm64': 'b', 'mudcast-linux-arm64': 'b', 'mudcast-win32-arm64.exe': 'b',
+    'mudcast-cli-0.0.0.tgz': 't',
+  });
+  run(repo);
+  const html = readFileSync(join(out, 'index.html'), 'utf8');
+  const order = ['mudcast-darwin-arm64', 'mudcast-win32-x64.exe', 'mudcast-linux-x64',
+    'mudcast-darwin-x64', 'mudcast-linux-arm64', 'mudcast-win32-arm64.exe'];
+  const at = order.map((n) => html.indexOf(`href="./${n}"`));
+  for (const [i, n] of order.entries()) {
+    assert.ok(at[i] >= 0, n);
+    assert.ok(html.includes(`>${n}<`), `raw filename as link text: ${n}`);
+    if (i) assert.ok(at[i] > at[i - 1], `priority order: ${order[i - 1]} before ${n}`);
+  }
+  for (const label of ['macOS (Apple silicon, ARM64)', 'Windows (64-bit Intel/AMD)', 'Linux (64-bit Intel/AMD)', 'Linux (ARM64)']) {
+    assert.ok(html.includes(label), label);
+  }
+});
+
+test('downloads page carries hub theme tokens, favicon, and checksum link', (t) => {
+  const { repo, out } = fixture(t);
+  run(repo);
+  const html = readFileSync(join(out, 'index.html'), 'utf8');
+  assert.ok(html.includes('--link:#65afff'), 'dark link color token');
+  assert.ok(html.includes('--link:#1d4ed8'), 'light link color token');
+  assert.ok(html.includes('@media (prefers-color-scheme:light)'), 'light scheme support');
+  assert.ok(html.includes('@media (prefers-contrast:more)'), 'high-contrast support');
+  assert.ok(html.includes('rel="icon"'), 'inline favicon, no /favicon.ico request');
+  assert.ok(html.includes('href="./SHA256SUMS"'), 'checksum link kept');
+  assert.ok(!html.includes('border-inline-start'), 'no one-sided accent bar');
+});

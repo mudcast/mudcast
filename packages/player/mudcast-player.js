@@ -27,25 +27,137 @@ const {
   formatVitalsSpeech,
   parseMcast,
   safeHttpUrl,
+  sanitizeTerminalText,
   stripAnsi,
 } = __core;
 
 const MAX_DVR_FRAMES = 5000;
+// An unfinished line longer than this is no longer re-read for split escapes.
+const MAX_REJOIN_CHARS = 8192;
+const MAX_CARRIED_SGR = 64;
+const MAX_CARRIED_SGR_CHARS = 64;
+// eslint-disable-next-line no-control-regex
+const ESCAPE_START_RE = /[\x1b\x90\x98\x9b\x9d-\x9f]/;
+
+/**
+ * SGR sequences still in force after `text`, given those in force before it.
+ * Colors persist across lines until changed or reset, as in a MUD client.
+ * SGR codes only assign, so a repeat makes its earlier copy redundant; that and
+ * the caps keep a stream that never resets from growing the list.
+ */
+export function carrySgr(active, text) {
+  const next = new Set(active);
+  // eslint-disable-next-line no-control-regex
+  for (const [seq, params] of sanitizeTerminalText(text).matchAll(/\x1b\[([0-9;:]*)m/g)) {
+    if (/^0*(?:;|$)/.test(params)) next.clear();
+    if (/^0*$/.test(params) || seq.length > MAX_CARRIED_SGR_CHARS) continue;
+    next.delete(seq);
+    next.add(seq);
+  }
+  return [...next].slice(-MAX_CARRIED_SGR);
+}
 
 const STORAGE_SPEECH_MODE_KEY = "mudcast.speechMode";
 const STORAGE_FONT_SIZE_KEY = "mudcast.fontSize";
 const STORAGE_LINE_SPACING_KEY = "mudcast.lineSpacing";
 const MIN_FONT_SIZE = 12;
 const MAX_FONT_SIZE = 28;
-const DEFAULT_FONT_SIZE = 14;
+const DEFAULT_FONT_SIZE = 16;
 const FONT_SIZE_STEP = 2;
 const MAX_SR_NODES = 12;
+// "All lines" speech is handed to the screen reader in batches. Text already in
+// its queue cannot be withdrawn, so the next batch waits roughly as long as the
+// last one takes to read. The reading rate is an estimate, about 400 words a minute.
+const MAX_SPEECH_LINES = 10; // plus a "lines skipped" note; stays under MAX_SR_NODES
+const SPEECH_MIN_GAP_MS = 1000;
+const SPEECH_MAX_GAP_MS = 15_000;
+const SPEECH_MS_PER_CHAR = 30;
+const PROMPT_IDLE_MS = 700;
+const QUIET_AFTER_MS = 30_000;
+const HEALTH_TICK_MS = 5_000;
+const MAX_EXITS = 24;
+// A focused slider is re-read whenever its text changes, so while playback moves
+// it the text is refreshed only this often. The viewer's own moves are immediate.
+const SLIDER_TEXT_GAP_MS = 10_000;
+const REPLAY_STEP_MS = 5_000;
+// What the player calls the feed. Real broadcasts always use LIVE_WORDS; DEMO_WORDS
+// applies only to a load the host page itself marks synthetic (see loadStream).
+const LIVE_WORDS = {
+  edge: "LIVE", toEdge: "Go Live", edgeName: "Jump to live edge", jump: "↓ Jump to live",
+  timeline: "Live DVR timeline", edgeValue: "Live edge", behind: "behind live",
+  terminal: "Live MUD terminal output",
+  paused: "Live feed paused", resumed: "Resumed live feed.", returned: "Returned to live edge",
+  pauseHelp: "Pause / resume live feed (buffers unread lines)", catchupHelp: "Catch up and jump to live",
+};
+const DEMO_WORDS = {
+  edge: "Latest", toEdge: "Jump to latest", edgeName: "Jump to latest", jump: "↓ Jump to latest",
+  timeline: "Demo timeline", edgeValue: "Latest", behind: "behind the latest line",
+  terminal: "Demo MUD terminal output",
+  paused: "Demo paused", resumed: "Resumed demo.", returned: "Returned to the latest line",
+  pauseHelp: "Pause / resume the demo (buffers unread lines)", catchupHelp: "Catch up and jump to the latest line",
+};
+const NON_TEXT_INPUTS = new Set(["button", "checkbox", "color", "file", "image", "radio", "range", "reset", "submit"]);
+
+/** True where Alt+letter may be typing a character (Option+P is "π" on a Mac). */
+function isTextEntry(node) {
+  if (node?.nodeType !== 1) return false;
+  if (node.isContentEditable || node.localName === "textarea") return true;
+  return node.localName === "input" && !NON_TEXT_INPUTS.has(node.type);
+}
+
+/** "1 minute 5 seconds", for speech. */
+export function formatSpokenDuration(ms) {
+  const total = Math.max(0, Math.floor((Number(ms) || 0) / 1000));
+  const unit = (n, name) => `${n} ${name}${n === 1 ? "" : "s"}`;
+  const parts = [[Math.floor(total / 3600), "hour"], [Math.floor((total % 3600) / 60), "minute"], [total % 60, "second"]]
+    .filter(([n]) => n > 0)
+    .map(([n, name]) => unit(n, name));
+  return parts.join(" ") || "0 seconds";
+}
+
+/** Frame index about `stepMs` away from the current one, and always at least one frame. */
+export function replayStepIndex({ frames, currentIndex, elapsedMs }, stepMs) {
+  const dt = (i) => Number(frames[i].dt_ms) || 0;
+  const target = elapsedMs + stepMs;
+  let index = currentIndex;
+  let at = elapsedMs;
+  if (stepMs > 0) {
+    while (index < frames.length && (index === currentIndex || at + dt(index) <= target)) at += dt(index++);
+  } else {
+    while (index > 0 && (index === currentIndex || at > target)) at -= dt(--index);
+  }
+  return index;
+}
+
+/** Plain, bounded, single-line text from an untrusted GMCP string. */
+function cleanField(value, max = 80) {
+  if (typeof value !== "string") return "";
+  return stripAnsi(value).replace(/[\p{Cc}\p{Cf}\s]+/gu, " ").trim().slice(0, max);
+}
+
+/** Reads only the display-safe fields of Char.Combat; null unless actively fighting. */
+function parseCombat(data) {
+  if (!data || typeof data !== "object" || data.fighting !== true) return null;
+  return { target: cleanField(data.target), condition: cleanField(data.condition, 120) };
+}
+
+/** "Level 10 thief" from the published Char.Status fields; "" when neither is present. */
+function formatCharacterDetail(status) {
+  if (!status || typeof status !== "object") return "";
+  const level = Number.isFinite(status.level) ? String(status.level) : cleanField(status.level, 12);
+  return [level && `Level ${level}`, cleanField(status.class, 40)].filter(Boolean).join(" ");
+}
+
+function formatAge(ms) {
+  const sec = Math.floor(ms / 1000);
+  return sec < 60 ? `${sec}s` : `${Math.floor(sec / 60)}m`;
+}
 
 export const STYLES = `
 :host {
   display: block;
   container-type: inline-size;
-  font-family: var(--mc-font-sans, "Source Serif 4", Charter, Georgia, serif);
+  font-family: var(--mc-font-sans, "Fira Sans", system-ui, sans-serif);
   font-size: 14px;
   line-height: 1.45;
   box-sizing: border-box;
@@ -53,33 +165,33 @@ export const STYLES = `
   min-height: 460px;
 
   /* Dark theme defaults (internal aliases so external --mc-* overrides inherit freely) */
-  --_bg: var(--mc-bg, #0f1116);
-  --_surface: var(--mc-surface, #151821);
-  --_surface-alt: var(--mc-surface-alt, #1b1f2b);
-  --_border: var(--mc-border, #262c3a);
-  --_border-strong: var(--mc-border-strong, #384154);
-  --_ink: var(--mc-ink, #e9e4da);
-  --_ink-muted: var(--mc-ink-muted, #9299a8);
-  --_accent: var(--mc-accent, #c43b33);
-  --_accent-hover: var(--mc-accent-hover, #a62f28);
-  --_accent-ink: var(--mc-accent-ink, #f7f2ea);
-  --_live: var(--mc-live, #3fb950);
-  --_live-text: var(--mc-live-text, #6ad97a);
-  --_warn: var(--mc-warn, #d4a259);
-  --_ai: var(--mc-ai, #d4a259);
+  --_bg: var(--mc-bg, #090e13);
+  --_surface: var(--mc-surface, #0c131c);
+  --_surface-alt: var(--mc-surface-alt, #152534);
+  --_border: var(--mc-border, #334b60);
+  --_border-strong: var(--mc-border-strong, #45617a);
+  --_ink: var(--mc-ink, #e2e4dd);
+  --_ink-muted: var(--mc-ink-muted, #a1b2bf);
+  --_accent: var(--mc-accent, #ffc461);
+  --_accent-hover: var(--mc-accent-hover, #ffda91);
+  --_accent-ink: var(--mc-accent-ink, #161309);
+  --_live: var(--mc-live, #8fe39a);
+  --_live-text: var(--mc-live-text, #8fe39a);
+  --_warn: var(--mc-warn, #ffc461);
+  --_ai: var(--mc-ai, #ffc461);
   --_ai-bg: var(--mc-ai-bg, rgba(212, 162, 89, 0.1));
   --_pill-bg: var(--mc-pill-bg, rgba(255, 255, 255, 0.04));
   --_radius: var(--mc-radius, 3px);
-  --_term-bg: var(--mc-term-bg, #08090c);
-  --_term-ink: var(--mc-term-ink, #dcd6c8);
-  --_term-dim: var(--mc-term-dim, #7e8494);
-  --_term-select: var(--mc-term-select, #2f3a4d);
-  --_hp: var(--mc-hp, #d9534f);
-  --_mana: var(--mc-mana, #5b9bd5);
-  --_mv: var(--mc-mv, #6abf69);
+  --_term-bg: var(--mc-term-bg, #090e13);
+  --_term-ink: var(--mc-term-ink, #e2e4dd);
+  --_term-dim: var(--mc-term-dim, #a1b2bf);
+  --_term-select: var(--mc-term-select, #25598c);
+  --_hp: var(--mc-hp, #8fe39a);
+  --_mana: var(--mc-mana, #70dfe9);
+  --_mv: var(--mc-mv, #c3a4ff);
   --_track: var(--mc-track, rgba(255, 255, 255, 0.08));
-  --_font-display: var(--mc-font-display, "DM Serif Display", "Iowan Old Style", Georgia, serif);
-  --_font-mono: var(--mc-font-mono, "JetBrains Mono", "Fira Code", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
+  --_font-display: var(--mc-font-display, "Fira Sans", system-ui, sans-serif);
+  --_font-mono: var(--mc-font-mono, "Fira Mono", "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
 
   color-scheme: dark;
   color: var(--_ink);
@@ -197,6 +309,25 @@ export const STYLES = `
   --mc-ansi-14: #80FFFF;
   --mc-ansi-15: #FFFFFF;
 
+  /* Explicit backgrounds: near-black tints, so that every text color above
+     (and the default ink) stays at 7:1 or better on any of them. */
+  --mc-ansi-bg-0: #000000;
+  --mc-ansi-bg-1: #220000;
+  --mc-ansi-bg-2: #000F00;
+  --mc-ansi-bg-3: #0E0B00;
+  --mc-ansi-bg-4: #00003C;
+  --mc-ansi-bg-5: #1A0024;
+  --mc-ansi-bg-6: #000C14;
+  --mc-ansi-bg-7: #0C0C0C;
+  --mc-ansi-bg-8: #0A0A0A;
+  --mc-ansi-bg-9: #240000;
+  --mc-ansi-bg-10: #001000;
+  --mc-ansi-bg-11: #0F0C00;
+  --mc-ansi-bg-12: #000040;
+  --mc-ansi-bg-13: #1C0026;
+  --mc-ansi-bg-14: #000C1C;
+  --mc-ansi-bg-15: #0C0C0C;
+
   color-scheme: dark;
   color: var(--_ink);
   background: var(--_bg);
@@ -235,8 +366,6 @@ button, input, select, a {
   grid-template-rows: auto 1fr auto;
   height: 100%;
   min-height: 460px;
-  border: 1px solid var(--_border-strong);
-  border-radius: var(--_radius);
   background: var(--_bg);
   color: var(--_ink);
   overflow: hidden;
@@ -247,9 +376,8 @@ button, input, select, a {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 0.65rem 1rem;
-  padding: 0.65rem 0.9rem;
-  background: var(--_surface);
+  gap: 0.2rem 0.85rem;
+  padding: 0.45rem 0.5rem;
   border-bottom: 1px solid var(--_border);
 }
 
@@ -257,26 +385,21 @@ button, input, select, a {
   display: inline-flex;
   align-items: center;
   gap: 0.4rem;
-  padding: 0.18rem 0.5rem;
-  border: 1px solid var(--_border);
-  border-radius: var(--_radius);
   font-family: var(--_font-mono);
   font-size: 0.68rem;
   font-weight: 700;
   letter-spacing: 0.08em;
   text-transform: uppercase;
-  background: var(--_pill-bg);
   color: var(--_ink-muted);
   white-space: nowrap;
 }
 
 .status-badge[data-state="live"] {
-  border-color: var(--_live);
   color: var(--_live-text);
 }
 
-.status-badge[data-state="replay"] {
-  border-color: var(--_warn);
+.status-badge[data-state="replay"],
+.status-badge[data-state="demo"] {
   color: var(--_warn);
 }
 
@@ -322,19 +445,21 @@ button, input, select, a {
 
 .title-block {
   min-width: 0;
-  flex: 1 1 200px;
+  flex: 1 1 11rem;
 }
 
 .stream-title {
   margin: 0;
-  font-family: var(--_font-display);
-  font-size: 1.08rem;
-  font-weight: 400;
+  font-family: var(--_font-mono);
+  font-size: 1rem;
+  font-weight: 700;
   line-height: 1.2;
   letter-spacing: 0.01em;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
   overflow: hidden;
-  text-overflow: ellipsis;
 }
 
 .stream-sub {
@@ -345,6 +470,24 @@ button, input, select, a {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+/* Delay and connection health: a full-width, wrapping row so it survives narrow layouts. */
+.health-line {
+  flex: 1 0 100%;
+  min-width: 0;
+  margin: 0;
+  font-family: var(--_font-mono);
+  font-size: 0.72rem;
+  color: var(--_ink-muted);
+  overflow-wrap: anywhere;
+}
+
+.exits-label {
+  align-self: center;
+  font-family: var(--_font-mono);
+  font-size: 0.68rem;
+  color: var(--_ink-muted);
 }
 
 .topbar-meta {
@@ -358,20 +501,15 @@ button, input, select, a {
   display: inline-flex;
   align-items: center;
   gap: 0.25rem;
-  padding: 0.2rem 0.55rem;
-  border: 1px solid var(--_border);
-  border-radius: var(--_radius);
-  background: var(--_pill-bg);
   font-family: var(--_font-mono);
   font-size: 0.68rem;
   letter-spacing: 0.02em;
   color: var(--_ink-muted);
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 
 .cap-pill[data-verified="true"] {
   color: var(--_ink);
-  border-color: var(--_border-strong);
 }
 
 .viewer-count {
@@ -446,16 +584,22 @@ button, input, select, a {
   color: #000000;
 }
 
-/* ---- Stage Grid ---- */
+/* ---- Stage Grid ----
+   Compact by default: character and combat above the transcript, vitals below
+   it. Wide players move the HUD into a right-hand pane (see the 880px query). */
 .stage {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 310px;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr) auto auto;
+  grid-template-areas: "summary" "log" "vitals" "details";
   min-height: 0;
   overflow: hidden;
+  border-inline: 1px solid var(--_border);
 }
 
 /* ---- Terminal Pane ---- */
 .terminal-wrap {
+  grid-area: log;
   position: relative;
   display: flex;
   flex-direction: column;
@@ -469,16 +613,18 @@ button, input, select, a {
   flex: 1 1 auto;
   overflow-y: auto;
   overflow-x: auto;
-  padding: 0.9rem 1rem 1.2rem;
+  padding: clamp(14px, 2cqi, 28px);
   font-family: var(--_font-mono);
-  font-size: var(--_term-font-size, 14px);
-  line-height: var(--_term-line-height, 1.4);
+  font-size: var(--_term-font-size, ${DEFAULT_FONT_SIZE}px);
+  line-height: var(--_term-line-height, 1.48);
   white-space: pre-wrap;
   word-break: break-word;
   overflow-wrap: anywhere;
   user-select: text;
   -webkit-user-select: text;
   scrollbar-gutter: stable;
+  scrollbar-width: thin;
+  scrollbar-color: var(--_border-strong) transparent;
 }
 
 .terminal-scroll ::selection {
@@ -486,8 +632,11 @@ button, input, select, a {
   color: #ffffff;
 }
 
+/* Hanging indent: wrapped rows step in, so each real line start stays visible.
+   First rows keep column 0, so maps and tables still line up. */
 .term-line {
-  min-height: 1em;
+  padding-inline-start: 2ch;
+  text-indent: -2ch;
 }
 
 .term-marker {
@@ -499,7 +648,6 @@ button, input, select, a {
   font-size: 0.72rem;
   letter-spacing: 0.06em;
   text-transform: uppercase;
-  user-select: none;
 }
 
 .term-marker::before,
@@ -607,30 +755,103 @@ button, input, select, a {
   color: #9b9589;
 }
 
-/* ---- Side HUD Panel ---- */
-.hud {
-  display: flex;
-  flex-direction: column;
-  min-height: 0;
-  overflow-y: auto;
-  background: var(--_surface);
-  border-left: 1px solid var(--_border);
+:host([theme="high-contrast"]) .blackout-overlay {
+  background: #000000;
+  color: #FFFFFF;
+  border-color: #FFFF00;
 }
 
-.hud-section {
-  padding: 0.8rem 0.9rem;
+:host([theme="high-contrast"]) .blackout-tag {
+  color: #FFFF00;
+  border-color: #FFFF00;
+}
+
+:host([theme="high-contrast"]) .blackout-desc {
+  color: #FFFFFF;
+}
+
+/* 256-color and truecolor text keeps its hue but is lifted to 7:1, on
+   backgrounds held near black. Without relative color support these fall back
+   to the plain terminal colors. Dim text would drop below 7:1, so it is not dimmed. */
+:host([theme="high-contrast"]) .term-line [style*="--mc-sgr-fg"] {
+  color: oklch(from var(--mc-sgr-fg) max(l, 0.82) min(c, 0.12) h) !important;
+}
+
+:host([theme="high-contrast"]) .term-line [style*="--mc-sgr-bg"] {
+  background-color: oklch(from var(--mc-sgr-bg) min(l, 0.13) min(c, 0.04) h) !important;
+}
+
+:host([theme="high-contrast"]) .term-line [style*="opacity"] {
+  opacity: 1 !important;
+}
+
+/* Compact layouts place the two HUD groups in separate stage rows, so the
+   aside itself has no box. Empty groups take no space at any width. */
+.hud {
+  display: contents;
+}
+
+.hud-summary {
+  grid-area: summary;
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  gap: 0.75rem;
+  padding: 0.6rem clamp(14px, 2cqi, 28px);
+  background: var(--_surface);
   border-bottom: 1px solid var(--_border);
 }
 
-.hud-section[hidden] {
+.hud-details {
+  grid-area: details;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 0 1.3rem;
+  max-height: min(12rem, 26dvh);
+  overflow-y: auto;
+  padding: 0 clamp(14px, 2cqi, 28px);
+  border-top: 1px solid var(--_border);
+}
+
+.hud:not(:has(.hud-section:not([hidden]))),
+.hud-summary:not(:has(> :not([hidden]))),
+.hud-details:not(:has(> :not([hidden]))),
+.hud[hidden] + .vitals {
   display: none;
+}
+
+.hud-section {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.hud-section[open] {
+  flex: 1 1 100%;
+  padding-bottom: 0.6rem;
+}
+
+.hud-primary,
+.hud-secondary {
+  margin: 0;
+  font-family: var(--_font-mono);
+  font-size: 0.875rem;
+}
+
+.hud-primary {
+  font-weight: 700;
+}
+
+[data-el="combat-target"] {
+  color: var(--_accent);
 }
 
 .hud-heading {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  margin: 0 0 0.55rem;
+  margin: 0;
+  gap: 0.2rem;
   font-family: var(--_font-mono);
   font-size: 0.68rem;
   font-weight: 700;
@@ -641,6 +862,8 @@ button, input, select, a {
 
 summary.hud-heading {
   list-style: none;
+  min-height: 2.75rem;
+  width: fit-content;
   cursor: pointer;
   border-radius: var(--_radius);
 }
@@ -679,27 +902,35 @@ details[open] > summary.hud-heading .hud-chevron {
   transform: rotate(45deg);
 }
 
-/* Vitals */
-.vital-row {
-  margin-bottom: 0.45rem;
+/* The label, numeric value and meter express the same state at all sizes. */
+.vitals {
+  grid-area: vitals;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem 1.75rem;
+  align-items: center;
+  padding: 0.7rem clamp(14px, 2cqi, 28px);
+  background: var(--_surface);
+  border-top: 1px solid var(--_border);
 }
 
-.vital-row:last-child {
-  margin-bottom: 0;
+.vital-row {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
 }
 
 .vital-label-row {
   display: flex;
-  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0 0.3rem;
   font-family: var(--_font-mono);
-  font-size: 0.74rem;
-  margin-bottom: 0.18rem;
+  font-size: 0.875rem;
 }
 
 .vital-name {
   color: var(--_ink-muted);
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
 }
 
 .vital-val {
@@ -708,10 +939,11 @@ details[open] > summary.hud-heading .hud-chevron {
 }
 
 .vital-track {
-  height: 7px;
+  height: 0.75rem;
+  width: 5rem;
   background: var(--_track);
-  border-radius: var(--_radius);
   overflow: hidden;
+  mask-image: repeating-linear-gradient(to right, black 0 calc(10% - 1px), transparent calc(10% - 1px) 10%);
 }
 
 .vital-fill {
@@ -733,7 +965,7 @@ details[open] > summary.hud-heading .hud-chevron {
 }
 
 .room-zone {
-  margin: 0.15rem 0 0.5rem;
+  margin: 0;
   font-family: var(--_font-mono);
   font-size: 0.7rem;
   color: var(--_ink-muted);
@@ -746,10 +978,7 @@ details[open] > summary.hud-heading .hud-chevron {
 }
 
 .exit-chip {
-  padding: 0.1rem 0.42rem;
-  border: 1px solid var(--_border);
-  border-radius: var(--_radius);
-  background: var(--_pill-bg);
+  color: var(--_ink);
   font-family: var(--_font-mono);
   font-size: 0.68rem;
   text-transform: uppercase;
@@ -758,23 +987,12 @@ details[open] > summary.hud-heading .hud-chevron {
 
 .masked-notice {
   margin: 0;
-  padding: 0.45rem 0.55rem;
-  border: 1px dashed var(--_border-strong);
-  background: var(--_pill-bg);
   font-family: var(--_font-mono);
   font-size: 0.72rem;
   color: var(--_ink-muted);
 }
 
 /* AI Trace */
-.agent-section {
-  flex: 1 1 auto;
-  display: flex;
-  flex-direction: column;
-  min-height: 0;
-  border-bottom: none;
-}
-
 .agent-meta-card {
   padding: 0.5rem 0.6rem;
   margin-bottom: 0.6rem;
@@ -890,9 +1108,8 @@ details[open] > summary.hud-heading .hud-chevron {
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 0.6rem 1rem;
-  padding: 0.55rem 0.9rem;
-  background: var(--_surface);
+  gap: 0.3rem 1rem;
+  padding: 0.3rem 0.5rem;
   border-top: 1px solid var(--_border);
 }
 
@@ -915,7 +1132,7 @@ details[open] > summary.hud-heading .hud-chevron {
   align-items: center;
   gap: 0.35rem;
   padding: 0.24rem 0.55rem;
-  border: 1px solid var(--_live);
+  border: none;
   border-radius: var(--_radius);
   background: transparent;
   color: var(--_live-text);
@@ -926,6 +1143,10 @@ details[open] > summary.hud-heading .hud-chevron {
   text-transform: uppercase;
   cursor: pointer;
   white-space: nowrap;
+}
+
+.dvr-bar[data-synthetic] .dvr-live-btn[data-live="true"] {
+  color: var(--_ink-muted);
 }
 
 .dvr-live-btn[data-live="false"] {
@@ -1093,12 +1314,12 @@ details[open] > summary.hud-heading .hud-chevron {
   align-items: center;
   gap: 0.35rem;
   padding: 0.28rem 0.6rem;
-  border: 1px solid var(--_border-strong);
+  border: none;
   border-radius: var(--_radius);
   background: transparent;
   color: var(--_ink);
   font-family: var(--_font-mono);
-  font-size: 0.7rem;
+  font-size: 0.875rem;
   letter-spacing: 0.03em;
   text-decoration: none;
   cursor: pointer;
@@ -1322,7 +1543,203 @@ details[open] > summary.hud-heading .hud-chevron {
   justify-content: flex-end;
 }
 
-/* Narrow layouts: intrinsic heights, page-level scrolling, collapsible HUD.
+.display-tools {
+  display: flex;
+  align-items: center;
+}
+
+.display-tools .ctrl-btn {
+  padding: 0 0.4rem;
+  min-width: 2.75rem;
+  justify-content: center;
+}
+
+.display-tools .ctrl-btn[aria-pressed="true"] {
+  color: var(--_ink);
+  text-decoration: underline;
+  text-decoration-color: var(--_accent);
+  text-underline-offset: 0.3em;
+  background: transparent;
+}
+
+.ctrl-btn, .speed-btn, .ctrl-select, .dvr-live-btn, .dialog-close {
+  min-block-size: 2.75rem;
+}
+
+.ctrl-label, .ctrl-select, .speed-btn, .dvr-live-btn, .time-label,
+.font-size-val, .hud-heading, .viewer-count, .status-badge, .cap-pill,
+.health-line, .stream-sub, .masked-notice, .exit-chip, .exits-label {
+  font-size: 0.8125rem;
+}
+
+[data-el="pause-btn"]:not([aria-pressed=true]),
+[data-el="replay-toggle"] {
+  color: var(--_warn);
+  font-weight: bold;
+}
+
+.actions-bar, .topbar-meta {
+  min-width: 0;
+}
+
+.dvr-live-btn[data-live="true"] ~ .time-label {
+  display: none;
+}
+
+.actions-bar:not(:has(> :not([hidden]))) {
+  display: none;
+}
+
+.clip-feedback {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+[data-el="room-content"] {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 0.65rem;
+  align-items: baseline;
+}
+
+.room-name {
+  font-family: var(--_font-mono);
+  font-size: 0.875rem;
+}
+
+@media (max-height: 600px) {
+  .vitals {
+    padding-block: 0.35rem;
+  }
+}
+
+@media (pointer: coarse) {
+  .play-cta, .jump-btn, .catchup-btn, .quick-speak-btn {
+    min-block-size: 2.75rem;
+  }
+  .scrubber {
+    block-size: 2.75rem;
+  }
+  .clip-feedback a {
+    display: inline-flex;
+    align-items: center;
+    min-block-size: 2.75rem;
+  }
+}
+
+/* Forced colors drop the backgrounds that sliders, meters and pressed buttons are drawn with. */
+@media (forced-colors: active) {
+  .ctrl-btn, .dvr-live-btn {
+    border: 1px solid ButtonText;
+  }
+  .ctrl-btn[aria-pressed="true"], .speed-btn[aria-pressed="true"] {
+    forced-color-adjust: none;
+    background: Highlight !important;
+    color: HighlightText !important;
+  }
+  .vital-track {
+    forced-color-adjust: none;
+    background: Canvas;
+    border: 1px solid CanvasText;
+    mask-image: none;
+  }
+  .vital-fill[data-kind] {
+    background: Highlight;
+  }
+  .scrubber {
+    forced-color-adjust: none;
+    --slider-track-size: 8px;
+    --slider-track-color: Canvas;
+    --slider-fill-color: Highlight;
+    --slider-thumb-color: ButtonText;
+  }
+  .scrubber::-webkit-slider-runnable-track {
+    box-shadow: 0 0 0 1px CanvasText;
+  }
+  .scrubber::-moz-range-track {
+    box-shadow: 0 0 0 1px CanvasText;
+  }
+}
+
+/* Wide players: one scrollable character and combat pane beside the transcript.
+   The column is sized by the pane, so it disappears when nothing is available. */
+@container (min-width: 880px) {
+  .stage {
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-rows: minmax(0, 1fr) auto;
+    grid-template-areas: "log info" "vitals vitals";
+  }
+  .hud {
+    grid-area: info;
+    display: block;
+    width: clamp(240px, 24cqi, 288px);
+    min-height: 0;
+    overflow-y: auto;
+    padding: 1.25rem 1.5rem;
+    background: var(--_surface);
+    border-left: 1px solid var(--_border);
+    line-height: 1.7;
+  }
+  .hud-summary,
+  .hud-details {
+    display: block;
+    max-height: none;
+    overflow: visible;
+    padding: 0;
+    background: none;
+    border: 0;
+  }
+  .hud-primary {
+    font-size: 1.15rem;
+  }
+  .hud-section:not([hidden]) ~ .hud-section,
+  .hud-summary:has(> :not([hidden])) + .hud-details {
+    margin-top: 1rem;
+    padding-top: 1rem;
+    border-top: 1px solid var(--_border);
+  }
+}
+
+@container (max-width: 620px) {
+  .vitals {
+    flex-wrap: nowrap;
+    gap: 0.75rem;
+    padding-block: 0.55rem;
+  }
+  .vital-row {
+    flex: 1 1 0;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 0.2rem;
+  }
+  .vital-label-row {
+    font-size: 0.8125rem;
+  }
+  .vital-track {
+    width: 100%;
+    height: 7px;
+  }
+  .topbar-meta {
+    flex: 1 1 9rem;
+    gap: 0 0.6rem;
+  }
+  .topbar {
+    gap: 0.2rem 0.5rem;
+  }
+  .ctrl-select {
+    field-sizing: content;
+    max-width: 9.5rem;
+  }
+  .a11y-bar {
+    gap: 0.35rem;
+    min-width: 0;
+  }
+  .ctrl-btn {
+    padding-inline: 0.35rem;
+  }
+}
+
+/* Narrow layouts: intrinsic heights, page-level scrolling, collapsible details.
    The terminal keeps its own bounded scroll region instead of competing with page scroll.
    Must stay last: these selectors rely on source order to override the base rules. */
 @container (max-width: 780px) {
@@ -1331,31 +1748,20 @@ details[open] > summary.hud-heading .hud-chevron {
     min-height: 0;
   }
   .stage {
-    grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: auto auto;
+    grid-template-rows: auto auto auto auto;
     overflow: visible;
   }
   .terminal-wrap {
     min-height: 220px;
+    height: clamp(220px, 55dvh, 38rem);
   }
   .terminal-scroll {
-    max-height: 24rem;
+    max-height: 100%;
   }
-  .hud {
-    border-left: none;
-    border-top: 1px solid var(--_border);
-    overflow-y: visible;
-    max-height: none;
-  }
-  .hud-section {
-    padding: 0.6rem 0.8rem;
-  }
+  .hud-details,
   .trace-feed {
     overflow-y: visible;
     max-height: none;
-  }
-  .agent-section {
-    flex: 0 0 auto;
   }
 }
 `;
@@ -1363,10 +1769,6 @@ details[open] > summary.hud-heading .hud-chevron {
 export const TEMPLATE_HTML = `
 <style>${STYLES}</style>
 <div class="player">
-  <div class="sr-only" data-el="sr-polite" aria-live="polite" aria-atomic="false"></div>
-  <div class="sr-only" data-el="sr-assertive" aria-live="assertive" aria-atomic="true"></div>
-  <!-- Dedicated safety/connectivity region: independent of narration speech mode. -->
-  <div class="sr-only" data-el="sr-safety" role="alert" aria-live="assertive" aria-atomic="true"></div>
   <header class="topbar" part="header">
     <span class="status-badge" data-el="status-badge" data-state="idle">
       <span class="status-dot" aria-hidden="true"></span>
@@ -1381,6 +1783,12 @@ export const TEMPLATE_HTML = `
       <span class="viewer-count" data-el="viewers" hidden>0 watching</span>
       <a class="play-cta" data-el="play-cta" part="play-button" target="_blank" rel="noopener noreferrer" hidden>Play Now</a>
     </div>
+    <div class="display-tools">
+      <button type="button" class="ctrl-btn" data-el="hud-btn" aria-controls="mc-hud mc-vitals" aria-pressed="true" title="Show or hide character, combat and vitals" aria-label="HUD · Character, combat, vitals, location and AI trace">HUD</button>
+      <button type="button" class="ctrl-btn" data-el="reading-btn" aria-label="Aa · Reading settings" aria-haspopup="dialog">Aa</button>
+      <button type="button" class="ctrl-btn" data-el="keys-btn" aria-haspopup="dialog" title="Keyboard shortcuts and spoken status (Alt+/)">Keys</button>
+    </div>
+    <p class="health-line" data-el="health" hidden></p>
   </header>
 
   <p class="sr-only" id="mc-scroll-hint">Scrollable region. Press Tab or Shift+Tab to move on or back, or Escape to jump to nearby controls.</p>
@@ -1399,42 +1807,55 @@ export const TEMPLATE_HTML = `
       </div>
     </section>
 
-    <aside class="hud" part="hud" aria-label="Stream HUD">
-      <details class="hud-section" open>
-        <summary class="hud-heading">Vitals <span class="hud-chevron" aria-hidden="true"></span></summary>
-        <div class="vital-row">
-          <div class="vital-label-row"><span class="vital-name">HP</span><span class="vital-val" data-el="hp-val">—</span></div>
-          <div class="vital-track" role="progressbar" aria-label="Hit points" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-valuetext="No data" data-el="hp-progress"><div class="vital-fill" data-kind="hp" data-el="hp-bar"></div></div>
+    <aside id="mc-hud" data-el="hud" class="hud" part="hud" aria-label="Stream HUD">
+      <div class="hud-summary">
+        <div class="hud-section" data-el="character-section" hidden>
+          <h3 class="hud-heading">Character</h3>
+          <p class="hud-primary" data-el="character-name" hidden></p>
+          <p class="hud-secondary" data-el="character-detail" hidden></p>
         </div>
-        <div class="vital-row">
-          <div class="vital-label-row"><span class="vital-name">Mana</span><span class="vital-val" data-el="mana-val">—</span></div>
-          <div class="vital-track" role="progressbar" aria-label="Mana" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-valuetext="No data" data-el="mana-progress"><div class="vital-fill" data-kind="mana" data-el="mana-bar"></div></div>
+        <div class="hud-section" data-el="combat-section" hidden>
+          <h3 class="hud-heading">Opponent</h3>
+          <p class="hud-primary" data-el="combat-target"></p>
+          <p class="hud-secondary" data-el="combat-condition" hidden></p>
         </div>
-        <div class="vital-row">
-          <div class="vital-label-row"><span class="vital-name">Move</span><span class="vital-val" data-el="mv-val">—</span></div>
-          <div class="vital-track" role="progressbar" aria-label="Move points" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-valuetext="No data" data-el="mv-progress"><div class="vital-fill" data-kind="mv" data-el="mv-bar"></div></div>
-        </div>
-      </details>
+      </div>
 
-      <details class="hud-section" open>
-        <summary class="hud-heading">Location <span class="hud-chevron" aria-hidden="true"></span></summary>
-        <div data-el="room-content">
-          <p class="masked-notice">Awaiting Room.Info…</p>
-        </div>
-      </details>
+      <div class="hud-details">
+        <details class="hud-section" data-el="location-section" hidden>
+          <summary class="hud-heading">Location <span class="hud-chevron" aria-hidden="true"></span></summary>
+          <div data-el="room-content"></div>
+        </details>
 
-      <details class="hud-section agent-section" data-el="agent-section" hidden>
-        <summary class="hud-heading">AI Decision Trace <span class="hud-chevron" aria-hidden="true"></span></summary>
-        <div class="agent-meta-card" data-el="agent-meta" hidden>
-          <div class="agent-name-row">
-            <span class="agent-name" data-el="agent-name"></span>
-            <span class="agent-model" data-el="agent-model"></span>
+        <details class="hud-section agent-section" data-el="agent-section" hidden>
+          <summary class="hud-heading">AI Decision Trace <span class="hud-chevron" aria-hidden="true"></span></summary>
+          <div class="agent-meta-card" data-el="agent-meta" hidden>
+            <div class="agent-name-row">
+              <span class="agent-name" data-el="agent-name"></span>
+              <span class="agent-model" data-el="agent-model"></span>
+            </div>
+            <p class="agent-goal" data-el="agent-goal" hidden></p>
           </div>
-          <p class="agent-goal" data-el="agent-goal" hidden></p>
-        </div>
-        <div class="trace-feed" data-el="trace-feed" role="region" aria-label="AI decision trace (scrollable)" tabindex="0" aria-describedby="mc-scroll-hint"></div>
-      </details>
+          <div class="trace-feed" data-el="trace-feed" role="region" aria-label="AI decision trace (scrollable)" tabindex="0" aria-describedby="mc-scroll-hint"></div>
+        </details>
+      </div>
     </aside>
+
+    <!-- Must directly follow the HUD: the HUD button hides both (.hud[hidden] + .vitals). -->
+    <section id="mc-vitals" class="vitals" part="vitals" data-el="vitals-section" aria-label="Vitals" hidden>
+      <div class="vital-row" data-el="hp-row">
+        <div class="vital-label-row"><span class="vital-name">HP</span><span class="vital-val" data-el="hp-val">—</span></div>
+        <div class="vital-track" role="progressbar" aria-label="Hit points" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-valuetext="No data" data-el="hp-progress"><div class="vital-fill" data-kind="hp" data-el="hp-bar"></div></div>
+      </div>
+      <div class="vital-row" data-el="mana-row">
+        <div class="vital-label-row"><span class="vital-name">MP</span><span class="vital-val" data-el="mana-val">—</span></div>
+        <div class="vital-track" role="progressbar" aria-label="Mana" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-valuetext="No data" data-el="mana-progress"><div class="vital-fill" data-kind="mana" data-el="mana-bar"></div></div>
+      </div>
+      <div class="vital-row" data-el="mv-row">
+        <div class="vital-label-row"><span class="vital-name">MV</span><span class="vital-val" data-el="mv-val">—</span></div>
+        <div class="vital-track" role="progressbar" aria-label="Move points" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-valuetext="No data" data-el="mv-progress"><div class="vital-fill" data-kind="mv" data-el="mv-bar"></div></div>
+      </div>
+    </section>
   </div>
 
   <footer class="controls" part="controls">
@@ -1460,7 +1881,7 @@ export const TEMPLATE_HTML = `
     </div>
 
     <div class="a11y-bar" role="group" aria-label="Accessibility controls">
-      <button type="button" class="ctrl-btn" data-el="pause-btn" aria-pressed="false" title="Pause or resume feed (Alt+P)">Pause Feed</button>
+      <button type="button" class="ctrl-btn" data-el="pause-btn" aria-pressed="false" title="Pause or resume feed (Alt+P)">Pause</button>
       <label class="ctrl-label">
         <span>Speech</span>
         <select class="ctrl-select" data-el="speech-mode" aria-label="Screen-reader speech mode">
@@ -1469,23 +1890,33 @@ export const TEMPLATE_HTML = `
           <option value="all">All lines</option>
         </select>
       </label>
-      <div class="font-size-group" role="group" aria-label="Terminal font size">
-        <button type="button" class="ctrl-btn" data-el="font-dec" aria-label="A- (decrease terminal font size)" title="Decrease terminal font size">A-</button>
-        <span class="font-size-val" data-el="font-size-val" aria-live="off">14px</span>
-        <button type="button" class="ctrl-btn" data-el="font-inc" aria-label="A+ (increase terminal font size)" title="Increase terminal font size">A+</button>
-      </div>
-      <button type="button" class="ctrl-btn" data-el="spacing-btn" aria-pressed="false" title="Toggle line spacing">Spacing: Compact</button>
-      <button type="button" class="ctrl-btn" data-el="keys-btn" aria-haspopup="dialog" title="Keyboard shortcuts and spoken status (Alt+/)">Keys (?)</button>
     </div>
 
     <div class="actions-bar">
-      <span class="clip-feedback" data-el="clip-feedback" role="status" aria-live="polite" hidden></span>
+      <span class="clip-feedback" data-el="clip-feedback" hidden></span>
       <button type="button" class="ctrl-btn" data-el="save-clip-btn" disabled hidden>Save Clip</button>
       <a class="ctrl-btn" data-el="clip-link" aria-disabled="true" download hidden>Download .mcast</a>
       <button type="button" class="ctrl-btn" data-el="load-file-btn">Load .mcast file</button>
       <input type="file" class="file-input-hidden" hidden aria-label="Load local .mcast replay" data-el="file-input" accept=".mcast,.ndjson,.json,text/plain" />
     </div>
   </footer>
+
+  <dialog class="keys-dialog" data-el="reading-dialog" aria-labelledby="mc-reading-title">
+    <div class="dialog-inner">
+      <div class="dialog-header">
+        <h3 class="dialog-title" id="mc-reading-title">Reading settings</h3>
+        <button type="button" class="dialog-close" data-el="reading-close">Close</button>
+      </div>
+      <div class="a11y-bar">
+        <div class="font-size-group" role="group" aria-label="Terminal font size">
+          <button type="button" class="ctrl-btn" data-el="font-dec" aria-label="A- (decrease terminal font size)" title="Decrease terminal font size">A-</button>
+          <span class="font-size-val" data-el="font-size-val" aria-live="off">${DEFAULT_FONT_SIZE}px</span>
+          <button type="button" class="ctrl-btn" data-el="font-inc" aria-label="A+ (increase terminal font size)" title="Increase terminal font size">A+</button>
+        </div>
+        <button type="button" class="ctrl-btn" data-el="spacing-btn" aria-pressed="false" title="Toggle line spacing">Spacing: Compact</button>
+      </div>
+    </div>
+  </dialog>
 
   <dialog class="keys-dialog" data-el="keys-dialog" aria-labelledby="mc-keys-title">
     <div class="dialog-inner">
@@ -1498,9 +1929,9 @@ export const TEMPLATE_HTML = `
           <tr><th scope="col">Shortcut</th><th scope="col">Action</th></tr>
         </thead>
         <tbody>
-          <tr><td><kbd>Alt+P</kbd></td><td>Pause / resume live feed (buffers unread lines)</td></tr>
-          <tr><td><kbd>Alt+C</kbd></td><td>Catch up and jump to live</td></tr>
-          <tr><td><kbd>Alt+V</kbd></td><td>Speak current vitals (HP, Mana, Move)</td></tr>
+          <tr><td><kbd>Alt+P</kbd></td><td data-el="pause-help">Pause / resume live feed (buffers unread lines)</td></tr>
+          <tr><td><kbd>Alt+C</kbd></td><td data-el="catchup-help">Catch up and jump to live</td></tr>
+          <tr><td><kbd>Alt+V</kbd></td><td>Speak current vitals (HP, Mana, Move) and opponent</td></tr>
           <tr><td><kbd>Alt+R</kbd></td><td>Speak current room, zone, and exits</td></tr>
           <tr><td><kbd>Alt+A</kbd></td><td>Speak latest AI agent decision trace</td></tr>
           <tr><td><kbd>Alt+L</kbd></td><td>Focus the terminal log</td></tr>
@@ -1522,22 +1953,29 @@ export const TEMPLATE_HTML = `
         <h3 class="dialog-title" id="mc-clip-title">Save Clip</h3>
         <button type="button" class="dialog-close" data-el="clip-cancel" aria-label="Cancel clip save">Cancel</button>
       </div>
-      <p class="clip-intro">Review what will be published before saving.</p>
+      <p class="clip-intro">Review what saving publishes before you confirm.</p>
       <dl class="clip-facts">
         <dt>Stream</dt>
         <dd data-el="clip-fact-stream">—</dd>
-        <dt>Time range</dt>
+        <dt>Stored on</dt>
+        <dd data-el="clip-fact-host">—</dd>
+        <dt>What is published</dt>
+        <dd data-el="clip-fact-window">—</dd>
+        <dt>Your player's buffer</dt>
         <dd data-el="clip-fact-range">—</dd>
         <dt>Visibility</dt>
-        <dd>Saved clips are public: anyone with the link can watch them on this hub.</dd>
-        <dt>Deletion</dt>
-        <dd>Clips are stored on the hub. Removal is handled by the hub operator — contact them to delete a clip.</dd>
+        <dd data-el="clip-fact-visibility">—</dd>
       </dl>
       <div class="clip-actions">
         <button type="button" class="play-cta" data-el="clip-confirm">Save Clip</button>
       </div>
     </div>
   </dialog>
+  <!-- Keep the live-region history after the playable transcript in browse order. -->
+  <div class="sr-only" data-el="sr-polite" aria-live="polite" aria-atomic="false"></div>
+  <div class="sr-only" data-el="sr-assertive" aria-live="assertive" aria-atomic="true"></div>
+  <!-- Dedicated safety/connectivity region: independent of narration speech mode. -->
+  <div class="sr-only" data-el="sr-safety" role="alert" aria-live="assertive" aria-atomic="true"></div>
 </div>
 `;
 
@@ -1575,6 +2013,82 @@ export function formatClipTimeRange(startMs, endMs) {
   return `${clock(start)} – ${clock(end)} local time (${dur} of buffered live feed)`;
 }
 
+/** Host of the hub that will store the clip, for the consent dialog. */
+export function clipHostLabel(hubUrl) {
+  const raw = String(hubUrl ?? "");
+  try {
+    return new URL(raw).host || raw;
+  } catch {
+    return raw;
+  }
+}
+
+/**
+ * What a saved clip contains. The window is the hub's, not the player's: the
+ * player cannot read the hub's retention setting, so it states the rule the
+ * broadcaster chose (full retention or a recent window) and who sets the
+ * length, instead of presenting its own buffer as the clip's range.
+ */
+export function clipWindowRule(allowVod) {
+  return allowVod
+    ? "Everything the hub holds of this broadcast so far — not only what this player is showing."
+    : "The most recent part of the stream, cut from the hub's own recording. The hub operator sets how far back it goes (about a minute on a default hub), so it can include output that has already left this player.";
+}
+
+/**
+ * What saving a clip publishes, by the stream's visibility. A clip inherits
+ * its stream's visibility: an unlisted stream's clip is never placed on the
+ * hub's clip list, so the public-clip promise must not be made for it.
+ */
+export function clipVisibilityRule(visibility) {
+  return visibility === "unlisted"
+    ? "Unlisted, like the stream: anyone with the clip's link can watch or download it, but it is not listed on the hub's Clips page. Anyone you share the link with can pass it on."
+    : "Saved clips are public: they are listed on the hub's Clips page, and anyone can watch or download them.";
+}
+
+/** "Clip saved (1:00 published)": what the hub says it stored, when it says. */
+export function clipSavedLabel(data) {
+  const ms = Number(data?.record?.duration_ms);
+  return Number.isFinite(ms) && ms > 0 ? `Clip saved (${formatClipDuration(ms)} published)` : "Clip saved";
+}
+
+/**
+ * The link to a clip the hub says it saved, bound to the hub the viewer
+ * consented to. The consent dialog disclosed one hub by host, so that is the
+ * only place the "Open" link, the clipboard write and the host page's
+ * `abs_clip_url` may point: the hub's `clip_url` is honoured only when it
+ * resolves to the consented hub's origin (a cross-origin, scheme-downgraded
+ * or non-http(s) URL is not), and otherwise the link is built from `clip_id`
+ * on that hub. Nothing is invented when the hub gives neither.
+ *
+ * @param {unknown} data the hub's JSON response
+ * @param {string} hubUrl the consented hub base URL
+ * @returns {string} absolute http(s) URL, or ""
+ */
+export function clipLinkFor(data, hubUrl) {
+  const base = safeHttpUrl(hubUrl);
+  if (!base || !data || typeof data !== "object") return "";
+  let origin;
+  try {
+    origin = new URL(base).origin;
+  } catch {
+    return "";
+  }
+  const onConsentedHub = (raw) => {
+    if (typeof raw !== "string" || !raw.trim()) return "";
+    try {
+      const abs = new URL(raw, base);
+      return abs.origin === origin && (abs.protocol === "http:" || abs.protocol === "https:") ? abs.href : "";
+    } catch {
+      return "";
+    }
+  };
+  const fromURL = onConsentedHub(data.clip_url);
+  if (fromURL) return fromURL;
+  const id = typeof data.clip_id === "string" ? data.clip_id.trim() : "";
+  return id ? onConsentedHub(`${base.replace(/\/+$/, "")}/clip/${encodeURIComponent(id)}`) : "";
+}
+
 function readStorage(key) {
   try {
     return typeof localStorage !== "undefined" ? localStorage.getItem(key) : null;
@@ -1605,7 +2119,9 @@ function countLinesInChunk(text) {
 const BaseHTMLElement = typeof HTMLElement !== "undefined" ? HTMLElement : class {};
 
 export class MUDcastPlayer extends BaseHTMLElement {
-  static observedAttributes = ["stream-id", "hub-url", "theme"];
+  // "external-clip-controls" is observed so a host that takes over the clip
+  // controls withdraws a consent already under review (see _updateClipLink).
+  static observedAttributes = ["stream-id", "hub-url", "theme", "external-clip-controls"];
 
   constructor() {
     super();
@@ -1620,21 +2136,39 @@ export class MUDcastPlayer extends BaseHTMLElement {
     this._client = null;
     this._replayer = null;
     this._mode = "idle"; // "idle" | "live" | "replay"
+    this._synthetic = false; // this load is a scripted demo, not a broadcast
     this._meta = null;
+    this._visibility = "public";
     this._mask = "none";
     this._effectiveDelaySec = null;
     this._gmcp = {};
+    // Combat is transient: set only from frames seen arriving, never from a snapshot.
+    this._combat = null;
+    this._lastActivityAt = null;
+    this._watchingSince = null;
+    this._healthTimer = null;
     this._agentTrace = [];
     this._autoScroll = true;
     this._termLineCount = 0;
+    this._sgr = []; // SGR sequences in force at the end of the transcript
+    this._openLine = null; // raw text and starting SGR of the unfinished line
     this._activeStreamId = "";
     this._activeHubUrl = "";
 
     this._paused = false;
     this._pausedBuffer = [];
     this._pausedUnreadLines = 0;
-    this._lastAnnouncedRoomKey = "";
+    this._lastAnnouncedRoom = null;
+    this._lastAnnouncedCombat = null; // opponent last spoken in highlights mode
+    this._replayEndSpoken = false;
+    this._sliderTextAt = new Map(); // slider -> when its spoken text last changed
     this._assertiveTimer = null;
+    this._speechQueue = new Map(); // "All lines" text waiting to be spoken -> times seen
+    this._speechSkipped = 0;
+    this._speechTimer = null; // set while the previous batch is being read
+    this._promptTimer = null;
+    this._spokenPrompt = null; // { el, text } of an unfinished line already spoken
+    this._openDialogs = []; // most recently opened last
 
     this._dvr = new LiveDvrBuffer({ maxFrames: MAX_DVR_FRAMES, maxLines: MAX_LINES });
     this._dvrPinned = true;
@@ -1642,6 +2176,13 @@ export class MUDcastPlayer extends BaseHTMLElement {
     this._liveState = "idle";
     this._clipFeedbackTimer = null;
     this._savingClip = false;
+    // Clip consent is bound to one watch context. The generation advances on
+    // every context change (another stream, a replay, a disconnect), so a
+    // dialog reviewed for one stream can never authorise publishing another.
+    this._liveGeneration = 0;
+    this._clipConsent = null; // facts the user is reviewing right now
+    this._clipSave = null; // { streamId, generation, controller } while a save is in flight
+    this._clipFocusParked = false; // focus moved to the terminal while a confirmed save runs
     this._blackoutFocusStolen = false;
     this._safetyTimer = null;
     this._lastStatusState = "";
@@ -1649,7 +2190,7 @@ export class MUDcastPlayer extends BaseHTMLElement {
     const savedSpeech = readStorage(STORAGE_SPEECH_MODE_KEY);
     this._speechMode = savedSpeech === "all" || savedSpeech === "highlights" ? savedSpeech : "off";
 
-    const savedFontSize = Number(readStorage(STORAGE_FONT_SIZE_KEY));
+    const savedFontSize = Number(readStorage(STORAGE_FONT_SIZE_KEY) || DEFAULT_FONT_SIZE);
     this._fontSize = Number.isFinite(savedFontSize)
       ? Math.max(MIN_FONT_SIZE, Math.min(MAX_FONT_SIZE, Math.round(savedFontSize)))
       : DEFAULT_FONT_SIZE;
@@ -1663,6 +2204,7 @@ export class MUDcastPlayer extends BaseHTMLElement {
     this._applyFontSize(this._fontSize, false);
     this._applyLineSpacing(this._lineSpacing, false);
     this._bindEvents();
+    this._trackDialogsForSpeech();
   }
 
   get streamId() {
@@ -1707,9 +2249,18 @@ export class MUDcastPlayer extends BaseHTMLElement {
       this.setAttribute("theme", theme);
     }
     // A host supplying its own clip controls also supplies the replay file picker.
-    this._els["load-file-btn"].hidden = this.hasAttribute("external-clip-controls");
+    this._applyExternalClipControls();
     if (typeof document !== "undefined") {
       document.addEventListener("keydown", this._onDocumentKeyDown);
+    }
+    // A host can hide the player with a dialog open (history navigation). An
+    // unrendered modal would still make the whole page inert, so close it.
+    if (typeof ResizeObserver === "function") {
+      this._visibilityObserver = new ResizeObserver(() => {
+        if (this._isRendered()) return;
+        for (const dialog of this.shadowRoot.querySelectorAll("dialog[open]")) dialog.close();
+      });
+      this._visibilityObserver.observe(this);
     }
     if (this.streamId && !this._client && !this._replayer) {
       this.loadStream(this.streamId, this.hubUrl);
@@ -1720,6 +2271,7 @@ export class MUDcastPlayer extends BaseHTMLElement {
     if (typeof document !== "undefined") {
       document.removeEventListener("keydown", this._onDocumentKeyDown);
     }
+    this._visibilityObserver?.disconnect();
     if (this._assertiveTimer !== null) {
       clearTimeout(this._assertiveTimer);
       this._assertiveTimer = null;
@@ -1737,6 +2289,10 @@ export class MUDcastPlayer extends BaseHTMLElement {
 
   attributeChangedCallback(name, oldValue, newValue) {
     if (oldValue === newValue) return;
+    if (name === "external-clip-controls") {
+      this._applyExternalClipControls();
+      return;
+    }
     if ((name === "stream-id" || name === "hub-url") && this.isConnected && this.streamId) {
       if (newValue !== this._activeStreamId || name === "hub-url") {
         this.loadStream(this.streamId, this.hubUrl);
@@ -1749,18 +2305,20 @@ export class MUDcastPlayer extends BaseHTMLElement {
     term.addEventListener("scroll", () => {
       const distance = term.scrollHeight - term.scrollTop - term.clientHeight;
       this._autoScroll = distance <= 48;
-      this._els["jump-btn"].hidden = this._paused || this._autoScroll;
+      this._keepingFocus(() => {
+        this._els["jump-btn"].hidden = this._paused || this._autoScroll;
+      });
     });
 
     const agentSummary = this.shadowRoot.querySelector(".agent-section > summary");
     const escapeTargets = [
-      [term, [this._els["pause-btn"], this._els["keys-btn"]]],
+      [term, [this._els["pause-btn"], this._els["replay-toggle"], this._els["keys-btn"]]],
       [this._els["trace-feed"], [agentSummary]],
     ];
     for (const [region, targets] of escapeTargets) {
       region.addEventListener("keydown", (e) => {
         if (e.key !== "Escape" || e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey) return;
-        const next = targets.find((el) => el && !el.hidden && !el.disabled);
+        const next = targets.find((el) => el && !el.disabled && el.checkVisibility?.() !== false);
         if (!next) return;
         e.preventDefault();
         e.stopPropagation();
@@ -1782,6 +2340,21 @@ export class MUDcastPlayer extends BaseHTMLElement {
 
     this._els["speech-mode"].addEventListener("change", (e) => {
       this._applySpeechMode(e.target.value, true);
+    });
+
+    this._els["hud-btn"].addEventListener("click", () => {
+      const hud = this._els.hud;
+      hud.hidden = !hud.hidden;
+      this._els["hud-btn"].setAttribute("aria-pressed", String(!hud.hidden));
+      this._renderSubtitle();
+      this._maybeScrollBottom();
+    });
+
+    const reading = this._els["reading-dialog"];
+    this._els["reading-btn"].addEventListener("click", () => reading.showModal());
+    this._els["reading-close"].addEventListener("click", () => reading.close());
+    reading.addEventListener("click", (e) => {
+      if (e.target === reading) reading.close();
     });
 
     this._els["font-dec"].addEventListener("click", () => {
@@ -1834,8 +2407,12 @@ export class MUDcastPlayer extends BaseHTMLElement {
     });
 
     this._els["clip-confirm"].addEventListener("click", () => {
-      this._closeClipDialog();
-      this._performClipSave();
+      // The consent is consumed here: the save is built from what was reviewed,
+      // never from whatever stream is on screen when this fires.
+      const consent = this._clipConsent;
+      this._clipConsent = null;
+      this._hideClipDialog({ resumeFocus: true });
+      this._performClipSave(consent);
     });
 
     this._els["clip-cancel"].addEventListener("click", () => {
@@ -1848,17 +2425,28 @@ export class MUDcastPlayer extends BaseHTMLElement {
     });
 
     this._els["clip-dialog"].addEventListener("close", () => {
-      const btn = this._els["save-clip-btn"];
-      if (!btn.hidden) btn.focus({ preventScroll: true });
+      // The event is queued when close() runs. If the dialog is open again by
+      // the time it arrives, it belongs to an earlier close and must not touch
+      // the new consent or move focus out from under the open modal.
+      if (this._clipDialogOpen()) return;
+      // Closed by anything other than our own paths (a host calling
+      // dialog.close()): the consent goes with it.
+      if (this._clipConsent) {
+        const consent = this._clipConsent;
+        this._clipConsent = null;
+        this._emitClipSaveCancelled(consent.streamId, "user", "consent");
+      }
+      this._clipFocusAfterClose({ deferred: true });
     });
 
     this._els["dvr-live-btn"].addEventListener("click", () => {
-      this._goLive(true);
+      this._catchUp(); // also shows what arrived while paused
     });
 
     this._els["dvr-scrubber"].addEventListener("input", (e) => {
       const target = Number(e.target.value);
       this._syncSliderVars(e.target);
+      this._sliderTextAt.delete(e.target);
       this._seekDvr(target);
     });
 
@@ -1880,20 +2468,14 @@ export class MUDcastPlayer extends BaseHTMLElement {
     });
 
     this._els["replay-toggle"].addEventListener("click", () => {
-      if (!this._replayer) return;
-      if (this._replayer.playing) {
-        this._replayer.pause();
-        this._els["replay-toggle"].textContent = "Play";
-      } else {
-        this._replayer.play();
-        this._els["replay-toggle"].textContent = "Pause";
-      }
+      if (this._replayer) this._togglePause();
     });
 
     this._els["replay-stop"].addEventListener("click", () => {
       if (!this._replayer) return;
       this._replayer.stop();
       this._els["replay-toggle"].textContent = "Play";
+      this._announceAssertive("Replay reset to the start");
     });
 
     for (const btn of this.shadowRoot.querySelectorAll(".speed-btn")) {
@@ -1910,8 +2492,38 @@ export class MUDcastPlayer extends BaseHTMLElement {
     this._els.scrubber.addEventListener("input", (e) => {
       this._syncSliderVars(e.target);
       if (!this._replayer) return;
+      this._sliderTextAt.delete(e.target);
       this._replayer.seek(Number(e.target.value));
     });
+
+    // The slider counts frames, and many share a timestamp: a native arrow press
+    // could move without changing the time. Step by time instead.
+    this._els.scrubber.addEventListener("keydown", (e) => {
+      const direction = { ArrowRight: 1, ArrowUp: 1, ArrowLeft: -1, ArrowDown: -1 }[e.key];
+      if (!direction || !this._replayer || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+      e.preventDefault();
+      this._sliderTextAt.delete(e.target);
+      this._replayer.seek(replayStepIndex(this._replayer, direction * REPLAY_STEP_MS));
+    });
+  }
+
+  // `hold` marks text that playback keeps changing: see SLIDER_TEXT_GAP_MS.
+  _setSliderText(slider, text, { hold = false } = {}) {
+    if (slider.getAttribute("aria-valuetext") === text) return;
+    const last = this._sliderTextAt.get(slider) ?? -Infinity;
+    if (hold && this.shadowRoot.activeElement === slider && Date.now() - last < SLIDER_TEXT_GAP_MS) return;
+    slider.setAttribute("aria-valuetext", text);
+    this._sliderTextAt.set(slider, Date.now());
+  }
+
+  _renderReplayTime() {
+    const { elapsedMs, durationMs, playing } = this._replayer;
+    this._els["time-label"].textContent = `${formatDuration(elapsedMs)} / ${formatDuration(durationMs)}`;
+    this._setSliderText(
+      this._els.scrubber,
+      `${formatSpokenDuration(elapsedMs)} of ${formatSpokenDuration(durationMs)}`,
+      { hold: playing }
+    );
   }
 
   _syncSliderVars(slider) {
@@ -1921,8 +2533,25 @@ export class MUDcastPlayer extends BaseHTMLElement {
     slider.style.setProperty("--control-value", slider.value || "0");
   }
 
+  // False when the host page has hidden the player or one of its ancestors.
+  _isRendered() {
+    return this.checkVisibility?.({ visibilityProperty: true }) !== false;
+  }
+
+  // Runs an update that may hide the Catch up or Jump button, then moves focus
+  // somewhere visible if the focused one went away.
+  _keepingFocus(update) {
+    const focused = this.shadowRoot.activeElement;
+    update();
+    const { "catchup-btn": catchUp, "jump-btn": jump, blackout, terminal } = this._els;
+    if ((focused !== catchUp && focused !== jump) || !focused.hidden) return;
+    const next = !catchUp.hidden ? catchUp : !blackout.hidden ? blackout : terminal;
+    next.focus({ preventScroll: true });
+  }
+
   _shouldHandleShortcut(e) {
-    if (!e.altKey || e.ctrlKey || e.metaKey) return false;
+    if (!e.altKey || e.ctrlKey || e.metaKey || !this._isRendered()) return false;
+    if (isTextEntry(e.composedPath?.()[0] ?? e.target)) return false;
     const allPlayers = typeof document !== "undefined" ? document.querySelectorAll("mudcast-player") : [];
     if (allPlayers.length > 1) {
       const active = document.activeElement;
@@ -1988,9 +2617,7 @@ export class MUDcastPlayer extends BaseHTMLElement {
     const normalized = mode === "all" || mode === "highlights" ? mode : "off";
     this._speechMode = normalized;
     this._els["speech-mode"].value = normalized;
-    if (normalized === "off") {
-      this._clearPolite();
-    }
+    this._clearPolite();
     if (persist) {
       writeStorage(STORAGE_SPEECH_MODE_KEY, normalized);
       const label =
@@ -2008,9 +2635,13 @@ export class MUDcastPlayer extends BaseHTMLElement {
     this._fontSize = clamped;
     this._els.terminal.style.setProperty("--_term-font-size", `${clamped}px`);
     this._els["font-size-val"].textContent = `${clamped}px`;
-    this._els["font-dec"].disabled = clamped <= MIN_FONT_SIZE;
-    this._els["font-inc"].disabled = clamped >= MAX_FONT_SIZE;
+    // Not `disabled`: that would drop focus from the button that was just pressed.
+    this._els["font-dec"].setAttribute("aria-disabled", String(clamped <= MIN_FONT_SIZE));
+    this._els["font-inc"].setAttribute("aria-disabled", String(clamped >= MAX_FONT_SIZE));
     if (persist) {
+      const limit = clamped <= MIN_FONT_SIZE ? ", smallest" : clamped >= MAX_FONT_SIZE ? ", largest" : "";
+      this._announceAssertive(`Font size ${clamped} pixels${limit}`);
+      this._maybeScrollBottom();
       writeStorage(STORAGE_FONT_SIZE_KEY, clamped);
     }
   }
@@ -2018,17 +2649,129 @@ export class MUDcastPlayer extends BaseHTMLElement {
   _applyLineSpacing(mode, persist = true) {
     const normalized = mode === "relaxed" ? "relaxed" : "compact";
     this._lineSpacing = normalized;
-    this._els.terminal.style.setProperty("--_term-line-height", normalized === "relaxed" ? "1.75" : "1.4");
+    this._els.terminal.style.setProperty("--_term-line-height", normalized === "relaxed" ? "1.75" : "1.48");
     const isRelaxed = normalized === "relaxed";
     this._els["spacing-btn"].setAttribute("aria-pressed", String(isRelaxed));
     this._els["spacing-btn"].textContent = isRelaxed ? "Spacing: Relaxed" : "Spacing: Compact";
     if (persist) {
+      this._maybeScrollBottom();
       writeStorage(STORAGE_LINE_SPACING_KEY, normalized);
     }
   }
 
+  /**
+   * A modal dialog makes everything outside it inert, live regions included, so
+   * the reply and safety regions move into whichever dialog is on top. Watching
+   * the `open` attribute covers every way a dialog opens or closes.
+   */
+  _trackDialogsForSpeech() {
+    const home = this._els["sr-polite"].parentNode;
+    const observer = new MutationObserver((records) => {
+      for (const { target } of records) {
+        this._openDialogs = this._openDialogs.filter((d) => d !== target);
+        if (target.open) this._openDialogs.push(target);
+      }
+      const host = this._openDialogs.at(-1) ?? home;
+      for (const name of ["sr-assertive", "sr-safety"]) {
+        const region = this._els[name];
+        if (region.parentNode === host) continue;
+        region.textContent = ""; // already spoken; moving it must not repeat it
+        host.appendChild(region);
+      }
+      // Narration stays outside, unheard, so nothing may queue up behind a dialog.
+      if (this._openDialogs.length > 0) this._clearPolite();
+    });
+    for (const name of ["reading-dialog", "keys-dialog", "clip-dialog"]) {
+      observer.observe(this._els[name], { attributes: true, attributeFilter: ["open"] });
+    }
+  }
+
   _clearPolite() {
+    this._clearSpeechQueue();
     this._els["sr-polite"].textContent = "";
+  }
+
+  _clearSpeechQueue() {
+    clearTimeout(this._speechTimer);
+    clearTimeout(this._promptTimer);
+    this._speechTimer = null;
+    this._promptTimer = null;
+    this._speechQueue.clear();
+    this._speechSkipped = 0;
+  }
+
+  /** Queues one "All lines" entry. Repeats are counted; the oldest give way when full. */
+  _queueSpeech(text) {
+    if (this._speechMode !== "all" || this._paused || this._mask === "blackout") return;
+    if (this._openDialogs.length > 0) return;
+    const clean = stripAnsi(text).replace(/\s+/g, " ").trim();
+    if (!clean) return;
+    const queue = this._speechQueue;
+    const times = (queue.get(clean) ?? 0) + 1;
+    queue.delete(clean); // re-adding moves it to the newest position
+    queue.set(clean, times);
+    if (queue.size > MAX_SPEECH_LINES) {
+      const [oldest, dropped] = queue.entries().next().value;
+      queue.delete(oldest);
+      this._speechSkipped += dropped;
+    }
+  }
+
+  /** Speaks the queue now, unless the previous batch is still being read. */
+  _pumpSpeech() {
+    if (this._speechTimer === null) this._flushSpeech();
+  }
+
+  _flushSpeech() {
+    if (this._speechQueue.size === 0) return;
+    const lines = [];
+    const skipped = this._speechSkipped;
+    if (skipped > 0) lines.push(`${skipped} line${skipped === 1 ? "" : "s"} skipped.`);
+    for (const [line, times] of this._speechQueue) {
+      lines.push(times > 1 ? `${line.replace(/\.$/, "")}, ${times} times` : line);
+    }
+    this._speechQueue.clear();
+    this._speechSkipped = 0;
+    this._announcePolite(...lines);
+    const readingMs = lines.join(" ").length * SPEECH_MS_PER_CHAR;
+    clearTimeout(this._speechTimer);
+    this._speechTimer = setTimeout(() => {
+      this._speechTimer = null;
+      this._flushSpeech();
+    }, Math.min(SPEECH_MAX_GAP_MS, Math.max(SPEECH_MIN_GAP_MS, readingMs)));
+  }
+
+  /** Text of a transcript line, minus any part already spoken as an idle prompt. */
+  _unspokenText(line) {
+    const text = line.textContent;
+    const spoken = this._spokenPrompt?.el === line ? this._spokenPrompt.text : "";
+    return text.startsWith(spoken) ? text.slice(spoken.length) : text;
+  }
+
+  /** Queues the unfinished last line, typically a prompt that ends without a newline. */
+  _queuePrompt() {
+    clearTimeout(this._promptTimer);
+    this._promptTimer = null;
+    const line = this._els.terminal.lastElementChild;
+    if (line?.dataset.incomplete !== "true") return;
+    this._queueSpeech(this._unspokenText(line));
+    this._spokenPrompt = { el: line, text: line.textContent };
+  }
+
+  /** The stream is over: say what is left now, so nothing speaks after the ending. */
+  _finishSpeech() {
+    this._queuePrompt();
+    this._flushSpeech();
+  }
+
+  /** Says once that a replay finished: after the last narrated lines, or as a reply when none are read. */
+  _announceReplayEnd() {
+    const { currentIndex, frames } = this._replayer ?? {};
+    if (this._replayEndSpoken || !frames || currentIndex < frames.length) return;
+    this._replayEndSpoken = true;
+    const narrating = this._speechMode !== "off" && this._mask !== "blackout" && this._openDialogs.length === 0;
+    if (narrating) this._announcePolite("Replay ended.");
+    else this._announceAssertive("Replay ended.");
   }
 
   /**
@@ -2060,14 +2803,16 @@ export class MUDcastPlayer extends BaseHTMLElement {
     if (region) region.textContent = "";
   }
 
-  _announcePolite(text) {
+  _announcePolite(...texts) {
     if (this._paused || this._speechMode === "off" || this._mask === "blackout") return;
-    const clean = stripAnsi(text).replace(/\s+/g, " ").trim();
-    if (!clean) return;
     const region = this._els["sr-polite"];
-    const node = document.createElement("div");
-    node.textContent = clean;
-    region.appendChild(node);
+    for (const text of texts) {
+      const clean = stripAnsi(text).replace(/\s+/g, " ").trim();
+      if (!clean) continue;
+      const node = document.createElement("div");
+      node.textContent = clean;
+      region.appendChild(node);
+    }
     while (region.childElementCount > MAX_SR_NODES && region.firstElementChild) {
       region.firstElementChild.remove();
     }
@@ -2102,7 +2847,9 @@ export class MUDcastPlayer extends BaseHTMLElement {
       this._announceAssertive("Stream is currently blacked out.");
       return;
     }
-    this._announceAssertive(formatVitalsSpeech(this._gmcp));
+    const combat = this._visibleCombat();
+    const vitals = formatVitalsSpeech(this._gmcp);
+    this._announceAssertive(combat ? `${vitals} ${this._combatSpeech(combat, true)}` : vitals);
   }
 
   _speakRoom() {
@@ -2120,11 +2867,15 @@ export class MUDcastPlayer extends BaseHTMLElement {
     this._pausedBuffer = [];
     this._pausedUnreadLines = 0;
     this._els["pause-btn"].setAttribute("aria-pressed", "false");
-    this._els["pause-btn"].textContent = "Pause Feed";
+    this._els["pause-btn"].textContent = "Pause";
     this._els["catchup-btn"].hidden = true;
   }
 
   _updateCatchUpButton() {
+    this._keepingFocus(() => this._renderCatchUpButton());
+  }
+
+  _renderCatchUpButton() {
     const btn = this._els["catchup-btn"];
     if (!this._paused || this._mode !== "live") {
       btn.hidden = true;
@@ -2138,20 +2889,38 @@ export class MUDcastPlayer extends BaseHTMLElement {
     this._els["jump-btn"].hidden = true;
   }
 
+  _words() {
+    return this._synthetic ? DEMO_WORDS : LIVE_WORDS;
+  }
+
+  /** Names the controls for this load. For a real broadcast these are the template's own words. */
+  _applyWords() {
+    const words = this._words();
+    this._els.terminal.setAttribute("aria-label", words.terminal);
+    this._els["jump-btn"].textContent = words.jump;
+    this._els["dvr-live-btn"].setAttribute("aria-label", words.edgeName);
+    this._els["dvr-scrubber"].setAttribute("aria-label", words.timeline);
+    this._els["pause-help"].textContent = words.pauseHelp;
+    this._els["catchup-help"].textContent = words.catchupHelp;
+    this._els["dvr-bar"].toggleAttribute("data-synthetic", this._synthetic);
+  }
+
   _togglePause() {
     if (this._mode === "replay" && this._replayer) {
       if (this._replayer.playing) {
         this._replayer.pause();
         this._els["replay-toggle"].textContent = "Play";
         this._els["pause-btn"].setAttribute("aria-pressed", "true");
-        this._els["pause-btn"].textContent = "Resume Feed";
+        this._els["pause-btn"].textContent = "Resume";
         this._announceAssertive("Replay paused");
       } else {
+        const { currentIndex, frames } = this._replayer;
+        const fromStart = currentIndex === 0 || currentIndex >= frames.length;
         this._replayer.play();
         this._els["replay-toggle"].textContent = "Pause";
         this._els["pause-btn"].setAttribute("aria-pressed", "false");
-        this._els["pause-btn"].textContent = "Pause Feed";
-        this._announceAssertive("Replay resumed");
+        this._els["pause-btn"].textContent = "Pause";
+        this._announceAssertive(fromStart ? "Replay playing from the start" : "Replay resumed");
       }
       return;
     }
@@ -2163,10 +2932,10 @@ export class MUDcastPlayer extends BaseHTMLElement {
       this._pausedBuffer = [];
       this._pausedUnreadLines = 0;
       this._els["pause-btn"].setAttribute("aria-pressed", "true");
-      this._els["pause-btn"].textContent = "Resume Feed";
+      this._els["pause-btn"].textContent = "Catch up";
       this._clearPolite();
       this._updateCatchUpButton();
-      this._announceAssertive("Live feed paused");
+      this._announceAssertive(this._words().paused);
     }
   }
 
@@ -2184,14 +2953,19 @@ export class MUDcastPlayer extends BaseHTMLElement {
   }
 
   _catchUp() {
+    this._keepingFocus(() => this._resumeAtLiveEdge());
+  }
+
+  _resumeAtLiveEdge() {
     if (this._mode === "live" && !this._dvrPinned) {
       this._goLive(true);
       return;
     }
     const wasPaused = this._paused;
+    const missed = this._pausedUnreadLines;
     this._paused = false;
     this._els["pause-btn"].setAttribute("aria-pressed", "false");
-    this._els["pause-btn"].textContent = "Pause Feed";
+    this._els["pause-btn"].textContent = "Pause";
     this._els["catchup-btn"].hidden = true;
     if (wasPaused && this._pausedBuffer.length > 0) {
       this._flushPausedBuffer();
@@ -2200,7 +2974,8 @@ export class MUDcastPlayer extends BaseHTMLElement {
     this._els.terminal.scrollTop = this._els.terminal.scrollHeight;
     this._els["jump-btn"].hidden = true;
     if (wasPaused) {
-      this._announceAssertive("Resumed live feed");
+      const count = missed === 0 ? "No new lines" : `${missed} new line${missed === 1 ? "" : "s"}`;
+      this._announceAssertive(`${this._words().resumed} ${count} while paused.`);
     }
   }
 
@@ -2219,13 +2994,7 @@ export class MUDcastPlayer extends BaseHTMLElement {
         this._termLineCount += 1;
       } else {
         const raw = String(item.text ?? "");
-        const div = document.createElement("div");
-        div.className = "term-line";
-        div.innerHTML = ansiToHtml(raw.replace(/\r?\n$/, ""));
-        if (i === sliced.length - 1 && !raw.endsWith("\n")) {
-          div.dataset.incomplete = "true";
-        }
-        frag.appendChild(div);
+        frag.appendChild(this._buildLine(raw, i < sliced.length - 1 || raw.endsWith("\n")));
         this._termLineCount += 1;
       }
     }
@@ -2245,20 +3014,20 @@ export class MUDcastPlayer extends BaseHTMLElement {
     const liveBtn = this._els["dvr-live-btn"];
     const liveLabel = this._els["dvr-live-label"];
     const offsetEl = this._els["dvr-offset"];
+    const words = this._words();
 
     if (this._dvrPinned || value >= total) {
       liveBtn.dataset.live = "true";
-      liveLabel.textContent = "LIVE";
-      offsetEl.textContent = "LIVE";
-      scrubber.setAttribute("aria-valuetext", "Live edge");
+      liveLabel.textContent = words.edge;
+      offsetEl.textContent = words.edge;
+      this._setSliderText(scrubber, words.edgeValue);
     } else {
       const offsetMs = this._dvr.offsetMsAt(value);
       const label = offsetMs >= 1000 ? formatRelativeOffset(offsetMs) : "DVR";
       liveBtn.dataset.live = "false";
-      liveLabel.textContent = "Go Live";
+      liveLabel.textContent = words.toEdge;
       offsetEl.textContent = label;
-      const sec = Math.max(1, Math.floor(offsetMs / 1000));
-      scrubber.setAttribute("aria-valuetext", `${sec} second${sec === 1 ? "" : "s"} behind live`);
+      this._setSliderText(scrubber, `${formatSpokenDuration(Math.max(1000, offsetMs))} ${words.behind}`, { hold: true });
     }
   }
 
@@ -2320,18 +3089,20 @@ export class MUDcastPlayer extends BaseHTMLElement {
     this._pausedBuffer = [];
     this._pausedUnreadLines = 0;
     this._els["pause-btn"].setAttribute("aria-pressed", "false");
-    this._els["pause-btn"].textContent = "Pause Feed";
+    this._els["pause-btn"].textContent = "Pause";
     this._els["catchup-btn"].hidden = true;
     this._autoScroll = true;
     this._els.terminal.scrollTop = this._els.terminal.scrollHeight;
     this._els["jump-btn"].hidden = true;
     this._updateDvrUi();
     if (announce && wasScrubbed) {
-      this._announceAssertive("Returned to live edge");
+      this._announceAssertive(this._words().returned);
     }
   }
 
-  _setClipFeedback(message, { isError = false, linkHref = "", linkLabel = "" } = {}) {
+  // `announce: false` is for a notice that is being spoken another way (the
+  // blackout entry folds the withdrawn clip into its own safety announcement).
+  _setClipFeedback(message, { isError = false, linkHref = "", linkLabel = "", announce = true } = {}) {
     const el = this._els["clip-feedback"];
     if (!el) return;
     if (this._clipFeedbackTimer !== null) {
@@ -2357,26 +3128,226 @@ export class MUDcastPlayer extends BaseHTMLElement {
       el.appendChild(a);
     }
     el.hidden = false;
+    // Spoken through the reply region: it is always rendered, and it moves into an open dialog.
+    if (announce) this._announceAssertive(el.textContent);
+    if (safeLink) return; // keep the link until the next message or stream
     this._clipFeedbackTimer = setTimeout(() => {
       this._clipFeedbackTimer = null;
       el.hidden = true;
     }, 8000);
   }
 
-  // Consent gate: disclose time range, public visibility, and deletion terms
+  // ---- Clip consent ----
+  // Saving publishes a window of a stream to the hub, so it happens only from
+  // an explicit confirmation of facts the user has just reviewed. Everything
+  // the request needs is captured when the dialog opens and bound to the watch
+  // context (generation, stream, hub); any change to that context withdraws
+  // the consent and aborts a save already in flight.
+
+  _clipBase(rawUrl) {
+    const safe = safeHttpUrl(rawUrl);
+    return safe ? safe.replace(/\/+$/, "") : "";
+  }
+
+  _clipAllowed() {
+    return !this.hasAttribute("external-clip-controls") && this._meta?.retention?.allow_clips === true;
+  }
+
+  // A host that supplies its own clip controls also supplies the replay file
+  // picker, and the player's own Save and Download go away. A consent under
+  // review goes with them (through _updateClipLink) instead of being left to
+  // fail silently on Confirm.
+  _applyExternalClipControls() {
+    this._els["load-file-btn"].hidden = this.hasAttribute("external-clip-controls");
+    this._updateClipLink();
+  }
+
+  _clipDialogOpen() {
+    const dialog = this._els["clip-dialog"];
+    return typeof dialog.open === "boolean" ? dialog.open : dialog.hasAttribute("open");
+  }
+
+  _hideClipDialog({ resumeFocus = false } = {}) {
+    const dialog = this._els["clip-dialog"];
+    if (!this._clipDialogOpen()) return;
+    if (typeof dialog.close === "function") {
+      dialog.close();
+    } else {
+      dialog.removeAttribute("open");
+    }
+    // Browsers dispatch the dialog's "close" event on a frame, so focus is
+    // settled now; the close handler's deferred pass only rescues focus if
+    // the browser's own close steps strand it afterwards.
+    this._clipFocusAfterClose({ resumeFocus });
+  }
+
+  // `reason`: "user" (Cancel/Escape), "stream-changed", "stream-reset" (a new
+  // InitSnapshot), "blackout", "unavailable" (clips no longer allowed), or
+  // "host-controls" (the host set external-clip-controls). `stage` is
+  // "consent" (nothing was sent) or "request" (a sent save was aborted; its
+  // `outcome` is then "unknown", since the hub may already have stored it).
+  _emitClipSaveCancelled(streamId, reason, stage, outcome = "none") {
+    this.dispatchEvent(
+      new CustomEvent("clip-save-cancelled", { detail: { stream_id: streamId, reason, stage, outcome } })
+    );
+  }
+
+  // Focus after the dialog closes. Focus stranded inside the closed dialog or
+  // dropped onto the document goes to the Save control when it can take it,
+  // otherwise to the terminal (to the blackout notice while blacked out).
+  // A confirmed save disables Save, so focus parks on the terminal for its
+  // duration and is handed back when it ends. `deferred` is the pass driven
+  // by the browser's "close" event, a frame later: by then the user or a
+  // blackout may have moved focus somewhere legitimate, so that pass only
+  // rescues stranded focus and never relocates it.
+  _clipFocusAfterClose({ resumeFocus = false, deferred = false } = {}) {
+    if (!this.isConnected) return;
+    const dialog = this._els["clip-dialog"];
+    const btn = this._els["save-clip-btn"];
+    const active = this.shadowRoot.activeElement;
+    const docActive = typeof document !== "undefined" ? document.activeElement : null;
+    // Focus still inside the closed dialog, or dropped onto the document.
+    const stranded =
+      dialog.contains(active) ||
+      (active === null && (!docActive || docActive === document.body || docActive === document.documentElement));
+    const saveAvailable = !btn.hidden && !btn.disabled;
+    // A confirmed save is about to disable Save: park on the terminal for its duration.
+    if (resumeFocus) {
+      this._clipFocusParked = true;
+      this._els.terminal.focus({ preventScroll: true });
+      return;
+    }
+    if (stranded) {
+      if (this._mask === "blackout") {
+        this._blackoutFocusStolen = true;
+        this._els.blackout.focus({ preventScroll: true });
+      } else if (saveAvailable) {
+        btn.focus({ preventScroll: true });
+      } else {
+        if (this._clipSave) this._clipFocusParked = true;
+        this._els.terminal.focus({ preventScroll: true });
+      }
+      return;
+    }
+    // Focus is somewhere legitimate. Only the immediate close moves it to the
+    // Save control; the deferred pass never relocates it.
+    if (!deferred && saveAvailable) btn.focus({ preventScroll: true });
+  }
+
+  // Cancel button and Escape: the user withdraws; nothing is or was sent.
+  _closeClipDialog() {
+    const consent = this._clipConsent;
+    this._clipConsent = null;
+    this._hideClipDialog();
+    if (consent) this._emitClipSaveCancelled(consent.streamId, "user", "consent");
+  }
+
+  // Withdraws a pending consent and aborts an in-flight save. Returns a
+  // summary for the caller's status message, or null when nothing was pending.
+  // The hub may already have stored an aborted save; the client cannot know,
+  // so the outcome is reported as unknown rather than assumed.
+  _cancelClipSave(reason) {
+    const consent = this._clipConsent;
+    const request = this._clipSave;
+    this._clipConsent = null;
+    if (consent) this._hideClipDialog();
+    if (request) {
+      this._clipSave = null;
+      this._savingClip = false;
+      this._els["save-clip-btn"].textContent = "Save Clip";
+      request.controller?.abort();
+      // The aborted request's own cleanup is skipped, so restore the control here
+      // and forget the focus it was going to hand back.
+      this._clipFocusParked = false;
+      this._updateClipLink();
+    }
+    if (!consent && !request) return null;
+    // Everything reviewed or sent before a withdrawal is spent: a consent
+    // object retained past it (reconnect, panic, blackout, a host change) no
+    // longer validates against the generation, whatever else is unchanged.
+    this._liveGeneration++;
+    if (consent) this._emitClipSaveCancelled(consent.streamId, reason, "consent");
+    if (request) this._emitClipSaveCancelled(request.streamId, reason, "request", "unknown");
+    return { reason, interrupted: Boolean(request) };
+  }
+
+  _clipCancelNotice({ reason, interrupted }) {
+    const cause =
+      reason === "blackout"
+        ? "the stream blacked out"
+        : reason === "stream-reset"
+          ? "the stream reconnected"
+          : reason === "unavailable"
+            ? "clips are no longer allowed for this stream"
+            : reason === "host-controls"
+              ? "this page took over the clip controls"
+              : "the stream changed";
+    return interrupted
+      ? `Clip save interrupted: ${cause} before the hub answered. Check the clip list to see whether it was saved.`
+      : `Clip not saved: ${cause}. Review the clip again before saving.`;
+  }
+
+  _clipConsentValid(consent) {
+    return Boolean(
+      consent &&
+        consent.generation === this._liveGeneration &&
+        this._mode === "live" &&
+        this._mask !== "blackout" &&
+        this._activeStreamId === consent.streamId &&
+        this._clipBase(this._activeHubUrl) === consent.hubUrl &&
+        this._clipAllowed()
+    );
+  }
+
+  // Consent gate: disclose the stream, where the clip is stored, what the hub
+  // publishes, the buffer shown here, public visibility, and deletion terms
   // before anything is published to the hub.
   _saveClip() {
-    if (this._savingClip || this._mode !== "live" || !this._activeStreamId) return;
-    if (!safeHttpUrl(this._activeHubUrl)) return;
-    this._els["clip-fact-stream"].textContent = this._els.title.textContent || "Untitled Broadcast";
-    this._els["clip-fact-range"].textContent = this._clipRangeLabel();
+    if (this._clipConsent || this._savingClip || this._mode !== "live" || !this._activeStreamId) return;
+    // The hub refuses clips during a blackout; do not ask for consent it cannot honour.
+    if (this._mask === "blackout") {
+      this._setClipFeedback("Clips cannot be saved during a blackout.", { isError: true });
+      return;
+    }
+    if (!this._clipAllowed()) return;
+    const hubUrl = this._clipBase(this._activeHubUrl);
+    if (!hubUrl) return;
+    const consent = {
+      generation: this._liveGeneration,
+      streamId: this._activeStreamId,
+      hubUrl,
+      hubHost: clipHostLabel(hubUrl),
+      // Which window the hub cuts is the broadcaster's and the hub operator's
+      // choice, not the player's: full retention or a recent window.
+      allowVod: this._meta?.retention?.allow_vod === true,
+      title: this._meta?.title || "",
+      streamLabel: this._els.title.textContent || "Untitled Broadcast",
+      rangeLabel: this._clipRangeLabel(),
+      // Bound to the consent: the visibility disclosed is the stream's at the
+      // moment of review, whatever the host does to the player afterwards.
+      // Anything but an explicit unlisted is public (an older hub names none).
+      visibility: this._visibility === "unlisted" ? "unlisted" : "public",
+    };
+    this._clipConsent = consent;
+    this._renderClipFacts(consent);
     const dialog = this._els["clip-dialog"];
     if (typeof dialog.showModal === "function") {
       dialog.showModal();
     } else {
       dialog.setAttribute("open", "");
     }
-    this.dispatchEvent(new CustomEvent("clip-consent-requested"));
+    this.dispatchEvent(new CustomEvent("clip-consent-requested", { detail: { stream_id: consent.streamId } }));
+  }
+
+  // The facts shown for review come from the consent object alone, so a host
+  // changing the player under the open dialog cannot alter what was disclosed.
+  _renderClipFacts(consent) {
+    this._els["clip-fact-stream"].textContent = consent.streamLabel;
+    this._els["clip-fact-host"].textContent =
+      `${consent.hubHost} — the hub operator stores the clip and handles removal; contact them to delete it.`;
+    this._els["clip-fact-window"].textContent = clipWindowRule(consent.allowVod);
+    this._els["clip-fact-range"].textContent = consent.rangeLabel;
+    this._els["clip-fact-visibility"].textContent = clipVisibilityRule(consent.visibility);
   }
 
   _clipRangeLabel() {
@@ -2387,36 +3358,39 @@ export class MUDcastPlayer extends BaseHTMLElement {
     return formatClipTimeRange(range.startMs, range.endMs);
   }
 
-  async _performClipSave() {
-    if (this._savingClip || this._mode !== "live" || !this._activeStreamId) return;
-    const safeBase = safeHttpUrl(this._activeHubUrl);
-    if (!safeBase) return;
+  async _performClipSave(consent = null) {
+    // No consent, or one withdrawn since (the withdrawal already told the host
+    // and the user): nothing is sent.
+    if (!consent || this._savingClip || !this._clipConsentValid(consent)) return;
     const btn = this._els["save-clip-btn"];
+    // Bound to the reviewed consent, not to the player's current stream.
+    const request = {
+      streamId: consent.streamId,
+      controller: typeof AbortController === "function" ? new AbortController() : null,
+    };
+    this._clipSave = request;
     this._savingClip = true;
     btn.disabled = true;
     btn.textContent = "Saving…";
     try {
-      const base = safeBase.replace(/\/+$/, "");
-      const resp = await fetch(`${base}/v1/streams/${encodeURIComponent(this._activeStreamId)}/clips`, {
+      const resp = await fetch(`${consent.hubUrl}/v1/streams/${encodeURIComponent(consent.streamId)}/clips`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ title: this._meta?.title || "" }),
+        body: JSON.stringify({ title: consent.title }),
+        signal: request.controller?.signal,
       });
       const data = await resp.json().catch(() => ({}));
+      // The watch context changed while the hub answered. Nothing below may
+      // land on whatever is on screen now: no feedback, link, clipboard write
+      // or event, and no reset of a newer save's state in finally either.
+      if (this._clipSave !== request) return;
       if (!resp.ok) {
         this._setClipFeedback(data.message || "Could not save clip.", { isError: true });
         return;
       }
-      let absUrl = "";
-      if (data.clip_url) {
-        try {
-          absUrl = safeHttpUrl(new URL(data.clip_url, base).href) || "";
-        } catch {
-          absUrl = "";
-        }
-      } else if (data.clip_id) {
-        absUrl = safeHttpUrl(`${base}/clip/${encodeURIComponent(data.clip_id)}`) || "";
-      }
+      // Bound to the consented hub (see clipLinkFor): a clip_url that points
+      // elsewhere never becomes the link, the clipboard write or the event.
+      const absUrl = clipLinkFor(data, consent.hubUrl);
 
       let copied = false;
       if (absUrl && typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
@@ -2426,26 +3400,53 @@ export class MUDcastPlayer extends BaseHTMLElement {
         } catch {
           copied = false;
         }
+        // Clipboard writes are async too: the context can still change here.
+        if (this._clipSave !== request) return;
       }
 
+      // The hub's record says what was actually published; say so, since the
+      // window it cut is its own and may differ from the buffer shown here.
+      const saved = clipSavedLabel(data);
       if (copied) {
-        this._setClipFeedback("Clip saved — link copied! ", { linkHref: absUrl, linkLabel: "Open" });
+        this._setClipFeedback(`${saved} — link copied! `, { linkHref: absUrl, linkLabel: "Open" });
       } else if (absUrl) {
-        this._setClipFeedback("Clip saved: ", { linkHref: absUrl, linkLabel: "Open clip" });
+        this._setClipFeedback(`${saved}: `, { linkHref: absUrl, linkLabel: "Open clip" });
       } else {
-        this._setClipFeedback("Clip saved!");
+        this._setClipFeedback(`${saved}!`);
       }
-      this.dispatchEvent(new CustomEvent("clip-saved", { detail: { ...data, abs_clip_url: absUrl } }));
+      this.dispatchEvent(
+        new CustomEvent("clip-saved", { detail: { ...data, abs_clip_url: absUrl, stream_id: consent.streamId } })
+      );
     } catch {
+      if (this._clipSave !== request) return;
       this._setClipFeedback("Network error saving clip.", { isError: true });
     } finally {
-      this._savingClip = false;
-      btn.textContent = "Save Clip";
-      this._updateClipLink();
+      if (this._clipSave === request) {
+        this._clipSave = null;
+        this._savingClip = false;
+        btn.textContent = "Save Clip";
+        this._updateClipLink();
+        // Hand focus back to the invoking control, unless the user moved on.
+        if (this._clipFocusParked) {
+          this._clipFocusParked = false;
+          if (this.shadowRoot.activeElement === this._els.terminal && !btn.hidden && !btn.disabled) {
+            btn.focus({ preventScroll: true });
+          }
+        }
+      }
     }
   }
 
   disconnect() {
+    // A torn-down context authorises nothing: withdraw any clip consent and
+    // stop a save still waiting on the hub.
+    this._cancelClipSave("stream-changed");
+    this._liveGeneration++;
+    if (this._healthTimer !== null) {
+      clearInterval(this._healthTimer);
+      this._healthTimer = null;
+    }
+    this._combat = null;
     if (this._client) {
       this._client.disconnect();
       this._client = null;
@@ -2454,17 +3455,28 @@ export class MUDcastPlayer extends BaseHTMLElement {
       this._replayer.pause();
       this._replayer = null;
     }
+    this._clearPolite();
+    this._clearAssertive();
+    this._clearSafety();
   }
 
-  loadStream(streamId, hubUrl = this.hubUrl) {
+  /**
+   * `synthetic` is for a host page playing its own scripted frames: the player then
+   * says "Demo", never "Live", on screen and in speech. It belongs to this load only,
+   * so the next broadcast is live again, and nothing a hub sends can set it.
+   */
+  loadStream(streamId, hubUrl = this.hubUrl, { synthetic = false } = {}) {
     if (!streamId) return;
+    const withdrawn = this._cancelClipSave("stream-changed");
     this.disconnect();
     this._mode = "live";
+    this._synthetic = synthetic === true;
+    this._applyWords();
     this._activeStreamId = streamId;
     this._activeHubUrl = hubUrl || window.location.origin;
     this._els["replay-bar"].hidden = true;
     this._els["dvr-bar"].hidden = false;
-    this._els.viewers.hidden = false;
+    this._els.viewers.hidden = this._synthetic; // a script has no audience to count
     this._els["pause-btn"].hidden = false;
 
     if (this.getAttribute("stream-id") !== streamId) {
@@ -2474,20 +3486,25 @@ export class MUDcastPlayer extends BaseHTMLElement {
     this._meta = null;
     this._mask = "none";
     this._effectiveDelaySec = null;
+    this._visibility = "public";
     this._gmcp = {};
     this._agentTrace = [];
-    this._lastAnnouncedRoomKey = "";
+    this._lastAnnouncedRoom = null;
+    this._lastActivityAt = null;
+    this._watchingSince = null;
     this._dvr = new LiveDvrBuffer({ maxFrames: MAX_DVR_FRAMES, maxLines: MAX_LINES });
     this._dvrPinned = true;
     this._dvrIndex = 0;
     this._liveState = "connecting";
     this._setClipFeedback("");
+    if (withdrawn) this._setClipFeedback(this._clipCancelNotice(withdrawn));
     this._resetPauseState();
     this._clearPolite();
     this._clearTerminal();
-    this._showTerminalMessage(`Connecting to stream "${streamId}"…`);
+    const connecting = this._synthetic ? "Starting the demo…" : `Connecting to stream "${streamId}"…`;
+    this._showTerminalMessage(connecting);
     this._updateStatus("connecting", "Connecting");
-    this._announceSafety(`Connecting to stream "${streamId}"…`);
+    this._announceSafety(connecting);
     this._updateBlackout();
     this._updateDvrUi();
     this._renderVitals();
@@ -2500,9 +3517,14 @@ export class MUDcastPlayer extends BaseHTMLElement {
 
     client.addEventListener("init", (e) => {
       const init = e.detail;
+      // A new InitSnapshot replaces the reviewed buffer (reconnect, or a
+      // snapshot the host replays): the disclosed range is no longer truthful.
+      const withdrawn = this._cancelClipSave("stream-reset");
       this._meta = init.meta || null;
       this._mask = init.mask || "none";
       this._effectiveDelaySec = typeof init.effective_delay_sec === "number" ? init.effective_delay_sec : null;
+      // Hub-bound publication visibility (public | unlisted). Absent on an older hub means public.
+      this._visibility = init.visibility === "unlisted" ? "unlisted" : "public";
       this._gmcp = { ...(init.gmcp_latest || {}) };
       if (this._mask === "map" || this._mask === "blackout") {
         delete this._gmcp["Room.Info"];
@@ -2512,6 +3534,9 @@ export class MUDcastPlayer extends BaseHTMLElement {
           ? []
           : [...init.recent_agent].reverse();
       this._dvr.reset(init, Date.now());
+      this._combat = null;
+      this._lastActivityAt = null;
+      this._watchingSince = Date.now();
       this._dvrPinned = true;
       this._dvrIndex = 0;
       this._liveState = init.state || "live";
@@ -2525,6 +3550,8 @@ export class MUDcastPlayer extends BaseHTMLElement {
       this._updateClipLink();
       this._updateDvrUi();
       this._updateStatus(this._liveState, this._liveState);
+      this._renderHealth();
+      if (withdrawn) this._setClipFeedback(this._clipCancelNotice(withdrawn));
     });
 
     client.addEventListener("output", (e) => {
@@ -2533,15 +3560,23 @@ export class MUDcastPlayer extends BaseHTMLElement {
       if (this._dvrPinned) {
         this._appendOutput(e.detail.text);
       }
+      this._noteActivity();
       this._updateDvrUi();
     });
 
     client.addEventListener("gmcp", (e) => {
       const frame = e.detail.frame || { code: "g", data: { pkg: e.detail.pkg, data: e.detail.data } };
       this._dvr.push(frame, Date.now());
+      this._noteActivity();
+      if (e.detail.pkg === "Char.Combat") {
+        this._combat = client.mask === "none" ? parseCombat(e.detail.data) : null;
+        this._maybeAnnounceCombat(e.detail.data);
+        this._renderCombat();
+      }
       if (this._dvrPinned) {
         this._gmcp[e.detail.pkg] = e.detail.data;
         if (e.detail.pkg === "Char.Vitals") this._renderVitals();
+        if (e.detail.pkg === "Char.Status") this._renderCharacter();
         if (e.detail.pkg === "Room.Info") {
           this._renderLocation();
           this._maybeAnnounceRoomChange();
@@ -2553,6 +3588,7 @@ export class MUDcastPlayer extends BaseHTMLElement {
     client.addEventListener("agent", (e) => {
       const frame = e.detail.frame || { code: "a", data: e.detail.trace };
       this._dvr.push(frame, Date.now());
+      this._noteActivity();
       if (this._dvrPinned) {
         this._agentTrace.unshift(e.detail.trace);
         if (this._agentTrace.length > 50) this._agentTrace.length = 50;
@@ -2576,8 +3612,9 @@ export class MUDcastPlayer extends BaseHTMLElement {
       this._dvrIndex = 0;
       this._mask = "blackout";
       this._gmcp = {};
+      this._combat = null;
       this._agentTrace = [];
-      this._lastAnnouncedRoomKey = "";
+      this._lastAnnouncedRoom = null;
       this._resetPauseState();
       this._clearTerminal();
       this._updateBlackout();
@@ -2595,9 +3632,14 @@ export class MUDcastPlayer extends BaseHTMLElement {
       if (state) {
         this._liveState = state;
       }
-      if (mask === "blackout" && !this._dvrPinned) {
-        // Immediately enforce blackout even if scrubbed backwards so masked content is never shown.
-        this._applyMaskUpdate("blackout");
+      // Any mask, or any non-live state, ends what we know about a fight.
+      if ((mask && mask !== "none") || (state && state !== "live")) {
+        this._combat = null;
+        this._renderCombat();
+      }
+      if ((mask === "blackout" || mask === "map") && !this._dvrPinned) {
+        // Immediately enforce the mask even if scrubbed backwards so masked content is never shown.
+        this._applyMaskUpdate(mask);
       } else if (mask && this._dvrPinned) {
         this._applyMaskUpdate(mask);
       }
@@ -2609,6 +3651,7 @@ export class MUDcastPlayer extends BaseHTMLElement {
         this._updateStatus(state, state);
       }
       this._updateDvrUi();
+      this._renderHealth();
     });
 
     client.addEventListener("viewers", (e) => {
@@ -2617,9 +3660,12 @@ export class MUDcastPlayer extends BaseHTMLElement {
 
     client.addEventListener("ended", (e) => {
       this._liveState = "ended";
+      this._combat = null;
+      this._renderCombat();
       if (this._dvrPinned) {
         this._updateStatus("ended", `Ended (${e.detail.reason || "stopped"})`);
       }
+      this._renderHealth();
     });
 
     client.addEventListener("error", (e) => {
@@ -2630,6 +3676,8 @@ export class MUDcastPlayer extends BaseHTMLElement {
     });
 
     client.connect();
+    this._healthTimer = setInterval(() => this._renderHealth(), HEALTH_TICK_MS);
+    this._renderHealth();
   }
 
   loadReplay(ndjsonText, options = { autoplay: true }) {
@@ -2638,8 +3686,11 @@ export class MUDcastPlayer extends BaseHTMLElement {
 
   loadMcast(ndjsonText, options = { autoplay: true }) {
     const parsed = parseMcast(ndjsonText);
+    const withdrawn = this._cancelClipSave("stream-changed");
     this.disconnect();
     this._mode = "replay";
+    this._synthetic = false;
+    this._applyWords();
     this._activeStreamId = "";
     this.removeAttribute("stream-id");
 
@@ -2648,11 +3699,14 @@ export class MUDcastPlayer extends BaseHTMLElement {
     this._meta = replayer.meta;
     this._mask = "none";
     this._effectiveDelaySec = null;
+    // A clip cut from an unlisted stream says so in its header.
+    this._visibility = replayer.header?.visibility === "unlisted" ? "unlisted" : "public";
     this._gmcp = {};
     this._agentTrace = [];
-    this._lastAnnouncedRoomKey = "";
+    this._lastAnnouncedRoom = null;
     this._dvrPinned = true;
     this._setClipFeedback("");
+    if (withdrawn) this._setClipFeedback(this._clipCancelNotice(withdrawn));
     this._resetPauseState();
     this._clearPolite();
 
@@ -2663,11 +3717,13 @@ export class MUDcastPlayer extends BaseHTMLElement {
     this._els.scrubber.max = String(replayer.frames.length);
     this._els.scrubber.value = "0";
     this._syncSliderVars(this._els.scrubber);
-    this._els["time-label"].textContent = `00:00 / ${formatDuration(replayer.durationMs)}`;
+    this._replayEndSpoken = false;
+    this._sliderTextAt.delete(this._els.scrubber);
+    this._renderReplayTime();
     const autoplay = options.autoplay !== false;
     this._els["replay-toggle"].textContent = autoplay ? "Pause" : "Play";
     this._els["pause-btn"].setAttribute("aria-pressed", String(!autoplay));
-    this._els["pause-btn"].textContent = autoplay ? "Pause Feed" : "Resume Feed";
+    this._els["pause-btn"].textContent = autoplay ? "Pause" : "Resume";
 
     for (const btn of this.shadowRoot.querySelectorAll(".speed-btn")) {
       btn.setAttribute("aria-pressed", String(btn.dataset.speed === "1"));
@@ -2681,9 +3737,13 @@ export class MUDcastPlayer extends BaseHTMLElement {
     this._updateBlackout();
     this._updateClipLink();
     this._updateStatus("replay", "Replay");
+    this._renderHealth();
 
     replayer.addEventListener("init", (e) => {
       const init = e.detail;
+      this._replayEndSpoken = false;
+      this._lastAnnouncedRoom = null;
+      this._combat = null; // seek: wait for the next played frame
       this._mask = init.mask || "none";
       this._gmcp = { ...(init.gmcp_latest || {}) };
       this._agentTrace =
@@ -2703,7 +3763,13 @@ export class MUDcastPlayer extends BaseHTMLElement {
 
     replayer.addEventListener("gmcp", (e) => {
       this._gmcp[e.detail.pkg] = e.detail.data;
+      if (e.detail.pkg === "Char.Combat") {
+        this._combat = replayer.mask === "none" ? parseCombat(e.detail.data) : null;
+        this._maybeAnnounceCombat(e.detail.data);
+        this._renderCombat();
+      }
       if (e.detail.pkg === "Char.Vitals") this._renderVitals();
+      if (e.detail.pkg === "Char.Status") this._renderCharacter();
       if (e.detail.pkg === "Room.Info") {
         this._renderLocation();
         this._maybeAnnounceRoomChange();
@@ -2725,12 +3791,15 @@ export class MUDcastPlayer extends BaseHTMLElement {
       this._clearTerminal();
       this._clearPolite();
       this._gmcp = {};
+      this._combat = null;
       this._agentTrace = [];
-      this._lastAnnouncedRoomKey = "";
+      this._lastAnnouncedRoom = null;
+      this._renderCombat();
     });
 
     replayer.addEventListener("status", (e) => {
       const { state, mask } = e.detail || {};
+      if (mask && mask !== "none") this._combat = null;
       if (mask) {
         this._applyMaskUpdate(mask);
       }
@@ -2738,36 +3807,41 @@ export class MUDcastPlayer extends BaseHTMLElement {
         this._updateStatus("ended", "Replay ended");
         this._els["replay-toggle"].textContent = "Play";
         this._els["pause-btn"].setAttribute("aria-pressed", "true");
-        this._els["pause-btn"].textContent = "Resume Feed";
+        this._els["pause-btn"].textContent = "Resume";
       } else if (state === "paused") {
+        this._clearPolite();
+        this._renderReplayTime(); // may have been held while playing
         this._updateStatus("replay", "Paused");
         this._els["replay-toggle"].textContent = "Play";
         this._els["pause-btn"].setAttribute("aria-pressed", "true");
-        this._els["pause-btn"].textContent = "Resume Feed";
+        this._els["pause-btn"].textContent = "Resume";
       } else if (state === "replay") {
         this._updateStatus("replay", "Replay");
         this._els["replay-toggle"].textContent = "Pause";
         this._els["pause-btn"].setAttribute("aria-pressed", "false");
-        this._els["pause-btn"].textContent = "Pause Feed";
+        this._els["pause-btn"].textContent = "Pause";
       } else if (state === "stopped") {
         this._updateStatus("replay", "Stopped");
         this._els["replay-toggle"].textContent = "Play";
         this._els["pause-btn"].setAttribute("aria-pressed", "true");
-        this._els["pause-btn"].textContent = "Resume Feed";
+        this._els["pause-btn"].textContent = "Resume";
       }
     });
 
     replayer.addEventListener("progress", (e) => {
       this._els.scrubber.value = String(e.detail.index);
       this._syncSliderVars(this._els.scrubber);
-      this._els["time-label"].textContent = `${formatDuration(e.detail.elapsedMs)} / ${formatDuration(e.detail.durationMs)}`;
+      this._renderReplayTime();
     });
 
     replayer.addEventListener("ended", () => {
+      this._finishSpeech();
+      this._announceReplayEnd();
+      this._renderReplayTime();
       this._updateStatus("ended", "Replay ended");
       this._els["replay-toggle"].textContent = "Play";
       this._els["pause-btn"].setAttribute("aria-pressed", "true");
-      this._els["pause-btn"].textContent = "Resume Feed";
+      this._els["pause-btn"].textContent = "Resume";
     });
 
     if (options.autoplay !== false) {
@@ -2784,10 +3858,15 @@ export class MUDcastPlayer extends BaseHTMLElement {
   _applyMaskUpdate(mask) {
     const prevMask = this._mask;
     this._mask = mask;
+    if (mask === "map" && prevMask !== "map") {
+      // A just-requested Alt+R reply can still be waiting on its timer.
+      this._clearAssertive();
+      this._clearPolite();
+    }
     if (mask === "map" || mask === "blackout") {
       delete this._gmcp["Room.Info"];
       this._agentTrace = [];
-      this._lastAnnouncedRoomKey = "";
+      this._lastAnnouncedRoom = null;
     }
     this._updateBlackout();
     this._renderVitals();
@@ -2807,17 +3886,24 @@ export class MUDcastPlayer extends BaseHTMLElement {
     const normalized = mapped === "live" || mapped === "replay" || mapped === "reconnecting" || mapped === "connecting" || mapped === "ended"
       ? mapped
       : "idle";
-    this._els["status-badge"].dataset.state = normalized;
-    this._els["status-text"].textContent = label.charAt(0).toUpperCase() + label.slice(1);
+    const demo = Boolean(this._synthetic) && normalized === "live";
+    const shown = demo ? "Demo" : label;
+    this._els["status-badge"].dataset.state = demo ? "demo" : normalized;
+    this._els["status-text"].textContent = shown.charAt(0).toUpperCase() + shown.slice(1);
     if (this._mode === "live" && normalized !== this._lastStatusState) {
       const prev = this._lastStatusState;
       this._lastStatusState = normalized;
+      if (normalized === "ended") this._finishSpeech();
+      else if (normalized !== "live") this._clearPolite();
       if (normalized === "reconnecting") {
-        this._announceSafety("Connection lost. Reconnecting…");
+        // Over an open socket it is the broadcaster that dropped, not the viewer.
+        this._announceSafety(
+          this._client?.connected ? "Broadcaster reconnecting. You are still connected." : "Connection lost. Reconnecting…"
+        );
       } else if (normalized === "ended") {
-        this._announceSafety("Stream ended.");
+        this._announceSafety(this._synthetic ? "Demo ended." : "Stream ended.");
       } else if (normalized === "live" && (prev === "reconnecting" || prev === "connecting")) {
-        this._announceSafety("Connected. Live feed resumed.");
+        this._announceSafety(this._synthetic ? "Demo ready." : "Connected. Live feed resumed.");
       }
     }
   }
@@ -2827,8 +3913,13 @@ export class MUDcastPlayer extends BaseHTMLElement {
       this._els["cap-pill"].hidden = true;
       return;
     }
+    // Live delay is already presented in the connection line. An unlisted
+    // stream leads with that fact: the viewer reached it through a link, not a list.
     const caps = formatCapabilities(this._meta, this._effectiveDelaySec);
-    this._els["cap-pill"].textContent = caps.label;
+    const parts = this._visibility === "unlisted" ? ["Unlisted", ...caps.parts] : caps.parts;
+    this._els["cap-pill"].textContent = this._mode === "live" && caps.delaySec > 0
+      ? parts.slice(0, -1).join(" · ")
+      : parts.join(" · ");
     this._els["cap-pill"].dataset.verified = String(caps.verified);
     this._els["cap-pill"].hidden = !caps.label;
   }
@@ -2837,11 +3928,9 @@ export class MUDcastPlayer extends BaseHTMLElement {
     const meta = this._meta;
     if (!meta) return;
     this._els.title.textContent = meta.title || "Untitled Broadcast";
+    this._els.title.title = this._els.title.textContent;
 
-    const who = meta.character || meta.broadcaster || "Unknown";
-    const mud = meta.mud_name || meta.mud || "";
-    this._els.subtitle.textContent = mud ? `${who} · ${mud}` : who;
-
+    this._renderSubtitle();
     this._renderCapPill();
 
     const playUrl = safeHttpUrl(meta.play_url);
@@ -2854,10 +3943,30 @@ export class MUDcastPlayer extends BaseHTMLElement {
     }
   }
 
+  // The character pane already names the player, so the subtitle only repeats
+  // the name while that pane is hidden.
+  _renderSubtitle() {
+    const meta = this._meta;
+    if (!meta) return;
+    const who = meta.character || meta.broadcaster || "Unknown";
+    const mud = meta.mud_name || meta.mud || "";
+    const named = !this._els.hud.hidden && !this._els["character-name"].hidden;
+    this._els.subtitle.textContent = !mud ? who : named ? mud : `${who} · ${mud}`;
+  }
+
   _updateClipLink() {
     const link = this._els["clip-link"];
     const saveBtn = this._els["save-clip-btn"];
-    const allowClips = !this.hasAttribute("external-clip-controls") && this._meta?.retention?.allow_clips === true;
+    const allowClips = this._clipAllowed();
+    // Permission gone, or the host supplying its own controls, means consent
+    // gone, however the metadata changed. The host taking over is not the
+    // broadcaster refusing, so it is not reported as one.
+    if (!allowClips && (this._clipConsent || this._clipSave)) {
+      const withdrawn = this._cancelClipSave(
+        this.hasAttribute("external-clip-controls") ? "host-controls" : "unavailable"
+      );
+      if (withdrawn) this._setClipFeedback(this._clipCancelNotice(withdrawn));
+    }
     const safeBase = safeHttpUrl(this._activeHubUrl);
     const enabled = this._mode === "live" && Boolean(this._activeStreamId) && allowClips && Boolean(safeBase);
     if (enabled) {
@@ -2872,14 +3981,20 @@ export class MUDcastPlayer extends BaseHTMLElement {
         saveBtn.title = "Save a shareable clip on this hub";
       }
     } else {
+      const hiddenTitle = allowClips
+        ? "Available for live streams"
+        : this.hasAttribute("external-clip-controls")
+          ? "Clip controls are provided by this page"
+          : "Clips disabled by broadcaster";
       // Hide unavailable clip actions instead of showing duplicate disabled controls.
       link.removeAttribute("href");
       link.setAttribute("aria-disabled", "true");
-      link.title = allowClips ? "Available for live streams" : "Clips disabled by broadcaster";
+      link.title = hiddenTitle;
       link.hidden = true;
       if (saveBtn) {
+        if (this.shadowRoot.activeElement === saveBtn) this._els["keys-btn"].focus({ preventScroll: true });
         saveBtn.disabled = true;
-        saveBtn.title = allowClips ? "Available for live streams" : "Clips disabled by broadcaster";
+        saveBtn.title = hiddenTitle;
         saveBtn.hidden = true;
       }
     }
@@ -2889,7 +4004,12 @@ export class MUDcastPlayer extends BaseHTMLElement {
     const isBlackout = this._mask === "blackout";
     const overlay = this._els.blackout;
     const wasBlackout = !overlay.hidden;
+    // Shown first: a hidden element cannot take focus, and withdrawing an open
+    // consent below settles focus, possibly onto this notice.
     overlay.hidden = !isBlackout;
+    // The hub refuses clips during a blackout and the purged buffer is not
+    // what was reviewed, so an open consent or waiting save is withdrawn.
+    const withdrawn = isBlackout ? this._cancelClipSave("blackout") : null;
     const term = this._els.terminal;
     if (isBlackout) {
       // Clear queued narration and safety speech so pre-purge content cannot linger.
@@ -2911,9 +4031,17 @@ export class MUDcastPlayer extends BaseHTMLElement {
         this._blackoutFocusStolen = true;
         overlay.focus({ preventScroll: true });
       }
-      if (announce && !wasBlackout) {
-        this._announceSafety("Broadcast blacked out. Terminal output is temporarily suppressed.");
+      // On entry the withdrawn clip is spoken with the blackout, after it: the
+      // entry just cleared both speech regions, so the notice cannot simply
+      // follow through the reply region without being wiped or jumping ahead.
+      const entering = announce && !wasBlackout;
+      const blackoutNotice = "Broadcast blacked out. Terminal output is temporarily suppressed.";
+      if (entering) {
+        this._announceSafety(
+          withdrawn ? `${blackoutNotice} ${this._clipCancelNotice(withdrawn)}` : blackoutNotice
+        );
       }
+      if (withdrawn) this._setClipFeedback(this._clipCancelNotice(withdrawn), { announce: !entering });
     } else {
       if ("inert" in term) {
         term.inert = false;
@@ -2936,6 +4064,52 @@ export class MUDcastPlayer extends BaseHTMLElement {
   _clearTerminal() {
     this._els.terminal.textContent = "";
     this._termLineCount = 0;
+    this._sgr = [];
+    this._openLine = null;
+    // Speech still waiting belongs to the transcript that was just removed.
+    this._clearSpeechQueue();
+    this._spokenPrompt = null;
+  }
+
+  // Live output, late-join scrollback, DVR and replay all build lines here, so
+  // the same text renders the same way however it was split into frames.
+  _buildLine(raw, complete) {
+    const line = document.createElement("div");
+    line.className = "term-line";
+    this._openLine = { raw: "", sgr: this._sgr };
+    this._extendLine(line, raw, complete);
+    return line;
+  }
+
+  _extendLine(line, text, complete) {
+    const open = this._openLine;
+    const content = complete ? text.replace(/\r?\n$/, "") : text;
+    const raw = open.raw === null ? null : open.raw + content;
+    // An escape sequence split between frames only makes sense once rejoined.
+    const rejoin =
+      Boolean(open.raw) &&
+      raw.length <= MAX_REJOIN_CHARS &&
+      ESCAPE_START_RE.test(open.raw) &&
+      sanitizeTerminalText(raw) !== sanitizeTerminalText(open.raw) + sanitizeTerminalText(content);
+    if (rejoin) {
+      line.innerHTML = ansiToHtml(open.sgr.join("") + raw);
+      this._sgr = carrySgr(open.sgr, raw);
+    } else if (content) {
+      // Appending leaves the existing nodes, and any selection in them, alone.
+      const span = document.createElement("span");
+      span.innerHTML = ansiToHtml(this._sgr.join("") + content);
+      line.append(...(line.hasChildNodes() ? [span] : span.childNodes));
+      this._sgr = carrySgr(this._sgr, content);
+    }
+    if (complete) {
+      delete line.dataset.incomplete;
+      // A real <br> gives a blank line full height and keeps it when copied.
+      if (!line.textContent) line.replaceChildren(document.createElement("br"));
+      this._openLine = null;
+    } else {
+      line.dataset.incomplete = "true";
+      open.raw = raw !== null && raw.length <= MAX_REJOIN_CHARS ? raw : null;
+    }
   }
 
   _showTerminalMessage(msg) {
@@ -2953,13 +4127,7 @@ export class MUDcastPlayer extends BaseHTMLElement {
     const frag = document.createDocumentFragment();
     for (let i = 0; i < sliced.length; i++) {
       const raw = String(sliced[i] ?? "");
-      const div = document.createElement("div");
-      div.className = "term-line";
-      div.innerHTML = ansiToHtml(raw.replace(/\r?\n$/, ""));
-      if (i === sliced.length - 1 && !raw.endsWith("\n")) {
-        div.dataset.incomplete = "true";
-      }
-      frag.appendChild(div);
+      frag.appendChild(this._buildLine(raw, i < sliced.length - 1 || raw.endsWith("\n")));
       this._termLineCount += 1;
     }
     this._els.terminal.appendChild(frag);
@@ -2971,10 +4139,18 @@ export class MUDcastPlayer extends BaseHTMLElement {
     if (this._mask === "map" || this._mask === "blackout") return;
     const room = this._gmcp["Room.Info"];
     if (!room || typeof room !== "object") return;
-    const key = `${room.num ?? ""}|${room.name ?? ""}|${room.zone ?? room.area ?? ""}`;
-    if (key === this._lastAnnouncedRoomKey) return;
-    this._lastAnnouncedRoomKey = key;
-    this._announcePolite(formatRoomSpeech(this._gmcp, this._mask));
+    // The same room may arrive in several GMCP updates as exits and
+    // zone details fill in. Announce the name once. Alt+R reads full detail.
+    const name = typeof room.name === "string" ? room.name.trim() : "";
+    if (!name) return;
+    const previous = this._lastAnnouncedRoom;
+    const num = room.num == null ? null : String(room.num);
+    const sameName = previous?.name === name;
+    // A later frame may add an ID. Only distinct known IDs prove that
+    // identically named rooms (e.g. two corridors) represent a move.
+    this._lastAnnouncedRoom = { name, num: num ?? (sameName ? previous.num : null) };
+    if (sameName && (previous.num == null || num == null || previous.num === num)) return;
+    this._announcePolite(name);
   }
 
   _appendOutput(text) {
@@ -2988,20 +4164,23 @@ export class MUDcastPlayer extends BaseHTMLElement {
       return;
     }
 
-    this._appendOutputToDom(text);
+    const completed = this._appendOutputToDom(text);
 
     if (this._speechMode === "all") {
-      const plain = stripAnsi(text);
-      for (const line of plain.split("\n")) {
-        const trimmed = line.trim();
-        if (trimmed) {
-          this._announcePolite(trimmed);
-        }
-      }
+      for (const line of completed) this._queueSpeech(this._unspokenText(line));
+      this._pumpSpeech();
+      // An unfinished line waits for its remainder, or for the stream to go idle.
+      clearTimeout(this._promptTimer);
+      this._promptTimer = setTimeout(() => {
+        this._queuePrompt();
+        this._pumpSpeech();
+      }, PROMPT_IDLE_MS);
     }
   }
 
+  /** Renders output and returns the line elements it completed. */
   _appendOutputToDom(text) {
+    const completed = [];
     const term = this._els.terminal;
     // Remove placeholder notice if present.
     const empty = term.querySelector(".term-empty");
@@ -3011,33 +4190,19 @@ export class MUDcastPlayer extends BaseHTMLElement {
     for (const seg of segments) {
       if (!seg) continue;
       const endsWithNewline = seg.endsWith("\n");
-      const content = endsWithNewline ? seg.replace(/\r?\n$/, "") : seg;
       const last = term.lastElementChild;
       if (last && last.classList.contains("term-line") && last.dataset.incomplete === "true") {
-        if (content) {
-          const span = document.createElement("span");
-          span.innerHTML = ansiToHtml(content);
-          last.appendChild(span);
-        }
-        if (endsWithNewline) {
-          delete last.dataset.incomplete;
-        }
+        this._extendLine(last, seg, endsWithNewline);
       } else {
-        const line = document.createElement("div");
-        line.className = "term-line";
-        if (content) {
-          line.innerHTML = ansiToHtml(content);
-        }
-        if (!endsWithNewline) {
-          line.dataset.incomplete = "true";
-        }
-        term.appendChild(line);
+        term.appendChild(this._buildLine(seg, endsWithNewline));
         this._termLineCount += 1;
       }
+      if (endsWithNewline) completed.push(term.lastElementChild);
     }
 
     this._trimTerminalLines();
     this._maybeScrollBottom();
+    return completed;
   }
 
   _trimTerminalLines() {
@@ -3059,11 +4224,15 @@ export class MUDcastPlayer extends BaseHTMLElement {
       return;
     }
 
-    this._appendMarkerToDom(label);
-
-    if (this._speechMode === "highlights" || this._speechMode === "all") {
+    if (this._speechMode === "all") {
+      this._queuePrompt(); // the marker ends the unfinished line above it
+      this._queueSpeech(`Marker: ${label}`);
+      this._pumpSpeech();
+    } else if (this._speechMode === "highlights") {
       this._announcePolite(`Marker: ${label}`);
     }
+
+    this._appendMarkerToDom(label);
   }
 
   _appendMarkerToDom(label) {
@@ -3083,11 +4252,36 @@ export class MUDcastPlayer extends BaseHTMLElement {
     }
   }
 
+  // Panes that appear or disappear resize the transcript, so keep it pinned.
+  _setSectionHidden(name, hidden) {
+    const el = this._els[name];
+    if (el.hidden === hidden) return;
+    el.hidden = hidden;
+    this._maybeScrollBottom();
+  }
+
+  _renderCharacter() {
+    const masked = this._mask === "blackout";
+    const name = masked ? "" : cleanField(this._meta?.character);
+    const detail = masked ? "" : formatCharacterDetail(this._gmcp["Char.Status"]);
+    this._els["character-name"].textContent = name;
+    this._els["character-name"].hidden = !name;
+    this._els["character-detail"].textContent = detail;
+    this._els["character-detail"].hidden = !detail;
+    this._setSectionHidden("character-section", !name && !detail);
+    this._renderSubtitle();
+  }
+
   _renderVitals() {
+    // Every state transition that re-renders vitals also applies to the character.
+    this._renderCharacter();
     const vitals = this._gmcp["Char.Vitals"];
     if (this._mask === "blackout" || !vitals || typeof vitals !== "object") {
+      this._setSectionHidden("vitals-section", !vitals || typeof vitals !== "object");
       const valueText = this._mask === "blackout" ? "Masked" : "No data";
       for (const k of ["hp", "mana", "mv"]) {
+        this._els[`${k}-row`].hidden = false;
+        this._els[`${k}-progress`].hidden = false;
         this._els[`${k}-val`].textContent = this._mask === "blackout" ? "Masked" : "—";
         this._els[`${k}-bar`].style.width = "0%";
         const prog = this._els[`${k}-progress`];
@@ -3103,6 +4297,9 @@ export class MUDcastPlayer extends BaseHTMLElement {
       const c = cur === null || cur === undefined || cur === "" ? NaN : Number(cur);
       const m = max === null || max === undefined || max === "" ? NaN : Number(max);
       const prog = this._els[`${key}-progress`];
+      // No value: no row. No maximum: the number alone, since a meter would be invented.
+      this._els[`${key}-row`].hidden = !Number.isFinite(c);
+      prog.hidden = !(Number.isFinite(m) && m > 0);
       if (!Number.isFinite(c)) {
         this._els[`${key}-val`].textContent = "—";
         this._els[`${key}-bar`].style.width = "0%";
@@ -3114,7 +4311,7 @@ export class MUDcastPlayer extends BaseHTMLElement {
       }
       if (Number.isFinite(m) && m > 0) {
         const pct = Math.max(0, Math.min(100, (c / m) * 100));
-        this._els[`${key}-val`].textContent = `${c} / ${m}`;
+        this._els[`${key}-val`].textContent = `${c}/${m}`;
         this._els[`${key}-bar`].style.width = `${pct}%`;
         prog.setAttribute("aria-valuemin", "0");
         prog.setAttribute("aria-valuemax", String(m));
@@ -3133,12 +4330,101 @@ export class MUDcastPlayer extends BaseHTMLElement {
     update("hp", vitals.hp, vitals.maxhp ?? vitals.max_hp);
     update("mana", vitals.mana, vitals.maxmana ?? vitals.max_mana);
     update("mv", vitals.mv ?? vitals.move, vitals.maxmv ?? vitals.maxmove ?? vitals.max_mv);
+    this._setSectionHidden("vitals-section", ["hp", "mana", "mv"].every((k) => this._els[`${k}-row`].hidden));
+  }
+
+  _noteActivity() {
+    this._lastActivityAt = Date.now();
+    this._renderHealth();
+  }
+
+  _healthText(now = Date.now()) {
+    const client = this._client;
+    if (this._liveState === "ended") return "Broadcast ended";
+
+    const delay = this._effectiveDelaySec ?? this._meta?.effective_delay_sec ?? this._meta?.delay_sec;
+    const delayText = !Number.isFinite(delay) ? "" : delay > 0 ? `Delayed ${delay}s` : "No added delay";
+
+    let status;
+    if (!client?.connected) {
+      status = this._liveState === "reconnecting" ? "Disconnected from hub, reconnecting" : "Connecting to hub";
+    } else if (this._watchingSince === null) {
+      status = "Connected, loading broadcast";
+    } else if (this._liveState === "reconnecting") {
+      status = "Connected to hub; broadcaster reconnecting";
+    } else if (this._liveState !== "live") {
+      status = "Connected; broadcast not live yet";
+    } else if (client.mask === "blackout") {
+      status = "Connected; output hidden by broadcaster";
+    } else {
+      const age = now - (this._lastActivityAt ?? this._watchingSince);
+      if (age < QUIET_AFTER_MS) {
+        status = this._lastActivityAt !== null ? "Connected; receiving gameplay"
+          : this._termLineCount ? "Connected; showing recent play" : "Connected; waiting for gameplay";
+      } else if (this._lastActivityAt === null) {
+        status = `Connected; game quiet, no new gameplay since you connected ${formatAge(age)} ago`;
+      } else {
+        status = `Connected; game quiet, no new gameplay for ${formatAge(age)}`;
+      }
+    }
+    return delayText ? `${delayText} · ${status}` : status;
+  }
+
+  // Deliberately not a live region: connection changes are announced by _updateStatus.
+  _renderHealth() {
+    const el = this._els.health;
+    // A script has no connection or delay to report.
+    el.hidden = this._mode !== "live" || Boolean(this._synthetic);
+    const text = el.hidden ? "" : this._healthText();
+    if (el.textContent !== text) el.textContent = text;
+  }
+
+  /** The fight on screen, or null while masked, rewound or not fighting. */
+  _visibleCombat() {
+    const atEdge = this._mode !== "live" || this._dvrPinned;
+    return atEdge && this._mask === "none" ? this._combat : null;
+  }
+
+  _combatSpeech({ target, condition }, detailed = false) {
+    const who = target ? `Fighting ${target}` : "In combat";
+    return `${[who, detailed && condition].filter(Boolean).join(", ").replace(/[.!?]$/, "")}.`;
+  }
+
+  /**
+   * Rooms & Highlights names each new opponent and the end of the fight. Condition
+   * changes arrive every round, so they are left to Alt+V. Runs before
+   * _renderCombat, which forgets the opponent when a fight leaves the screen.
+   */
+  _maybeAnnounceCombat(data) {
+    if (this._speechMode !== "highlights" || this._paused) return;
+    const combat = this._visibleCombat();
+    if (combat) {
+      if (combat.target === this._lastAnnouncedCombat) return;
+      this._lastAnnouncedCombat = combat.target;
+      this._announcePolite(this._combatSpeech(combat));
+    } else if (this._lastAnnouncedCombat !== null && data?.fighting === false) {
+      this._announcePolite("Combat over.");
+    }
+  }
+
+  _renderCombat() {
+    const combat = this._visibleCombat();
+    if (!combat) this._lastAnnouncedCombat = null;
+    this._els["combat-target"].textContent = combat ? combat.target || "In combat" : "";
+    this._els["combat-condition"].textContent = combat?.condition || "";
+    this._els["combat-condition"].hidden = !combat?.condition;
+    this._setSectionHidden("combat-section", !combat);
   }
 
   _renderLocation() {
+    this._renderCombat();
     const box = this._els["room-content"];
     box.textContent = "";
 
+    // Room names already occur in the transcript. Keep metadata and exits
+    // one disclosure away, and respect the viewer's choice across updates.
+    const section = this._els["location-section"];
+    section.hidden = false;
     if (this._mask === "map" || this._mask === "blackout") {
       const p = document.createElement("p");
       p.className = "masked-notice";
@@ -3149,10 +4435,7 @@ export class MUDcastPlayer extends BaseHTMLElement {
 
     const room = this._gmcp["Room.Info"];
     if (!room || typeof room !== "object") {
-      const p = document.createElement("p");
-      p.className = "masked-notice";
-      p.textContent = "Awaiting Room.Info…";
-      box.appendChild(p);
+      section.hidden = true;
       return;
     }
 
@@ -3169,18 +4452,23 @@ export class MUDcastPlayer extends BaseHTMLElement {
       box.appendChild(zone);
     }
 
-    const exits = Array.isArray(room.exits)
+    const rawExits = Array.isArray(room.exits)
       ? room.exits
       : room.exits && typeof room.exits === "object"
         ? Object.keys(room.exits)
         : [];
+    const exits = rawExits.map((ex) => cleanField(ex, 24)).filter(Boolean).slice(0, MAX_EXITS);
     if (exits.length > 0) {
       const row = document.createElement("div");
       row.className = "exits-row";
+      const label = document.createElement("span");
+      label.className = "exits-label";
+      label.textContent = "Exits:";
+      row.appendChild(label);
       for (const ex of exits) {
         const chip = document.createElement("span");
         chip.className = "exit-chip";
-        chip.textContent = String(ex);
+        chip.textContent = ex;
         row.appendChild(chip);
       }
       box.appendChild(row);

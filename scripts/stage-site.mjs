@@ -21,9 +21,33 @@ import {
 import { createHash } from 'node:crypto';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { renderFooter, renderHeader } from '../apps/shared/chrome.mjs';
+
+const CHROME_CSS = new URL('../apps/shared/chrome.css', import.meta.url);
+const PAIR_TOOLS = `<label class="theme-picker" title="Color theme">
+<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+  <path class="theme-dark" d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" stroke-linejoin="round"/>
+  <g class="theme-light">
+    <circle cx="12" cy="12" r="4"/>
+    <path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M4.93 19.07l1.41-1.41m11.32-11.32 1.41-1.41" stroke-linecap="round"/>
+  </g>
+  <g class="theme-contrast">
+    <circle cx="12" cy="12" r="9"/>
+    <path d="M12 3a9 9 0 0 1 0 18V3z" fill="currentColor"/>
+  </g>
+</svg>
+<svg width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden="true">
+  <path d="m1 3 4 4 4-4" stroke="currentColor" stroke-width="1.5"/>
+</svg>
+<select aria-label="Color theme">
+  <option data-theme-choice="dark" value="dark">Dark</option>
+  <option data-theme-choice="light" value="light">Light</option>
+  <option data-theme-choice="high-contrast" value="high-contrast">High contrast</option>
+</select>
+</label>`;
 
 // Hub-owned path prefixes. Root-relative links to these must NOT be moved under /docs/.
-export const HUB_ROUTES = new Set(['v1', 'auth', 'pair', 'clip', 'packages', 'downloads', 'sample.mcast']);
+export const HUB_ROUTES = new Set(['v1', 'auth', 'pair', 'demo', 'clip', 'packages', 'downloads', 'sample.mcast']);
 export const DOCS_BASE = '/docs';
 
 /**
@@ -38,12 +62,36 @@ export function rewriteDocsHref(value) {
   return DOCS_BASE + value;
 }
 
-/** Rewrites href/src/action attributes in a docs HTML document. */
+/**
+ * Rewrites href/src/action attributes in a docs HTML document. Global site
+ * links (marked `data-mc-global` by apps/shared/chrome.mjs) already point at
+ * the site root and are left alone, so "/" stays the live app.
+ */
 export function rewriteDocsHtml(html) {
   return html.replace(
-    /(\s(?:href|src|action)=)(["'])(\/[^"']*)\2/g,
+    /(\s(?:href|src|action)=)(["'])(\/[^"']*)\2(?!\s+data-mc-global)/g,
     (_m, attr, quote, value) => `${attr}${quote}${rewriteDocsHref(value)}${quote}`,
   );
+}
+
+const PAIR_BLOCKS = ['style', 'header', 'footer'];
+
+/**
+ * Regenerates the shared header, footer and CSS between the `mc-*` markers in
+ * web/pair.html, which must stay self-contained (no build step, no JS needed).
+ */
+export function syncPairChrome(html, css) {
+  const content = {
+    style: `<style>\n${css}</style>`,
+    header: renderHeader({ current: 'pair', tools: PAIR_TOOLS }),
+    footer: renderFooter(),
+  };
+  for (const name of PAIR_BLOCKS) {
+    const block = new RegExp(`(<!-- mc-${name}:start -->)[\\s\\S]*?(<!-- mc-${name}:end -->)`);
+    if (!block.test(html)) throw new Error(`web/pair.html: missing mc-${name} markers`);
+    html = html.replace(block, (_m, start, end) => `${start}\n${content[name]}\n${end}`);
+  }
+  return html;
 }
 
 /** Rewrites url(/...) references inside docs stylesheets. */
@@ -141,7 +189,10 @@ export function stage({ repo, dist = 'dist', log = console.log, warn = console.w
   mkdirSync(out, { recursive: true });
 
   cpSync(webSrc, webOut, { recursive: true });
-  copyFileSync(join(repo, 'web/pair.html'), join(webOut, 'pair.html'));
+  writeFileSync(
+    join(webOut, 'pair.html'),
+    syncPairChrome(readFileSync(join(repo, 'web/pair.html'), 'utf8'), readFileSync(CHROME_CSS, 'utf8')),
+  );
 
   cpSync(docsSrc, join(webOut, 'docs'), { recursive: true });
   const rewritten = rewriteDocsTree(join(webOut, 'docs'));
@@ -175,6 +226,12 @@ export function stage({ repo, dist = 'dist', log = console.log, warn = console.w
 const isMain = process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href;
 if (isMain) {
   const args = process.argv.slice(2);
+  // `--sync-pair` refreshes the committed web/pair.html after chrome changes.
+  if (args.includes('--sync-pair')) {
+    const pair = fileURLToPath(new URL('../web/pair.html', import.meta.url));
+    writeFileSync(pair, syncPairChrome(readFileSync(pair, 'utf8'), readFileSync(CHROME_CSS, 'utf8')));
+    process.exit(0);
+  }
   const idx = args.indexOf('--dist');
   const dist = idx >= 0 ? args[idx + 1] : 'dist';
   const repo = resolve(dirname(fileURLToPath(import.meta.url)), '..');

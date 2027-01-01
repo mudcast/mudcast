@@ -35,7 +35,7 @@ export function gateFailure(counts, { requireBrowser = false } = {}) {
   const skipped = counts.skipped + (counts.skipMarkers ?? 0);
   if (counts.tests === 0 && skipped === 0) return 'no tests ran (wrong file path?)';
   if (requireBrowser && skipped > 0) {
-    return `${skipped} test/suite(s) skipped with REQUIRE_BROWSER=1: install a browser (CI installs headless Chromium) or unset REQUIRE_BROWSER`;
+    return `${skipped} test/suite(s) skipped with REQUIRE_BROWSER=1: see the SKIP reasons above (missing browser or unstaged site)`;
   }
   return null;
 }
@@ -65,7 +65,7 @@ export function main(argv = process.argv.slice(2), env = process.env) {
   const failure = gateFailure(counts, { requireBrowser });
   if (failure) console.error(`browser-gate: ${failure}`);
   else if (!requireBrowser && counts.skipped + counts.skipMarkers > 0) {
-    console.error(`browser-gate: warning: ${counts.skipped + counts.skipMarkers} test/suite(s) skipped (no browser found); set REQUIRE_BROWSER=1 to forbid this`);
+    console.error(`browser-gate: warning: ${counts.skipped + counts.skipMarkers} test/suite(s) skipped (see the SKIP reasons above); set REQUIRE_BROWSER=1 to forbid this`);
   }
   return r.status === 0 && !failure ? 0 : 1;
 }

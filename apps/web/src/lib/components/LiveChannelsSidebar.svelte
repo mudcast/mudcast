@@ -60,16 +60,13 @@
   ];
 </script>
 
-<aside class="channels-sidebar" id="live-channels" aria-label="Live Channels" tabindex="-1">
+<aside id="live-channels" aria-label="Live channels" tabindex="-1">
   <div class="sidebar-head">
     <div class="sidebar-title-row">
-      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true" class="sidebar-icon">
-        <circle cx="12" cy="12" r="2.2" fill="currentColor" />
-        <path d="M8.5 8.5a5 5 0 0 0 0 7m7-7a5 5 0 0 1 0 7M5.5 5.5a9.2 9.2 0 0 0 0 13m13-13a9.2 9.2 0 0 1 0 13" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" />
-      </svg>
-      <h2 class="sidebar-title">Live Channels</h2>
-      <span class="count-badge tabular" aria-label={`${mudStreams.length} channels`}>
-        {selectedMudSlug ? `${mudStreams.length}/${streams.length}` : streams.length}
+      <h2 class="section-title">Live channels</h2>
+      <span class="count-badge tabular">
+        <span aria-hidden="true">{selectedMudSlug ? `${mudStreams.length}/${streams.length}` : streams.length}</span>
+        <span class="sr-only">{mudStreams.length} channel{mudStreams.length === 1 ? "" : "s"}</span>
       </span>
     </div>
 
@@ -96,74 +93,53 @@
     {/if}
   </div>
 
-  {#if mudStreams.length === 0}
-    <div class="empty-state">
+  {#if mudStreams.length === 0 && replayActive}
+    <p class="empty-state">
       {#if selectedMudSlug}
-        <p class="empty-title">{selectedMudSlug} is offline</p>
-        <p class="empty-body">No published channels match this MUD. Its badge link will remain on this game when a broadcast starts.</p>
-        <button type="button" class="btn btn-sm" onclick={onClearMud}>Show all channels</button>
+        No published channels match {selectedMudSlug}.
       {:else if loading && streams.length === 0}
-        <p class="empty-title">Checking for live channels…</p>
+        Checking for live channels…
       {:else if error && streams.length === 0}
-        <p class="empty-title">Directory unavailable</p>
-        <p class="empty-body">Use Retry above to reconnect. The sample adventure does not need a live channel.</p>
+        Channels will be listed when the directory reconnects.
       {:else}
-        <p class="empty-title">No live streams right now</p>
-        <p class="empty-body">New channels will appear here after their publication delay. The sample adventure is available in the terminal.</p>
+        No live streams right now. New channels appear here after their publication delay.
       {/if}
-    </div>
-  {:else if channelItems.length === 0}
+    </p>
+  {:else if mudStreams.length > 0 && channelItems.length === 0}
     <div class="empty-state">
-      <p class="empty-title">No {filter === "ai" ? "AI" : "human"} channels live</p>
-      <p class="empty-body">Switch the filter back to All to see active broadcasts.</p>
+      <p>No {filter === "ai" ? "AI" : "human"} channels live.</p>
       <button type="button" class="btn btn-sm" onclick={() => onChangeFilter("all")}>
-        Show All ({mudStreams.length})
+        Show all ({mudStreams.length})
       </button>
     </div>
-  {:else}
-    <ul class="channel-list">
+  {:else if channelItems.length > 0}
+    <ul class="rows">
       {#each channelItems as { stream, isCurrent, mudLabel, who } (stream.stream_id)}
         <li>
           <button
             type="button"
-            class={["channel-card", isCurrent && "is-active"]}
+            class={["channel-row", isCurrent && "is-active"]}
             aria-current={isCurrent ? "true" : undefined}
             onclick={() => onSelectStream(stream.stream_id)}
           >
-            <div class="channel-main">
-              <div class="channel-top">
-                <span class="channel-avatar" aria-hidden="true">{mudInitials(mudLabel)}</span>
-                <div class="channel-identity">
-                  <div class="channel-name-row">
-                    <span class="channel-mud">{mudLabel}</span>
-                    <span class="channel-viewers tabular">
-                      <span class="live-dot" aria-hidden="true"></span>
-                      <span class="sr-only">{stream.viewer_count ?? 0} watching</span>
-                      <span aria-hidden="true">{stream.viewer_count ?? 0}</span>
-                    </span>
-                  </div>
-                  <div class="channel-sub">
-                    <span class="channel-who">{who}</span>
-                    {#if stream.capabilities?.verified_mud}
-                      <span class="verified-tag">Verified</span>
-                    {/if}
-                    {#if stream.broadcaster_type === "ai"}
-                      <span class="ai-tag">AI</span>
-                    {/if}
-                  </div>
-                </div>
-              </div>
-              <p class="channel-title">
-                {stream.title || stream.room_name || stream.zone_name || "Live broadcast"}
-              </p>
-            </div>
-
-            <div class="mini-term" aria-hidden="true">
-              <span class="mini-line l1"></span>
-              <span class="mini-line l2"></span>
-              <span class="mini-line l3"></span>
-              <span class="mini-line l4"></span>
-            </div>
+            <span class="row-badge" aria-hidden="true">{mudInitials(mudLabel)}</span>
+            <span class="channel-identity">
+              <span class="channel-mud">{mudLabel}</span>
+              {#if !isCurrent}<span class="channel-title">{stream.title || "Live broadcast"}</span>{/if}
+              <span class="channel-sub">
+                <span class="channel-who">{who}</span>
+                {#if stream.capabilities?.verified_mud}
+                  <span class="verified-tag">Verified</span>
+                {/if}
+                {#if stream.broadcaster_type === "ai"}
+                  <span class="ai-tag">AI</span>
+                {/if}
+              </span>
+            </span>
+            <span class="channel-viewers tabular">
+              <span class="live-dot" aria-hidden="true"></span>
+              {#if isCurrent}Now playing{:else}{stream.viewer_count ?? 0} watching{/if}
+            </span>
           </button>
         </li>
       {/each}
@@ -172,61 +148,31 @@
 </aside>
 
 <style>
-  .channels-sidebar {
-    background: var(--surface);
-    border: 1px solid var(--border);
-    border-radius: var(--radius-lg);
-    padding: 1rem;
-    display: flex;
-    flex-direction: column;
-    gap: 0.9rem;
-    box-shadow: var(--shadow-sm);
-    align-self: start;
-  }
-
   .sidebar-head {
     display: flex;
-    flex-direction: column;
-    gap: 0.7rem;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.6rem 1.5rem;
+    margin-block-end: 1rem;
   }
 
   .sidebar-title-row {
     display: flex;
-    align-items: center;
-    gap: 0.5rem;
-  }
-
-  .sidebar-icon {
-    color: var(--accent);
-    flex-shrink: 0;
-  }
-
-  .sidebar-title {
-    margin: 0;
-    font-size: 1rem;
-    font-weight: 700;
-    letter-spacing: -0.01em;
-    color: var(--ink);
+    align-items: baseline;
+    gap: 0.6rem;
   }
 
   .count-badge {
-    margin-inline-start: auto;
-    padding: 0.1rem 0.5rem;
-    border-radius: var(--radius-pill);
-    border: 1px solid var(--border);
-    background: var(--surface-elevated);
-    font-size: 0.75rem;
-    font-weight: 600;
     color: var(--ink-muted);
+    font-family: var(--font-mono);
   }
 
   .mud-filter {
     display: flex;
     align-items: center;
-    justify-content: space-between;
-    gap: 0.5rem;
+    gap: 0.75rem;
     color: var(--ink-muted);
-    font-size: 0.78rem;
   }
 
   .mud-filter span {
@@ -235,39 +181,31 @@
   }
 
   .mud-filter button {
-    display: inline-flex;
-    align-items: center;
     min-block-size: 44px;
-    padding: 0.2rem 0.5rem;
+    padding: 0;
     border: none;
     background: transparent;
     color: var(--accent-hover);
     font: inherit;
-    font-weight: 650;
+    text-decoration: underline;
+    text-underline-offset: 0.2em;
     cursor: pointer;
   }
 
   .filter-bar {
-    display: grid;
-    grid-template-columns: repeat(3, 1fr);
-    padding: 3px;
-    border: 1px solid var(--border);
-    border-radius: var(--radius-sm);
-    background: var(--bg);
+    display: flex;
+    gap: 1.25rem;
   }
 
   .filter-btn {
+    min-block-size: 36px;
+    padding: 0;
     border: none;
-    border-radius: calc(var(--radius-sm) - 2px);
-    padding: 0.3rem 0.45rem;
-    min-block-size: 32px;
+    border-block-end: 2px solid transparent;
     background: transparent;
     color: var(--ink-muted);
-    font-family: var(--font-sans);
-    font-size: 0.78rem;
-    font-weight: 500;
+    font: inherit;
     cursor: pointer;
-    transition: background-color 120ms ease, color 120ms ease;
   }
 
   .filter-btn:hover {
@@ -275,133 +213,71 @@
   }
 
   .filter-btn[aria-pressed="true"] {
-    background: var(--surface-elevated);
-    color: var(--ink);
-    font-weight: 600;
+    border-color: var(--accent-action);
+    color: var(--heading);
   }
 
-  :global(html[data-theme="high-contrast"]) .filter-btn[aria-pressed="true"] {
-    background: var(--accent);
-    color: var(--accent-ink);
+  /* Forced colors paint transparent borders, which would underline every filter. */
+  @media (forced-colors: active) {
+    .filter-btn[aria-pressed="false"] {
+      border-color: Canvas;
+    }
+
+    .filter-btn[aria-pressed="true"] {
+      border-color: Highlight;
+    }
   }
 
-  .channel-list {
-    list-style: none;
-    margin: 0;
-    padding: 0;
+  .channel-row {
     display: flex;
-    flex-direction: column;
-    gap: 0.65rem;
-    max-height: 600px;
-    overflow-y: auto;
-    overscroll-behavior: contain;
-  }
-
-  .channel-card {
+    align-items: center;
+    gap: 1.25rem;
     width: 100%;
-    text-align: left;
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) 64px;
-    gap: 0.65rem;
-    align-items: center;
-    padding: 0.75rem;
-    min-block-size: 84px;
-    border: 1px solid var(--border);
-    border-radius: var(--radius-md);
-    background: var(--bg);
-    color: var(--ink);
+    padding: 1rem 0;
+    border: none;
+    border-block-start: 1px solid var(--border);
+    background: transparent;
+    color: var(--ink-muted);
+    font: inherit;
+    text-align: start;
     cursor: pointer;
-    transition: background-color 140ms ease, border-color 140ms ease;
   }
 
-  .channel-card:hover {
-    background: var(--surface-elevated);
-    border-color: var(--border-strong);
+  .channel-row:hover,
+  .channel-row.is-active {
+    background: var(--surface);
   }
 
-  .channel-card.is-active {
-    background: var(--surface-elevated);
-    border-color: var(--accent);
-    outline: 1px solid var(--accent);
-    outline-offset: -2px;
+  .channel-row.is-active .channel-mud {
+    color: var(--accent-action);
   }
 
-  .channel-main,
   .channel-identity {
     display: flex;
+    flex: 1 1 auto;
     flex-direction: column;
     min-width: 0;
-  }
-
-  .channel-main {
-    gap: 0.4rem;
-  }
-
-  .channel-top {
-    display: flex;
-    align-items: center;
-    gap: 0.55rem;
-    min-width: 0;
-  }
-
-  .channel-avatar {
-    width: 32px;
-    height: 32px;
-    border-radius: 50%;
-    background: var(--surface);
-    border: 1px solid var(--border-strong);
-    color: var(--accent-hover);
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    font-family: var(--font-mono);
-    font-size: 0.72rem;
-    font-weight: 700;
-    flex-shrink: 0;
-  }
-
-  .channel-identity {
-    flex: 1 1 auto;
-  }
-
-  .channel-name-row {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 0.4rem;
   }
 
   .channel-mud,
   .channel-title {
     min-width: 0;
-    white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .channel-mud {
-    font-size: 0.88rem;
-    font-weight: 600;
-    color: var(--ink);
-  }
-
-  .channel-viewers {
-    display: inline-flex;
-    align-items: center;
-    gap: 0.3rem;
-    font-size: 0.78rem;
-    font-weight: 600;
-    color: var(--ink-muted);
-    flex-shrink: 0;
+    color: var(--heading);
+    font-size: 1.15rem;
+    font-weight: 700;
   }
 
   .channel-sub {
     display: flex;
-    align-items: center;
-    gap: 0.35rem;
+    gap: 0.6rem;
     min-width: 0;
-    font-size: 0.75rem;
-    color: var(--ink-muted);
+    font-size: 0.9rem;
   }
 
   .channel-who {
@@ -413,114 +289,50 @@
 
   .verified-tag {
     color: var(--verified);
-    font-weight: 650;
   }
 
   .ai-tag {
     color: var(--ai);
-    font-weight: 650;
   }
 
-  .channel-title {
-    margin: 0;
-    font-size: 0.8rem;
-    color: var(--ink-muted);
-  }
-
-  .mini-term {
-    width: 64px;
-    height: 44px;
-    border-radius: 5px;
-    background: var(--terminal-bg);
-    border: 1px solid var(--border);
-    padding: 6px;
-    display: flex;
-    flex-direction: column;
-    justify-content: center;
-    gap: 4px;
-  }
-
-  .mini-line {
-    display: block;
-    height: 3px;
-    border-radius: 2px;
-    background: #64748b;
-  }
-
-  .mini-line.l1 {
-    width: 65%;
-    background: #38bdf8;
-  }
-
-  .mini-line.l2 {
-    width: 90%;
-  }
-
-  .mini-line.l3 {
-    width: 75%;
-    background: #facc15;
-  }
-
-  .mini-line.l4 {
-    width: 50%;
-    background: #4ade80;
+  .channel-viewers {
+    display: inline-flex;
+    flex: 0 0 auto;
+    align-items: center;
+    gap: 0.45rem;
+    padding-inline-end: 0.75rem;
+    font-size: 0.9rem;
   }
 
   .empty-state {
-    padding: 1.25rem 0.75rem;
-    text-align: center;
-    border: 1px dashed var(--border);
-    border-radius: var(--radius-md);
-    background: var(--bg);
     display: flex;
-    flex-direction: column;
+    flex-wrap: wrap;
     align-items: center;
-    gap: 0.55rem;
-  }
-
-  .empty-title {
-    margin: 0;
-    font-size: 0.92rem;
-    font-weight: 600;
-    color: var(--ink);
+    gap: 0.75rem;
+    margin: 0 0 1rem;
+    color: var(--ink-muted);
     overflow-wrap: anywhere;
   }
 
-  .empty-body {
+  .empty-state p {
     margin: 0;
-    font-size: 0.82rem;
-    color: var(--ink-muted);
-    max-width: 32ch;
   }
 
   @media (pointer: coarse) {
     .filter-btn {
+      min-inline-size: 44px;
       min-block-size: 44px;
     }
   }
 
-  @media (max-width: 1080px) {
-    .channel-list {
-      max-height: none;
-      overflow: visible;
+  @media (max-width: 480px) {
+    .channel-row {
+      flex-wrap: wrap;
+      gap: 0.5rem 0.9rem;
     }
 
-    .channel-card {
-      min-block-size: 76px;
-    }
-  }
-
-  @media (max-width: 420px) {
-    .channels-sidebar {
-      padding: 0.8rem;
-    }
-
-    .channel-card {
-      grid-template-columns: minmax(0, 1fr);
-    }
-
-    .mini-term {
-      display: none;
+    .channel-identity {
+      flex-basis: 60%;
     }
   }
 </style>

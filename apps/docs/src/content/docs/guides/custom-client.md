@@ -3,15 +3,26 @@ title: Build a Custom Client
 description: A same-origin JavaScript viewer using @mudcast/core and a consent-gated synthetic producer for a local hub.
 ---
 
-These examples use no Go code and no npm install: the viewer loads `@mudcast/core` from the hub, and the producer sketch is a plain `fetch` call. Players do not need the SDK — the player route is the globally installed CLI tarball in [Set Up Without Go](/docs/guides/setup/).
+Welcome in. This page gives you two small working pieces. You can try both with synthetic text on a local hub.
 
-For a packaged producer SDK instead (developers only), download `mudcast-client-0.2.0.tgz` from your hub's [MUDcast downloads](/downloads/) and install it locally in your development project — not globally, without `-g`:
+- **Watch a stream.** The viewer below loads `@mudcast/core` from the hub. It needs no Go code and no npm install.
+- **Send synthetic text.** The producer sketch below uses a plain `fetch` call. It needs Node.js. It sends to a loopback hub only.
+
+Players do not need the SDK. The player route is the globally installed CLI tarball in [Set Up Without Go](/docs/guides/setup/).
+
+## What you need first
+
+You need a running hub for both examples. For local work, run `mudcast-server` on `http://127.0.0.1:8787` **without** `-require-auth`. Build the hub with Go or run the container image. The [Self-Hosting guide](/docs/guides/self-hosting/) lists both routes. Downloads come from a hub you already run or trust. See [Set Up Without Go](/docs/guides/setup/).
+
+## Packaged SDK route
+
+If you are building a real bridge or TUI, use the packaged SDK. Download `mudcast-client-0.2.0.tgz` from your hub's [MUDcast downloads](/downloads/). Install it locally in your development project. Do not install it globally. Leave out `-g`:
 
 ```bash
 npm install --offline ./mudcast-client-0.2.0.tgz
 ```
 
-Then import it in your project as `import { MUDcastBroadcaster } from "@mudcast/client";`. The examples need a running hub. For local work that is `mudcast-server` on `http://127.0.0.1:8787` **without** `-require-auth`. See [Set Up Without Go](/docs/guides/setup/).
+Then import it in your project with `import { MUDcastBroadcaster } from "@mudcast/client"`. The package README lives at `packages/client/README.md` in the repository. It lists consent, pairing, panic and limit rules.
 
 ## Consent and origin rules
 
@@ -22,7 +33,7 @@ Then import it in your project as `import { MUDcastBroadcaster } from "@mudcast/
 
 ## Viewer with `MUDcastClient`
 
-`MUDcastClient` from `@mudcast/core` (the hub serves it at `/packages/core/index.js`) is a read-only viewer. Put these two files in your hub's `-web-dir`.
+`MUDcastClient` from `@mudcast/core` (the hub serves it at `/packages/core/index.js`) is a read-only viewer. Put these two files in your hub's `-web-dir`. The default web directory is `web`. The default packages directory is `packages`. Start the hub from a directory where those defaults fit. Or pass `-web-dir` and `-packages-dir` yourself.
 
 `custom-viewer.html`:
 
@@ -61,9 +72,9 @@ client.addEventListener("error", (event) => { status.textContent = event.detail.
 client.connect();
 ```
 
-For a complete accessible player, use `<mudcast-player>` instead.
+For a complete accessible player, use the [`<mudcast-player>` embed](/docs/guides/mud-admins/) instead. The embed example shows the hub URL and stream ID attributes to set.
 
-## Producer over HTTPS micro-batch
+## Producer with a plain fetch sketch
 
 This is a plain `fetch` sketch of `POST /v1/ingest/batch`, not a published SDK. It refuses to run without consent and refuses non-loopback hubs. Save it as `sample-producer.mjs`:
 
@@ -111,6 +122,20 @@ if (globalThis.process?.argv[2] === "--consent") {
 }
 ```
 
-Run `node sample-producer.mjs --consent`, then open `http://127.0.0.1:8787/custom-viewer.html`. The line appears after the 30-second delay (longer if the hub sets a higher floor).
+Try the full loop in this order:
 
-The sample sends one batch and no exit frame. A real producer also needs increasing `seq`, identical-body retries with the same `batch_id`, panic confirmation and a clean stop. See the [protocol reference](/docs/reference/protocol/).
+1. Start the hub without `-require-auth`.
+2. Run `node sample-producer.mjs --consent`. Leave out `--consent` and the sample sends nothing.
+3. Open `http://127.0.0.1:8787/custom-viewer.html`. Add `?stream=custom-sample` only if you changed the stream ID.
+4. Wait for the delay to pass. The sample asks for 30 seconds. A hub floor can make the wait longer. The line appears when it publishes.
+
+The sample sends one batch and no exit frame. A real producer also needs increasing `seq`. It needs identical-body retries with the same `batch_id`. It needs panic confirmation and a clean stop. The packaged SDK handles those parts for you. See the [protocol reference](/docs/reference/protocol/).
+
+To check this page without a hub, run `node --test docs/docs.test.mjs` from the repository root. The test imports the producer sketch with a fake `fetch`. It also checks the viewer imports against `@mudcast/core`.
+
+## Next steps for a bridge or TUI
+
+- Read the [protocol reference](/docs/reference/protocol/). It links the normative spec and the golden fixtures.
+- Use the packaged SDK route above for JavaScript and TypeScript work.
+- For a Go bridge, read the [Native Server SDK guide](/docs/guides/native-server/). The `sdk/go` directory in the repository holds the Go SDK.
+- If you work from a repository checkout, read `skills/mudcast-integration/SKILL.md`. It covers bridge and TUI pairing, panic, mask and synthetic test rules. Follow the local checkout copy.

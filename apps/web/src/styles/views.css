@@ -1,0 +1,124 @@
+/* Clips, MUDs, Dev Kit and the Watch lists share one heading and row system. */
+.view-section {
+  max-width: 1060px;
+  margin-inline: auto;
+  padding-block: 3.25rem 4rem;
+}
+
+.view-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 1.25rem 2rem;
+  margin-block-end: 2.25rem;
+}
+
+.kicker {
+  margin: 0 0 1rem;
+  color: var(--accent-action);
+  font: 0.875rem/1.4 var(--font-mono);
+}
+
+.view-title {
+  margin: 0;
+  font-size: clamp(2.125rem, 4vw, 3.25rem);
+  font-weight: 700;
+}
+
+.view-subtitle {
+  max-width: 55ch;
+  margin: 1rem 0 0;
+  color: var(--ink-muted);
+  font-size: 1.2rem;
+}
+
+.last-updated {
+  display: block;
+  margin-block-start: 0.4rem;
+  font-size: 0.875rem;
+}
+
+.section-title {
+  margin: 0;
+  font-size: 1.4rem;
+  font-weight: 700;
+}
+
+.request-error {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.65rem;
+  margin-block-end: 1.25rem;
+  color: var(--danger);
+}
+
+/* Ruled listing rows: badge, copy, actions. */
+.rows {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.9rem 1.25rem;
+  padding-block: 1.35rem;
+  border-block-start: 1px solid var(--border);
+}
+
+.row-badge {
+  display: inline-grid;
+  flex: 0 0 auto;
+  place-items: center;
+  min-inline-size: 54px;
+  min-block-size: 54px;
+  padding: 0.5rem;
+  border: 0;
+  background: var(--surface-elevated);
+  color: var(--accent-hover);
+  font: 700 1.1rem/1.2 var(--font-mono);
+}
+
+.row-copy {
+  flex: 1 1 14rem;
+  min-width: 0;
+  color: var(--ink-muted);
+  overflow-wrap: anywhere;
+}
+
+.row-title {
+  margin: 0;
+  font-size: 1.25rem;
+  font-weight: 700;
+}
+
+.row-copy p {
+  margin: 0.25rem 0 0;
+}
+
+.row-meta,
+.row-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.45rem 0.6rem;
+}
+
+.row-meta {
+  margin-block-start: 0.6rem;
+}
+
+@media (max-width: 800px) {
+  .view-section {
+    padding-block: 2rem 2.75rem;
+  }
+
+  .view-subtitle {
+    font-size: 1.1rem;
+  }
+}

@@ -1,0 +1,3 @@
+interface:
+  display_name: "MUDcast Integration"
+  short_description: "Add independent MCSP v0.2 streaming to a MUD"

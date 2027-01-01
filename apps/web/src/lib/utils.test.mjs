@@ -1,11 +1,15 @@
 import { describe, it } from "node:test";
+import { renderFooter } from "../../../shared/chrome.mjs";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import {
   PLAYER_STACKED_MAX_WIDTH_PX,
+  clipIsUnlisted,
+  clipSavedLabel,
   fetchWithTimeout,
   isClipsDisabled,
   isLiveStream,
+  isUnlistedStream,
   playerStacksAtWidth,
   privacyModeLabel,
   readMcastTimeRange,
@@ -112,6 +116,64 @@ describe("App and PlayerStage timeout wiring (source)", () => {
     assert.match(stage, /isClipsDisabled/);
     assert.match(stage, /Clips are disabled by this broadcaster/);
   });
+
+  // The reviewed range is a snapshot of the hub's window, which moves forward
+  // with the live stream; the saved clip is whatever the hub holds at save time.
+  it("tells the viewer the reviewed range is the hub's window as read, and that saving publishes the window at save time", () => {
+    assert.match(stage, /Read at/);
+    assert.match(stage, /clipReadAt = new Date\(\)/);
+    assert.match(stage, /clipReadAt = null/);
+    assert.match(stage, /moves forward with the live stream/);
+    assert.match(stage, /at the moment you save/);
+    assert.match(stage, /<time datetime=\{clipReadAt\.toISOString\(\)\}>/);
+  });
+
+  it("reports what the hub actually published, from the record it returns, never the reviewed range", () => {
+    assert.match(stage, /clipSavedLabel\(data\)/);
+    assert.doesNotMatch(stage, /Public clip saved — share link copied/);
+    assert.equal(clipSavedLabel({ record: { duration_ms: 60_000 } }), "Public clip saved (1:00 published)");
+    assert.equal(clipSavedLabel({ record: { duration_ms: 4_323_000 } }), "Public clip saved (1:12:03 published)");
+    assert.equal(clipSavedLabel({ record: { duration_ms: 0 } }), "Public clip saved");
+    assert.equal(clipSavedLabel({ record: { duration_ms: "60000" } }), "Public clip saved", "a string is not a duration");
+    assert.equal(clipSavedLabel({}), "Public clip saved");
+    assert.equal(clipSavedLabel(null), "Public clip saved");
+  });
+
+  it("a clip from an unlisted stream is never called public: the hub's visibility on the response decides", () => {
+    const record = { clip_id: "c1", duration_ms: 60_000, unlisted: true };
+    assert.equal(clipSavedLabel({ visibility: "unlisted", record }), "Unlisted clip saved (1:00 published)");
+    assert.equal(clipSavedLabel({ record }), "Unlisted clip saved (1:00 published)", "the record's flag alone is enough");
+    assert.equal(clipSavedLabel({ visibility: "public", record: { duration_ms: 60_000 } }), "Public clip saved (1:00 published)");
+    assert.equal(clipSavedLabel({ visibility: "something-else", record: { duration_ms: 60_000 } }), "Public clip saved (1:00 published)", "unknown reads as public");
+    assert.equal(clipIsUnlisted({ visibility: "unlisted" }), true);
+    assert.equal(clipIsUnlisted({ record: { unlisted: true } }), true);
+    assert.equal(clipIsUnlisted({ visibility: "public" }), false);
+    assert.equal(clipIsUnlisted(undefined), false);
+    assert.equal(isUnlistedStream({ visibility: "unlisted" }), true);
+    assert.equal(isUnlistedStream({ visibility: "public" }), false);
+    assert.equal(isUnlistedStream({}), false, "an older hub that names no visibility is public");
+    assert.equal(isUnlistedStream(null), false);
+  });
+
+  it("a save the hub answered, or never answered, after the viewer switched streams is still reported, with its link when one exists", () => {
+    // Answered after the switch: no silent `return` before the clip is accounted for.
+    assert.doesNotMatch(stage, /if \(saveStreamId !== currentStreamId\) return;/);
+    assert.match(stage, /Clip save interrupted: you switched streams before the hub answered\. Check Recent Clips to see whether it was saved\./);
+    assert.match(stage, /before you switched streams\./);
+    assert.match(stage, /shareUrl: leftUrl/);
+    assert.match(stage, /Clip not saved: \$\{data\.message \|\| "the hub refused it"\}/);
+    // The outcome renders outside the review panel, which the switch closes.
+    const review = stage.indexOf("{#if reviewOpen && canReviewClip}");
+    const feedback = stage.indexOf("{#if clipFeedback}");
+    // The {:else} of the outer stage block (the standby screen), not one inside the review panel.
+    const split = stage.indexOf('{:else}\n    <div class="empty-stage">');
+    assert.ok(review !== -1 && feedback !== -1 && split !== -1);
+    assert.ok(review < feedback && feedback < split, "clip feedback is a sibling after the review panel");
+    // The review panel's own block closes before the feedback block opens.
+    assert.ok(stage.indexOf("{/if}", review) !== -1 && stage.lastIndexOf("{/if}", feedback) > review, "the review panel is closed above the feedback");
+    assert.equal(stage.split("{#if clipFeedback}").length - 1, 1, "rendered once");
+    assert.match(stage, /role="status">\s*\{clipFeedback\.text\}/);
+  });
 });
 
 describe("playerStacksAtWidth (mirrors the player container query)", () => {
@@ -159,16 +221,28 @@ describe("mobile nav, zoom, and touch reach (source contract)", () => {
     assert.match(navListBlock, /flex-wrap:\s*wrap/);
     assert.doesNotMatch(navListBlock, /overflow-x:\s*auto/);
     assert.doesNotMatch(header, /navListEl|list\.scrollTo\(/);
-    for (const label of ["Live", "Clips", "MUDs", "Dev Kit", "Docs"]) {
-      assert.match(header, new RegExp(label));
+    const shared = read("../../../shared/chrome.mjs");
+    assert.match(header, /\{#each PRIMARY_NAV as/);
+    assert.match(header, /\{@html BRAND_SVG\}/);
+    assert.match(renderFooter(), /href="\/docs\/community\/"[^>]*>Community<\/a>/);
+    for (const label of ["Watch", "Clips", "MUDs", "Dev Kit", "Docs", "Community", "Contribute"]) {
+      assert.match(shared, new RegExp(`label: '${label}'`));
     }
   });
 
   it("keeps nav and theme targets at 44px on coarse pointers and narrow widths", () => {
     assert.match(header, /\.nav-tab \{[^}]*min-block-size:\s*44px/s);
     assert.doesNotMatch(header, /min-block-size:\s*(38|40|42)px/);
-    assert.match(header, /@media \(pointer: coarse\) \{[^@]*\.theme-btn \{[^}]*min-block-size:\s*44px/s);
-    assert.match(header, /@media \(max-width: 700px\)[\s\S]*\.theme-btn \{[^}]*white-space:\s*normal/s);
+    assert.match(header, /\.theme-picker \{[^}]*min-inline-size:\s*44px;[^}]*min-block-size:\s*44px/s);
+  });
+
+  it("keeps all themes in one named native select outside the collapsed navigation", () => {
+    const picker = header.slice(header.indexOf('<label class="theme-picker"'), header.indexOf("<BroadcastMenu"));
+    assert.match(picker, /<select\s+aria-label="Color theme"\s+value=\{theme\}/);
+    assert.match(picker, /onchange=\{[^}]*onSelectTheme\(/);
+    assert.deepEqual([...picker.matchAll(/<option value="([^"]+)"/g)].map(m => m[1]), ["dark", "light", "high-contrast"]);
+    assert.doesNotMatch(header, /class="theme-btn"/);
+    assert.match(header, /\.theme-picker:has\(select:focus-visible\)\s*\{[^}]*outline: 3px/);
   });
 
   it("unsticks the sticky header in short landscape / high-zoom heights", () => {
@@ -185,10 +259,6 @@ describe("mobile nav, zoom, and touch reach (source contract)", () => {
     assert.match(stage, /@media \(max-height: 600px\) \{[\s\S]*?\.terminal-wrap \{[^}]*height:\s*clamp\(300px, 55dvh, 480px\)/s);
   });
 
-  it("does not clip the empty-state BroadcastMenu popover inside the card", () => {
-    assert.match(stage, /\.player-card\.is-empty \{\s*overflow:\s*visible/s);
-  });
-
   it("gives shared buttons and inputs 44px targets on coarse pointers", () => {
     assert.match(tokens, /@media \(pointer: coarse\), \(max-width: 640px\) \{[\s\S]*?\.btn-sm \{[^}]*min-block-size:\s*44px/s);
     assert.doesNotMatch(tokens, /min-block-size:\s*42px/);
@@ -203,7 +273,10 @@ describe("mobile nav, zoom, and touch reach (source contract)", () => {
   });
 
   it("prevents grid min-content from overflowing narrow/zoomed viewports", () => {
-    assert.match(clipsGrid, /minmax\(min\(100%, 260px\), 1fr\)/);
+    const views = read("../styles/views.css");
+    assert.match(clipsGrid, /<li class="row">/);
+    assert.match(views, /\.row \{[^}]*flex-wrap:\s*wrap/s);
+    assert.match(views, /\.row-copy \{[^}]*min-width:\s*0/s);
     assert.equal(devkit.match(/minmax\(min\(100%, 210px\), 1fr\)/g)?.length, 2);
     assert.match(devkit, /\.snippet-head \{[^}]*flex-wrap:\s*wrap/s);
     assert.match(sidebar, /\.channel-mud,\s*\.channel-title \{[^}]*min-width:\s*0/s);
@@ -214,8 +287,12 @@ describe("mobile nav, zoom, and touch reach (source contract)", () => {
     const start = stage.indexOf('<div class="empty-stage">');
     assert.notEqual(start, -1);
     const emptyMarkup = stage.slice(start, stage.indexOf("</section>", start));
-    assert.match(emptyMarkup, /Watch a sample adventure/);
-    assert.match(emptyMarkup, /<BroadcastMenu/);
+    assert.match(emptyMarkup, /<a class="demo-link" href="\/\?demo=1">/);
+    assert.match(emptyMarkup, /Play sample/);
+    assert.match(emptyMarkup, /Open \.mcast/);
+    assert.doesNotMatch(emptyMarkup, /Watch a text adventure unfold/);
+    assert.match(emptyMarkup, /href="\/pair"/);
+    assert.doesNotMatch(emptyMarkup, /<BroadcastMenu/);
     assert.doesNotMatch(emptyMarkup, /Save Clip|Download \.mcast|Play this MUD/);
     assert.match(emptyMarkup, /disabled=\{sampleLoading\}/);
     assert.match(emptyMarkup, /is offline/);
@@ -228,6 +305,16 @@ describe("mobile nav, zoom, and touch reach (source contract)", () => {
     assert.match(app, /if \(activeView === "live"\) \{\s*if \(paramClip\)/);
     assert.match(app, /addEventListener\("popstate", handlePopState\)/);
     assert.match(app, /removeEventListener\("popstate", handlePopState\)/);
+  });
+
+  it("offers Watch to Play whenever the watched stream supplies play_url (B4)", () => {
+    // The funnel must not vanish once the player is ready: watching is
+    // exactly when Play matters. safeHttpUrl still gates the href itself.
+    assert.match(stage, /\{#if playUrl\}/);
+    assert.doesNotMatch(stage, /playUrl && \(!playerReady/);
+    assert.match(stage, /href=\{playUrl\}/);
+    assert.match(mudsView, /recency|most recently started/);
+    assert.match(mudsView, /playersCrawled/);
   });
 
   it("renders hub policy fields only when supplied (A1 types gap)", () => {

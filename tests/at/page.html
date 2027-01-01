@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Assistive technology walkthrough — MUDcast test page</title>
+    <script src="/at/hub-stub.js"></script>
+    <style>
+      body { margin: 0 auto; max-width: 70rem; padding: 1rem; font: 1rem/1.5 system-ui, sans-serif; color-scheme: light dark; }
+      fieldset { margin-block: 1rem; }
+      button, input, select { font: inherit; min-block-size: 2.75rem; }
+    </style>
+  </head>
+  <body>
+    <h1>Walkthrough test page</h1>
+    <p>Everything here is invented and stays on this computer. Follow docs/AT-WALKTHROUGH.md.</p>
+
+    <h2>Test controls</h2>
+    <fieldset>
+      <legend>Source</legend>
+      <button type="button" data-do="live">Start live stream</button>
+      <button type="button" data-do="replay-short">Load 5-second replay</button>
+      <button type="button" data-do="replay-long">Load 90-second replay, paused</button>
+    </fieldset>
+    <fieldset>
+      <legend>Game events</legend>
+      <button type="button" data-do="flow">Start steady output</button>
+      <button type="button" data-do="flow-stop">Stop steady output</button>
+      <button type="button" data-do="burst">Send 200 lines at once</button>
+      <button type="button" data-do="move">Change room</button>
+      <button type="button" data-do="fight">Fight a goblin</button>
+      <button type="button" data-do="fight-next">Switch to an orc</button>
+      <button type="button" data-do="fight-end">End the fight</button>
+      <button type="button" data-do="decide">AI decision</button>
+      <button type="button" data-do="marker">Marker</button>
+    </fieldset>
+    <fieldset>
+      <legend>Interruptions, after a 5-second wait so you can move into the player</legend>
+      <button type="button" data-do="mask">Hide location for 10 seconds</button>
+      <button type="button" data-do="blackout">Black out for 10 seconds</button>
+      <button type="button" data-do="drop">Drop the connection for 5 seconds</button>
+      <button type="button" data-do="end">End the stream</button>
+    </fieldset>
+    <p>
+      <label>Text field for the shortcut check <input id="notes" type="text" autocomplete="off" /></label>
+      <label>Player theme
+        <select id="theme"><option>dark</option><option>light</option><option>high-contrast</option><option>paperback</option></select>
+      </label>
+    </p>
+
+    <h2>Player</h2>
+    <mudcast-player id="player"></mudcast-player>
+
+    <script type="module">
+      import "/packages/player/mudcast-player.js";
+      const player = document.getElementById("player");
+      const hub = window.testHub;
+      const later = (fn, undo, ms) => setTimeout(() => { fn(); if (undo) setTimeout(undo, ms); }, 5000);
+      const actions = {
+        live: () => { hub.reset(); player.loadStream("synthetic", location.origin); },
+        "replay-short": () => player.loadMcast(hub.replay(5)),
+        "replay-long": () => player.loadMcast(hub.replay(90), { autoplay: false }),
+        flow: () => hub.flow(true),
+        "flow-stop": () => hub.flow(false),
+        burst: () => hub.lines(200),
+        move: () => hub.move(),
+        fight: () => hub.fight("a goblin"),
+        "fight-next": () => hub.fight("an orc", "looks angry"),
+        "fight-end": () => hub.fight(null),
+        decide: () => hub.decide(),
+        marker: () => hub.marker(),
+        mask: () => later(() => hub.mask("map"), () => hub.mask("none"), 10000),
+        blackout: () => later(() => hub.panic(), () => hub.mask("none"), 10000),
+        drop: () => later(() => hub.drop(5000)),
+        end: () => later(() => hub.end()),
+      };
+      document.addEventListener("click", (e) => actions[e.target.closest("[data-do]")?.dataset.do]?.());
+      const theme = document.getElementById("theme");
+      theme.value = player.getAttribute("theme");
+      theme.addEventListener("change", () => player.setAttribute("theme", theme.value));
+    </script>
+  </body>
+</html>

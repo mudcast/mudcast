@@ -1,0 +1,37 @@
+---
+import Default from '@astrojs/starlight/components/Search.astro';
+---
+
+<Default />
+
+<script>
+  // Starlight names the button "Search" while also showing the shortcut keys.
+  // Let the name come from the content so it includes everything visible.
+  const button = document.querySelector('site-search button[data-open-modal]');
+  const label = button?.querySelector(':scope > span');
+  if (button && label) {
+    button.removeAttribute('aria-label');
+    label.removeAttribute('aria-hidden');
+    label.className = 'mc-search-label';
+  }
+
+  // Pagefind shows "5 results for x" as plain text. Repeat it in a live region
+  // that exists beforehand, inside the dialog because a modal hides the rest.
+  const dialog = document.querySelector('site-search dialog');
+  if (dialog) {
+    const status = document.createElement('div');
+    status.className = 'sr-only';
+    status.setAttribute('role', 'status');
+    dialog.append(status);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const report = () => {
+      const text = dialog.querySelector('.pagefind-ui__message')?.textContent?.trim() ?? '';
+      if (status.textContent !== text) status.textContent = text;
+    };
+    new MutationObserver((records) => {
+      if (records.every(({ target }) => status.contains(target))) return;
+      clearTimeout(timer);
+      timer = setTimeout(report, 500); // wait for a pause in typing
+    }).observe(dialog, { childList: true, characterData: true, subtree: true });
+  }
+</script>

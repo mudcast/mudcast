@@ -2,43 +2,43 @@
 
 :root {
   /* Typography */
-  --sl-font: 'Inter', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
-  --sl-font-mono: 'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --sl-font: 'Fira Sans', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  --sl-font-mono: 'Fira Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 
   /* Dark Mode (Default) */
-  --sl-color-white: #f8fafc;
-  --sl-color-gray-1: #e2e8f0;
-  --sl-color-gray-2: #cbd5e1;
-  --sl-color-gray-3: #94a3b8;
+  --sl-color-white: #f6f6ed;
+  --sl-color-gray-1: #e2e4dd;
+  --sl-color-gray-2: #c3d0da;
+  --sl-color-gray-3: #a1b2bf;
   --sl-color-gray-4: #475569;
-  --sl-color-gray-5: #334155;
-  --sl-color-gray-6: #1e293b;
-  --sl-color-black: #0f172a;
+  --sl-color-gray-5: #334b60;
+  --sl-color-gray-6: #101c26;
+  --sl-color-black: #090e13;
 
   --sl-color-accent-low: #172554;
-  --sl-color-accent: #3b82f6;
-  --sl-color-accent-high: #93c5fd;
+  --sl-color-accent: #65afff;
+  --sl-color-accent-high: #65afff;
 
-  --sl-color-bg: #0f172a;
-  --sl-color-bg-nav: #0f172a;
-  --sl-color-bg-sidebar: #1e293b;
-  --sl-color-bg-inline-code: #1e293b;
-  --sl-color-hairline-light: #334155;
-  --sl-color-hairline: #334155;
+  --sl-color-bg: #090e13;
+  --sl-color-bg-nav: #0c131c;
+  --sl-color-bg-sidebar: #090e13;
+  --sl-color-bg-inline-code: #101c26;
+  --sl-color-hairline-light: #334b60;
+  --sl-color-hairline: #334b60;
   --sl-color-hairline-shade: #080d18;
 
   /* Semantic MUDcast tokens */
-  --mc-bg: #0f172a;
-  --mc-surface: #1e293b;
-  --mc-surface-elevated: #263348;
+  --mc-bg: #090e13;
+  --mc-surface: #101c26;
+  --mc-surface-elevated: #152534;
   --mc-terminal-bg: #080d18;
-  --mc-border: #334155;
-  --mc-border-strong: #475569;
-  --mc-ink: #f8fafc;
-  --mc-ink-muted: #94a3b8;
-  --mc-accent: #3b82f6;
-  --mc-accent-hover: #2563eb;
-  --mc-accent-ink: #ffffff;
+  --mc-border: #334b60;
+  --mc-border-strong: #5d7892;
+  --mc-ink: #f6f6ed;
+  --mc-ink-muted: #a1b2bf;
+  --mc-accent: #ffc461;
+  --mc-accent-hover: #ffda91;
+  --mc-accent-ink: #161309;
   --mc-live: #ef4444;
   --mc-verified: #10b981;
 }
@@ -72,7 +72,7 @@
   --mc-surface-elevated: #f1f5f9;
   --mc-terminal-bg: #0f172a;
   --mc-border: #cbd5e1;
-  --mc-border-strong: #94a3b8;
+  --mc-border-strong: #6d8191;
   --mc-ink: #0f172a;
   --mc-ink-muted: #475569;
   --mc-accent: #2563eb;
@@ -83,40 +83,58 @@
 }
 
 /* WCAG AAA High Contrast Mode */
-@media (prefers-contrast: more) {
-  :root,
-  :root[data-theme='light'] {
-    --sl-color-bg: #000000;
-    --sl-color-bg-nav: #000000;
-    --sl-color-bg-sidebar: #000000;
-    --sl-color-bg-inline-code: #141414;
-    --sl-color-white: #ffffff;
-    --sl-color-gray-1: #ffffff;
-    --sl-color-gray-2: #e5e5e5;
-    --sl-color-gray-3: #e5e5e5;
-    --sl-color-gray-5: #00ffff;
-    --sl-color-gray-6: #141414;
-    --sl-color-black: #000000;
-    --sl-color-accent: #ffff00;
-    --sl-color-accent-high: #ffff00;
-    --sl-color-accent-low: #141414;
-    --sl-color-hairline-light: #00ffff;
-    --sl-color-hairline: #00ffff;
+:root[data-theme='high-contrast'] {
+  color-scheme: dark;
+  --sl-color-bg: #000000;
+  --sl-color-bg-nav: #000000;
+  --sl-color-bg-sidebar: #000000;
+  --sl-color-bg-inline-code: #141414;
+  --sl-color-white: #ffffff;
+  --sl-color-gray-1: #ffffff;
+  --sl-color-gray-2: #e5e5e5;
+  --sl-color-gray-3: #e5e5e5;
+  --sl-color-gray-5: #00ffff;
+  --sl-color-gray-6: #141414;
+  --sl-color-black: #000000;
+  --sl-color-accent: #ffff00;
+  --sl-color-accent-high: #ffff00;
+  --sl-color-accent-low: #141414;
+  --sl-color-hairline-light: #00ffff;
+  --sl-color-hairline: #00ffff;
 
-    --mc-bg: #000000;
-    --mc-surface: #000000;
-    --mc-surface-elevated: #141414;
-    --mc-terminal-bg: #000000;
-    --mc-border: #00ffff;
-    --mc-border-strong: #ffff00;
-    --mc-ink: #ffffff;
-    --mc-ink-muted: #e5e5e5;
-    --mc-accent: #ffff00;
-    --mc-accent-hover: #00ffff;
-    --mc-accent-ink: #000000;
-    --mc-live: #ff4d4d;
-    --mc-verified: #00ff88;
-  }
+  --mc-bg: #000000;
+  --mc-surface: #000000;
+  --mc-surface-elevated: #141414;
+  --mc-terminal-bg: #000000;
+  --mc-border: #00ffff;
+  --mc-border-strong: #ffff00;
+  --mc-ink: #ffffff;
+  --mc-ink-muted: #e5e5e5;
+  --mc-accent: #ffff00;
+  --mc-accent-hover: #00ffff;
+  --mc-accent-ink: #000000;
+  --mc-live: #ff4d4d;
+  --mc-verified: #00ff88;
+}
+
+/* Code blocks only know a dark and a light theme, and on a light system pick the
+   light one for High Contrast. Use the dark token colors (--0) on
+   black instead, lifted to at least 7:1. */
+:root[data-theme='high-contrast'] .expressive-code {
+  --ec-codeBg: #000000;
+  --ec-codeFg: #ffffff;
+  --ec-brdCol: #00ffff;
+  --ec-frm-edBg: #000000;
+  --ec-frm-trmBg: #000000;
+  --ec-frm-edTabBarBg: #000000;
+  --ec-frm-edActTabBg: #000000;
+  --ec-frm-edActTabFg: #ffffff;
+  --ec-frm-trmTtbBg: #000000;
+  --ec-frm-trmTtbFg: #ffffff;
+  --ec-frm-inlBtnFg: #ffffff;
+}
+:root[data-theme='high-contrast'] .expressive-code .ec-line span[style^='--'] {
+  color: oklch(from var(--0, #ffffff) max(l, 0.75) c h) !important;
 }
 
 /* High-contrast 3px keyboard focus rings */
@@ -139,16 +157,188 @@ code {
   font-family: var(--sl-font-mono);
 }
 
-.expressive-code pre {
-  border: 1px solid var(--mc-border);
-  border-radius: 6px;
+/* A single fixed bar keeps Starlight search and the guide sidebar. */
+:root {
+  --sl-nav-height: 4.6875rem;
+  --sl-nav-pad-x: clamp(.75rem, 3vw, 3.25rem);
+  --sl-content-width: 42rem;
+  --sl-sidebar-width: 17rem;
+  --sl-text-body: 1.125rem;
+}
+.page > header.header {
+  padding-block: 0;
+  border-bottom-color: var(--mc-border);
+}
+.mc-docs-header {
+  height: 100%;
+  max-width: 76.25rem;
+  margin-inline: auto;
+  display: flex;
+  align-items: center;
+  gap: clamp(.6rem, 1.25vw, 1.5rem);
+}
+.mc-docs-header .mc-chrome { background: transparent; }
+.mc-docs-header .mc-strip { margin-inline-end: auto; }
+.mc-docs-header .mc-nav-wide a {
+  min-block-size: calc(var(--sl-nav-height) - 1px);
+  border-block-end: 3px solid transparent;
+  padding-block-start: 3px;
+  font-size: 1rem;
+}
+.mc-docs-header .mc-nav-wide a[aria-current] {
+  border-color: var(--mc-accent);
+  text-decoration: none;
+}
+/* Forced colors paint transparent borders, which would underline every tab. */
+@media (forced-colors: active) {
+  .mc-docs-header .mc-nav-wide a:not([aria-current]) { border-color: Canvas; }
+  .mc-docs-header .mc-nav-wide a[aria-current] { border-color: Highlight; }
+}
+.mc-docs-header site-search { flex: 0 1 auto; min-width: 0; }
+.mc-docs-header site-search button[data-open-modal] {
+  width: auto;
+  min-height: 44px;
+  background: transparent;
+  border-color: var(--mc-border);
+  border-radius: 3px;
+}
+.mc-docs-action { white-space: nowrap; }
+.mc-docs-header .mc-nav-menu nav { inset-inline: 0 auto; }
+@media (max-width: 74rem) {
+  .mc-docs-header site-search kbd { display: none; }
+  .mc-search-label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+}
+@media (max-width: 50rem) {
+  :root { --sl-nav-height: 3.8125rem; --sl-text-body: 1.0625rem; }
+  .mc-docs-header { gap: .45rem; }
+  .mc-docs-header .mc-nav-menu nav { inset-inline: auto 0; min-width: 12rem; }
+  .mc-docs-header .mc-strip { margin-inline: auto 0; }
+  .mc-docs-header .mc-brand-icon { width: 8.5rem; }
+  .mc-docs-header site-search button[data-open-modal] { min-width: 2.5rem; padding-inline: .4rem; }
+}
+/* Keep the picker in the header, including on pages without a sidebar. */
+.mobile-preferences .mc-theme-picker { display: none; }
+.mc-theme-picker {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  width: 44px;
+  height: 44px;
+  color: var(--mc-ink-muted);
+}
+.mc-theme-picker select {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  cursor: pointer;
+  font-size: 1rem;
+}
+.mc-theme-picker:hover, .mc-theme-picker:focus-within { color: var(--mc-ink); }
+.mc-theme-picker:has(select:focus-visible) {
+  outline: 3px solid var(--mc-accent);
+  outline-offset: 2px;
+}
+html:not([data-theme="dark"]) .theme-dark,
+html:not([data-theme="light"]) .theme-light,
+html:not([data-theme="high-contrast"]) .theme-contrast { display: none; }
+@media (max-width: 28rem) {
+  .mc-docs-action { display: none; }
+  .mc-docs-header { gap: .2rem; }
+  .mc-docs-header .mc-brand-icon { width: clamp(5rem, 28vw, 8.5rem); }
+  .mc-docs-header .mc-nav-menu nav { min-width: min(10rem, 44vw); }
+}
+.sl-markdown-content { line-height: 1.65; }
+.sl-markdown-content a { text-underline-offset: .2em; }
+main h1 { font-size: clamp(2rem, 4vw, 3.25rem); letter-spacing: -.025em; }
+.sl-markdown-content h2 { font-size: 1.625rem; letter-spacing: -.02em; }
+.sl-markdown-content .starlight-aside {
+  padding: 0 0 0 1.125rem;
+  border: 0;
+  border-inline-start: 2px solid var(--mc-accent);
+  border-radius: 0;
+  background: transparent;
+  font-size: 1rem;
+}
+.sl-markdown-content .starlight-aside__title { color: var(--mc-accent); }
+.sidebar-content summary .large, .right-sidebar h2 {
+  color: var(--mc-accent);
+  font: .875rem/1.6 var(--sl-font-mono);
+}
+.sidebar-content a[aria-current='page'], .right-sidebar a[aria-current] {
+  font-weight: 600;
+  color: var(--sl-color-accent-high);
+  background: transparent;
+}
+.sidebar-content a, .right-sidebar a { padding-block: .4rem; }
+.expressive-code pre { border: 0; border-inline-start: 2px solid var(--sl-color-accent-high); border-radius: 0; }
+
+/* Footer spans the page and scrolls over the fixed sidebars. */
+.mc-docs-footer {
+  position: relative;
 }
 
-/* Brand wordmark weight */
-.site-title {
-  font-weight: 700;
-  letter-spacing: -0.015em;
-  gap: 0.6rem;
+@media (min-width: 50rem) {
+  .mc-docs-footer {
+    z-index: calc(var(--sl-z-index-menu) + 1);
+  }
+
+  .sidebar-pane {
+    inset-block-end: var(--mc-footer-overlap, 0px);
+  }
+
+  .right-sidebar {
+    height: calc(100vh - var(--mc-footer-overlap, 0px));
+  }
+}
+
+/* Splash page: a compact introduction instead of a tall, half-empty hero. */
+.hero {
+  grid-template-columns: minmax(0, 1fr);
+  padding-block: 1.5rem 0.5rem;
+}
+
+.hero h1 {
+  max-width: 24ch;
+  font-size: clamp(2rem, 1.4rem + 2vw, 2.75rem);
+  text-wrap: balance;
+}
+
+.hero .copy > .tagline {
+  max-width: 65ch;
+  font-size: 1.125rem;
+}
+
+/* One accent for cards and tips, not Starlight's rotating pastels. */
+.card {
+  --sl-card-border: var(--mc-border-strong);
+  --sl-card-bg: transparent;
+  background: var(--mc-surface);
+  border-color: var(--mc-border);
+  border-radius: 3px;
+  padding: 1.25rem;
+}
+
+.card .icon {
+  color: var(--sl-color-accent-high);
+}
+
+.starlight-aside--tip {
+  --sl-color-asides-border: var(--mc-border);
+  --sl-color-asides-text-accent: var(--sl-color-accent-high);
+  background: var(--mc-surface);
+  border: 1px solid var(--mc-border);
+  border-radius: 3px;
 }
 
 /* Respect reduced motion */

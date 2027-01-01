@@ -1,23 +1,48 @@
 <script lang="ts">
+  import Button from "./ui/button/Button.svelte";
+
   interface Props {
     label?: string;
     compact?: boolean;
+    /* "primary" (default) is the header Go Live CTA. "secondary" keeps
+       the same menu where another action already carries the stage. */
+    variant?: "primary" | "secondary";
   }
 
-  let { label = "Go Live", compact = false }: Props = $props();
+  let { label = "Go live", compact = false, variant = "primary" }: Props = $props();
+
+  let menuEl = $state<HTMLDetailsElement | null>(null);
+  let summaryEl = $state<HTMLElement | null>(null);
+
+  /* Window listener (not on <details>): closes only when focus is
+     inside this menu, and returns focus to its summary. */
+  function handleMenuKeydown(event: KeyboardEvent) {
+    if (event.key !== "Escape" || !menuEl?.open) return;
+    if (document.activeElement && menuEl.contains(document.activeElement)) {
+      menuEl.open = false;
+      summaryEl?.focus({ preventScroll: true });
+    }
+  }
+
+  /* Tabbing past the last choice closes the menu, so it cannot cover what
+     has focus next. A null target is a click or a window switch. */
+  function handleFocusOut(event: FocusEvent) {
+    const next = event.relatedTarget;
+    if (menuEl?.open && next instanceof Node && !menuEl.contains(next)) menuEl.open = false;
+  }
 </script>
 
-<details class={["broadcast-menu", compact && "is-compact"]}>
-  <summary class="btn btn-primary broadcast-summary">
-    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-      <circle cx="12" cy="12" r="2.2" fill="currentColor" />
-      <path
-        d="M8.5 8.5a5 5 0 0 0 0 7m7-7a5 5 0 0 1 0 7M5.5 5.5a9.2 9.2 0 0 0 0 13m13-13a9.2 9.2 0 0 1 0 13"
-        stroke="currentColor"
-        stroke-width="1.9"
-        stroke-linecap="round"
-      />
-    </svg>
+<svelte:window onkeydown={handleMenuKeydown} />
+
+<details
+  bind:this={menuEl}
+  onfocusout={handleFocusOut}
+  class={["broadcast-menu", compact && "is-compact", variant === "secondary" && "is-secondary"]}
+>
+  <summary
+    bind:this={summaryEl}
+    class={["btn", "broadcast-summary", variant === "primary" && "btn-primary"]}
+  >
     <span>{label}</span>
     <svg class="chevron" width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
       <path d="m4 6 4 4 4-4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
@@ -26,14 +51,14 @@
 
   <div class="broadcast-popover">
     <p class="menu-intro">Pair a client that already has a code, or start with the setup guide.</p>
-    <a class="menu-choice" href="/pair">
+    <Button variant="ghost" class="menu-choice" href="/pair">
       <span class="choice-title">I have a code</span>
       <span class="choice-desc">Approve your client’s short pairing code.</span>
-    </a>
-    <a class="menu-choice" href="/docs/guides/go-live/">
+    </Button>
+    <Button variant="ghost" class="menu-choice" href="/docs/guides/go-live/">
       <span class="choice-title">Set up my client</span>
       <span class="choice-desc">Get a code with Mudlet, TinTin++, or mudcast proxy.</span>
-    </a>
+    </Button>
   </div>
 </details>
 
@@ -46,6 +71,17 @@
   .broadcast-summary {
     list-style: none;
     user-select: none;
+  }
+
+  /* <summary> is not matched by the global button focus rule in
+     tokens.css, so give the disclosure the same visible ring. */
+  .broadcast-summary:focus-visible {
+    outline: 3px solid var(--accent);
+    outline-offset: 2px;
+  }
+
+  .is-secondary .broadcast-summary {
+    border-color: var(--border-strong);
   }
 
   .broadcast-summary::-webkit-details-marker {
@@ -80,11 +116,11 @@
   .menu-intro {
     margin: 0.15rem 0.25rem 0.6rem;
     color: var(--ink-muted);
-    font-size: 0.8rem;
+    font-size: 0.95rem;
     line-height: 1.45;
   }
 
-  .menu-choice {
+  .broadcast-popover :global(.menu-choice) {
     display: flex;
     flex-direction: column;
     gap: 0.15rem;
@@ -96,19 +132,19 @@
     text-decoration: none;
   }
 
-  .menu-choice:hover,
-  .menu-choice:focus-visible {
+  .broadcast-popover :global(.menu-choice):hover,
+  .broadcast-popover :global(.menu-choice):focus-visible {
     background: var(--surface-elevated);
   }
 
   .choice-title {
-    font-size: 0.88rem;
-    font-weight: 650;
+    font-size: 1rem;
+    font-weight: 600;
   }
 
   .choice-desc {
     color: var(--ink-muted);
-    font-size: 0.78rem;
+    font-size: 0.9rem;
     line-height: 1.4;
   }
 

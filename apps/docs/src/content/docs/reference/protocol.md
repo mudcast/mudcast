@@ -10,7 +10,15 @@ For the complete normative draft, see the specification in the main repository:
 - [`docs/spec/MCSP-v0.2.md` (GitHub blob)](https://github.com/mudcast/mudcast/blob/main/docs/spec/MCSP-v0.2.md)
 - [Raw spec (plain text, for agents)](https://raw.githubusercontent.com/mudcast/mudcast/main/docs/spec/MCSP-v0.2.md)
 
-This page is a concise companion to the spec, not a substitute for it; where wording differs, the spec is authoritative.
+This page is a concise companion to the spec. Where wording differs, the spec is authoritative.
+
+Start here if you build a bridge, a TUI, or another producer:
+
+- Read the spec sections for your transport. The fixtures show golden request and reply shapes.
+- Use the [`envelopes.json` fixture](https://github.com/mudcast/mudcast/blob/main/docs/spec/fixtures/envelopes.json) for hello, welcome, ack and batch ack examples.
+- For JavaScript, follow [Build a Custom Client](/docs/guides/custom-client/).
+- For Go, follow the [Native Server SDK guide](/docs/guides/native-server/). The `sdk/go` directory holds the Go SDK.
+- From a repository checkout, read `skills/mudcast-integration/SKILL.md` for bridge pairing, panic and synthetic test rules. Follow the local checkout copy.
 
 ---
 
@@ -25,7 +33,8 @@ t_pub           = t_now - effective_delay
 
 - Frames arriving in the delay ring `[t_pub, t_now]` remain **unpublished in memory only**.
 - **No consumer surface may ever read ahead of `t_pub`:** live WebSocket fanout (`/v1/watch/{id}`), late-joiner `init` snapshots, `GET /v1/streams`, `GET /v1/muds/{slug}/badge.svg`, `.mcast` clip export, and AI decision traces all advance strictly as frames cross `t_pub`.
-- Increasing delay never leaks future frames early; decreasing delay never reorders monotonic `seq` numbers.
+- Increasing delay never leaks future frames early. Decreasing delay never reorders monotonic `seq` numbers.
+- A hub floor or a MUD policy floor can raise the effective delay above the streamer delay. Read the effective value in the welcome, the batch ack, or the `init` snapshot. Show that value to the broadcaster.
 
 ---
 
@@ -44,7 +53,7 @@ t_pub           = t_now - effective_delay
 - **Transports:**
   - WebSocket ingest (`GET /v1/ingest`) and viewer fanout (`GET /v1/watch/{id}`)
   - HTTPS micro-batch ingest (`POST /v1/ingest/batch`, ~250ms, enabling zero-dependency pure-Lua clients like Mudlet)
-- **Handshake** — Send a hello inside a WebSocket ingest envelope. Use the hub's welcome limits. Continue above `last_seq` after reconnect.
+- **Handshake** — Send a hello inside a WebSocket ingest envelope. The hello carries `type: "hello"`, `protocol: "mcsp/0.2"`, and a `meta` object. Read the welcome reply before you send game output. The welcome gives `effective_delay_sec`, `max_frame_bytes`, `heartbeat_sec` and `last_seq`. Stay inside those limits. After a reconnect, continue numbering above `last_seq`. The `envelopes.json` fixture shows each shape.
 - **Ordering** — Use positive, increasing sequence numbers per session and pane. Retry HTTP batches with an identical body and batch ID.
 - **Panic** — Stop local capture before sending. Wait for an acknowledgement with type `ack`, code `p` and the matching sequence number. On HTTP use a dedicated batch and check the returned batch ID and accepted count.
 - **Failures** — Check the structured error code, message and retryable flag. Back off before retrying a full queue.
@@ -55,7 +64,7 @@ An ingest frame is a JSON object such as `{"seq":1,"dt_ms":0,"code":"o","data":"
 
 | Code | Name | Payload / Purpose |
 |---|---|---|
-| `init` | Delayed Snapshot | Metadata, capabilities, `term`, `gmcp_latest`, last 150 lines of SGR-clean scrollback, recent `a` decisions (all at `<= t_pub`). |
+| `init` | Delayed Snapshot | Metadata, capabilities, `term`, `gmcp_latest`, last 150 lines of SGR-clean scrollback, recent `a` decisions, and `visibility` (all at `<= t_pub`). Treat a missing `visibility` as `public`. Show `unlisted` streams as link-only. |
 | `o` | Output | UTF-8 terminal text with ANSI SGR color sequences. |
 | `g` | GMCP State | Structured GMCP update (`{"pkg": "Char.Vitals", "data": {...}}`). |
 | `m` | Marker | Clip or chapter bookmark (`{"label": "...", "kind": "clip"|"chapter"}`). |
@@ -71,8 +80,10 @@ An ingest frame is a JSON object such as `{"seq":1,"dt_ms":0,"code":"o","data":"
 
 `.mcast` files are plain UTF-8 Newline-Delimited JSON (NDJSON) modeled on delta-timestamped `asciicast v3` semantics:
 
-The header describes the stream and terminal. Subsequent rows are `[dt_ms, code, data, pane?]`. Compare the [batch and replay fixtures](https://github.com/mudcast/mudcast/tree/main/docs/spec/fixtures).
+Line 1 is a header object. It describes the stream and the terminal. Each later line is a frame row such as `[0,"o","Café square\n"]`. The row shape is `[dt_ms, code, data, pane?]`. Compare the [batch and replay fixtures](https://github.com/mudcast/mudcast/tree/main/docs/spec/fixtures).
+
+To replay a file locally, use `parseMcast` and `McastReplayer` from `@mudcast/core`. The snippet in `docs/spec/README.md` in the repository sends nothing to a hub.
 
 ## Security and CORS
 
-Wildcard CORS is limited to public reads and preflights for `/v1/streams`, its clip export, `/v1/watch/{id}` and `/packages/*`. Directory listings and saved clips are public without wildcard CORS. Cross-site image tags can display badges. Pairing, ingest, listing verification and clip creation do not grant wildcard access.
+Wildcard CORS covers public reads only. It applies to `GET`, `HEAD` and `OPTIONS` requests for `/v1/streams`, `/v1/streams/{id}`, `/v1/streams/{id}/clip.mcast`, `/v1/watch/{id}` and `/packages/*`. Directory listings and saved clips stay public without wildcard CORS. Cross-site image tags can still display badges. Pairing, ingest, listing verification and clip creation get no wildcard access. Serve producer pages from the hub origin.

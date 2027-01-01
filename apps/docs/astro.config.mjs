@@ -7,16 +7,12 @@ import starlight from '@astrojs/starlight';
 export default defineConfig({
   site: 'https://mudcast.org',
   base: '/docs/',
+  vite: { server: { fs: { allow: ['.', '../shared'] } } },
   integrations: [
     starlight({
       title: 'MUDcast Docs',
       description:
         'Open live-streaming protocol, zero-build player, CLI proxy, and MUD Admin Dev Kit for text-based MUDs.',
-      logo: {
-        dark: './src/assets/logo-dark.svg',
-        light: './src/assets/logo-light.svg',
-        alt: 'MUDcast terminal prompt logo',
-      },
       favicon: '/favicon.svg',
       social: [
         {
@@ -25,13 +21,22 @@ export default defineConfig({
           href: 'https://github.com/mudcast/mudcast',
         },
       ],
-      customCss: ['./src/styles/custom.css'],
+      customCss: ['../shared/chrome.css', './src/styles/custom.css'],
+      // Global MUDcast navigation and footer around Starlight's own chrome.
+      components: {
+        Header: './src/components/Header.astro',
+        ThemeProvider: './src/components/ThemeProvider.astro',
+        ThemeSelect: './src/components/ThemeSelect.astro',
+        PageFrame: './src/components/PageFrame.astro',
+        Search: './src/components/Search.astro',
+        SiteTitle: './src/components/SiteTitle.astro',
+      },
       head: [
         {
           tag: 'meta',
           attrs: {
             name: 'theme-color',
-            content: '#0f172a',
+            content: '#090e13',
           },
         },
         {
@@ -59,6 +64,14 @@ export default defineConfig({
             { label: 'Dynamic Badges & Embeds', slug: 'dev-kit/badges' },
             { label: 'Advanced: Native Server SDK', slug: 'guides/native-server' },
             { label: 'Self-Hosting Guide', slug: 'guides/self-hosting' },
+          ],
+        },
+        {
+          label: 'Community and policies',
+          items: [
+            { label: 'Get involved', slug: 'community' },
+            { label: 'Privacy', slug: 'privacy' },
+            { label: 'Terms', slug: 'terms' },
           ],
         },
         {

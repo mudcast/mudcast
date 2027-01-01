@@ -1,10 +1,13 @@
 <script lang="ts">
+  import { tick } from "svelte";
   import type { AuthMeResponse, NavView, ThemeChoice } from "../types";
   import { providerLabel, safeHttpUrl } from "../utils";
   import BroadcastMenu from "./BroadcastMenu.svelte";
+  import { BRAND_SVG, PRIMARY_NAV } from "../../../../shared/chrome.mjs";
 
   interface Props {
-    activeView: NavView;
+    /** null on a page that is none of the app's views, such as /demo. */
+    activeView: NavView | null;
     theme: ThemeChoice;
     auth: AuthMeResponse;
     liveCount: number;
@@ -24,13 +27,14 @@
   }: Props = $props();
 
   let signingOut = $state(false);
+  let navOpen = $state(false);
+  let menuToggleEl = $state<HTMLButtonElement | null>(null);
+  let headerEl = $state<HTMLElement | null>(null);
 
-  const navItems: { id: NavView; label: string }[] = [
-    { id: "live", label: "Live" },
-    { id: "clips", label: "Clips" },
-    { id: "muds", label: "MUDs" },
-    { id: "devkit", label: "Dev Kit" },
-  ];
+  // Labels and order come from the shared site navigation. In-app views stay
+  // buttons (no reload, the player stays connected); the rest are links.
+  const appViews: readonly string[] = ["live", "clips", "muds", "devkit"];
+  const isView = (id: string): id is NavView => appViews.includes(id);
 
   const providers = $derived(
     Array.isArray(auth.providers)
@@ -45,113 +49,102 @@
     return `${window.location.pathname}${window.location.search}`;
   }
 
+  // Small-screen disclosure: navigation and account stay in the DOM,
+  // collapsed behind a toggle that owns aria-expanded. Escape closes and
+  // returns focus to the toggle; picking a view closes too so focus never
+  // lands in a hidden panel.
+  function isSmallNavViewport(): boolean {
+    return typeof window !== "undefined" && window.matchMedia("(max-width: 1180px)").matches;
+  }
+
+  function closeMobileNav(returnFocus: boolean) {
+    navOpen = false;
+    if (returnFocus && isSmallNavViewport()) menuToggleEl?.focus({ preventScroll: true });
+  }
+
+  function selectNavView(view: NavView) {
+    onSelectView(view);
+    if (navOpen) closeMobileNav(true);
+  }
+
+  function handleNavKeydown(event: KeyboardEvent) {
+    if (event.key === "Escape" && navOpen) closeMobileNav(true);
+  }
+
   async function handleSignOut() {
+    if (signingOut) return;
+    const trigger = document.activeElement;
     signingOut = true;
     try {
       await onSignOut();
     } finally {
       signingOut = false;
     }
+    // Signing out removes this button: stay in the header.
+    await tick();
+    if (trigger?.isConnected || document.activeElement !== document.body) return;
+    (headerEl?.querySelector<HTMLElement>(".account button") ?? headerEl?.querySelector<HTMLElement>(".brand-btn"))?.focus();
   }
 </script>
 
-<header class="site-header">
-  <div class="header-inner">
-    <div class="header-left">
-      <button
-        type="button"
-        class="brand-btn"
-        onclick={() => onSelectView("live")}
-        aria-label="MUDcast home"
-      >
-        <svg
-          class="brand-icon"
-          width="30"
-          height="28"
-          viewBox="0 0 28 26"
-          fill="none"
-          aria-hidden="true"
-        >
-          <rect x="2" y="10" width="17" height="14" rx="3.2" stroke="currentColor" stroke-width="2.2" />
-          <path d="M6.5 14.5l3.5 2.75-3.5 2.75" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" />
-          <path d="M11.5 20h4" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" />
-          <path d="M16 6.5A6.5 6.5 0 0 1 22.5 13" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" />
-          <path d="M16 2.5A10.5 10.5 0 0 1 26.5 13" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" />
-        </svg>
-        <span class="wordmark">MUDcast</span>
-      </button>
+<svelte:window onkeydown={handleNavKeydown} />
 
+<header class="site-header" bind:this={headerEl}>
+  <div class="header-inner">
+    <button
+      type="button"
+      class="brand-btn"
+      onclick={() => selectNavView("live")}
+      aria-label="MUDcast home"
+    >
+      <!-- Static, repo-owned markup from apps/shared/chrome.mjs; no user data. -->
+      {@html BRAND_SVG}
+    </button>
+
+    <button
+      type="button"
+      class="nav-menu-toggle"
+      bind:this={menuToggleEl}
+      aria-expanded={navOpen}
+      aria-controls="primary-nav-panel"
+      onclick={() => (navOpen = !navOpen)}
+    >
+      <span>Menu</span>
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+        <path d="M4 7h16M4 12h16M4 17h16" stroke="currentColor" stroke-width="2" />
+      </svg>
+    </button>
+
+    <div class={["header-panel", navOpen && "is-open"]} id="primary-nav-panel">
       <nav class="primary-nav" aria-label="Primary">
         <ul class="nav-list">
-          {#each navItems as item (item.id)}
+          {#each PRIMARY_NAV as { id: view, label, href } (view)}
             <li>
-              <button
-                type="button"
-                class={["nav-tab", activeView === item.id && "is-active"]}
-                data-view={item.id}
-                aria-current={activeView === item.id ? "page" : undefined}
-                onclick={() => onSelectView(item.id)}
-              >
-                {#if item.id === "live"}
-                  <span class={["nav-dot", liveCount > 0 && "is-on-air"]} aria-hidden="true"></span>
-                {/if}
-                <span>{item.label}</span>
-              </button>
+              {#if isView(view)}
+                <button
+                  type="button"
+                  class={["nav-tab", activeView === view && "is-active"]}
+                  data-view={view}
+                  aria-current={activeView === view ? "page" : undefined}
+                  onclick={() => selectNavView(view)}
+                >
+                  <span>{label}</span>
+                  {#if view === "live" && liveCount > 0}
+                    <span class="live-dot" aria-hidden="true"></span>
+                  {/if}
+                </button>
+              {:else}
+                <a class="nav-tab nav-link" {href}>
+                  <span>{label}</span>
+                </a>
+              {/if}
             </li>
           {/each}
-          <li>
-            <a class="nav-tab nav-link" href="/docs/">
-              <span>Docs</span>
-            </a>
-          </li>
         </ul>
       </nav>
-    </div>
 
-    <div class="header-right">
-      <div class="theme-switcher" role="group" aria-label="Color theme">
-        <button
-          type="button"
-          class="theme-btn"
-          aria-label="Dark theme"
-          aria-pressed={theme === "dark"}
-          onclick={() => onSelectTheme("dark")}
-        >
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-            <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
-          </svg>
-          <span>Dark</span>
-        </button>
-        <button
-          type="button"
-          class="theme-btn"
-          aria-label="Light theme"
-          aria-pressed={theme === "light"}
-          onclick={() => onSelectTheme("light")}
-        >
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-            <circle cx="12" cy="12" r="4" stroke="currentColor" stroke-width="2" />
-            <path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M4.93 19.07l1.41-1.41m11.32-11.32 1.41-1.41" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
-          </svg>
-          <span>Light</span>
-        </button>
-        <button
-          type="button"
-          class="theme-btn"
-          aria-label="High contrast theme"
-          aria-pressed={theme === "high-contrast"}
-          onclick={() => onSelectTheme("high-contrast")}
-        >
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-            <circle cx="12" cy="12" r="9" stroke="currentColor" stroke-width="2" />
-            <path d="M12 3a9 9 0 0 1 0 18V3z" fill="currentColor" />
-          </svg>
-          <span>High Contrast</span>
-        </button>
-      </div>
-
-      <div class="auth-actions">
-        {#if auth.authenticated && auth.user}
+      {#if auth.authenticated && auth.user}
+        <div class="account">
           <span class="user-pill">
             {#if safeAvatar}
               <img class="user-avatar" src={safeAvatar} alt="" width="20" height="20" />
@@ -160,10 +153,12 @@
               {auth.user.handle || auth.user.display_name || "Signed in"}
             </span>
           </span>
-          <button type="button" class="btn btn-sm" disabled={signingOut} onclick={handleSignOut}>
+          <button type="button" class="btn btn-sm" aria-disabled={signingOut} onclick={handleSignOut}>
             {signingOut ? "Signing out…" : "Sign out"}
           </button>
-        {:else if providers.length > 0}
+        </div>
+      {:else if providers.length > 0}
+        <div class="account">
           <button type="button" class="btn btn-sm" popovertarget="signin-popover" popovertargetaction="toggle">
             Sign in
           </button>
@@ -178,11 +173,40 @@
               </a>
             {/each}
           </div>
-        {/if}
-
-        <BroadcastMenu />
-      </div>
+        </div>
+      {/if}
     </div>
+
+    <!-- A single native select keeps platform keyboard and touch behavior,
+         including on phones where the navigation panel is collapsed. -->
+    <label class="theme-picker" title="Color theme">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+        {#if theme === "dark"}
+          <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" stroke-linejoin="round" />
+        {:else if theme === "light"}
+          <circle cx="12" cy="12" r="4" />
+          <path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M4.93 19.07l1.41-1.41m11.32-11.32 1.41-1.41" stroke-linecap="round" />
+        {:else}
+          <circle cx="12" cy="12" r="9" />
+          <path d="M12 3a9 9 0 0 1 0 18V3z" fill="currentColor" />
+        {/if}
+      </svg>
+      <svg width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden="true">
+        <path d="m1 3 4 4 4-4" stroke="currentColor" stroke-width="1.5" />
+      </svg>
+      <select
+        aria-label="Color theme"
+        value={theme}
+        onfocus={() => closeMobileNav(false)}
+        onchange={(event) => onSelectTheme(event.currentTarget.value as ThemeChoice)}
+      >
+        <option value="dark">Dark</option>
+        <option value="light">Light</option>
+        <option value="high-contrast">High contrast</option>
+      </select>
+    </label>
+
+    <BroadcastMenu />
   </div>
 </header>
 
@@ -191,177 +215,148 @@
     position: sticky;
     top: 0;
     z-index: 50;
-    background: var(--bg);
+    background: var(--header-bg);
     border-bottom: 1px solid var(--border);
   }
 
   .header-inner {
-    max-width: 1440px;
-    margin: 0 auto;
-    padding: 0.45rem 1.25rem;
-    min-block-size: 62px;
-    display: grid;
-    grid-template-columns: auto minmax(0, 1fr) auto;
+    position: relative;
+    z-index: 50;
+    display: flex;
     align-items: center;
-    gap: 0.65rem 1.25rem;
-  }
-
-  .header-left {
-    display: contents;
+    gap: 1.25rem;
+    width: var(--page-width);
+    min-block-size: calc(var(--header-height) - 1px);
+    margin-inline: auto;
   }
 
   .brand-btn {
-    grid-column: 1;
     display: inline-flex;
+    flex: 0 0 auto;
     align-items: center;
-    gap: 0.55rem;
-    padding: 0.25rem 0.15rem;
     min-block-size: 44px;
+    margin-inline-end: 0.9rem;
+    padding: 0;
+    border: none;
+    background: transparent;
+    color: var(--accent);
+    cursor: pointer;
+  }
+
+  .brand-btn :global(svg) {
+    display: block;
+    width: auto;
+    height: 32px;
+  }
+
+  /* display:none also removes the toggle from the tab order at wider widths. */
+  .nav-menu-toggle {
+    display: none;
+    align-items: center;
+    gap: 0.45rem;
+    min-block-size: 44px;
+    margin-inline-start: auto;
+    padding: 0 0.35rem;
     border: none;
     background: transparent;
     color: var(--ink);
+    font: inherit;
     cursor: pointer;
-    flex-shrink: 0;
   }
 
-  .brand-icon {
-    color: var(--accent);
-    flex-shrink: 0;
-  }
-
-  .wordmark {
-    font-size: 1.22rem;
-    font-weight: 700;
-    letter-spacing: -0.02em;
-    line-height: 1;
+  .header-panel {
+    display: flex;
+    flex: 1 1 auto;
+    align-items: center;
+    gap: 1rem;
+    min-width: 0;
   }
 
   .primary-nav {
-    grid-column: 2;
+    flex: 1 1 auto;
     min-width: 0;
-    display: flex;
-    align-items: stretch;
   }
 
-  /* All destinations stay visible by name: the list wraps instead of
-     scrolling off-canvas, so every item is reachable by touch and by
-     keyboard at narrow widths and under browser/text zoom. */
+  /* The list wraps under text zoom, so every item stays reachable. */
   .nav-list {
     display: flex;
     flex-wrap: wrap;
-    align-items: stretch;
-    gap: 0.2rem;
-    width: 100%;
+    gap: 0 1.75rem;
     margin: 0;
     padding: 0;
     list-style: none;
-    overflow: visible;
   }
 
   .nav-tab {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.45rem;
+    min-block-size: 44px;
+    padding: 3px 0 0;
+    border: none;
+    border-block-end: 3px solid transparent;
+    background: transparent;
+    color: var(--ink-muted);
+    font: inherit;
+    text-decoration: none;
+    white-space: nowrap;
+    cursor: pointer;
+  }
+
+  .nav-tab:hover,
+  .nav-tab.is-active {
+    border-color: var(--accent-action);
+    color: var(--heading);
+  }
+
+  /* Forced colors paint transparent borders, which would underline every tab. */
+  @media (forced-colors: active) {
+    .nav-tab:not(.is-active) {
+      border-color: Canvas;
+    }
+
+    .nav-tab.is-active {
+      border-color: Highlight;
+    }
+  }
+
+  .theme-picker {
     position: relative;
     display: inline-flex;
+    flex: 0 0 auto;
     align-items: center;
     justify-content: center;
-    gap: 0.45rem;
-    padding: 0.5rem 0.7rem;
+    gap: 3px;
+    min-inline-size: 44px;
     min-block-size: 44px;
-    border: none;
-    background: transparent;
     color: var(--ink-muted);
-    font-family: var(--font-sans);
-    font-size: 0.9rem;
-    font-weight: 500;
-    text-decoration: none;
-    cursor: pointer;
-    white-space: nowrap;
   }
 
-  .nav-tab:hover {
-    color: var(--ink);
-  }
-
-  .nav-tab.is-active {
-    color: var(--accent);
-    font-weight: 650;
-  }
-
-  .nav-tab.is-active::after {
-    content: "";
+  .theme-picker select {
     position: absolute;
-    inset-inline: 0.35rem;
-    inset-block-end: 0;
-    block-size: 3px;
-    border-radius: 3px 3px 0 0;
-    background: var(--accent);
-  }
-
-  .nav-dot {
-    width: 7px;
-    height: 7px;
-    border-radius: 50%;
-    background: var(--border-strong);
-    flex-shrink: 0;
-  }
-
-  .nav-dot.is-on-air {
-    background: var(--live);
-  }
-
-  .header-right {
-    grid-column: 3;
-    display: flex;
-    align-items: center;
-    gap: 0.65rem;
-  }
-
-  .theme-switcher {
-    display: inline-flex;
-    align-items: center;
-    padding: 3px;
-    border: 1px solid var(--border);
-    border-radius: var(--radius-md);
-    background: var(--surface);
-  }
-
-  .theme-btn {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    gap: 0.35rem;
-    min-width: 0;
-    padding: 0.32rem 0.58rem;
-    min-block-size: 34px;
-    border: none;
-    border-radius: calc(var(--radius-md) - 3px);
-    background: transparent;
-    color: var(--ink-muted);
-    font-family: var(--font-sans);
-    font-size: 0.78rem;
-    font-weight: 500;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    font-size: 1rem;
+    opacity: 0;
     cursor: pointer;
-    white-space: nowrap;
   }
 
-  .theme-btn:hover {
-    color: var(--ink);
+  .theme-picker:hover,
+  .theme-picker:focus-within {
+    color: var(--heading);
   }
 
-  .theme-btn[aria-pressed="true"] {
-    background: var(--surface-elevated);
-    color: var(--ink);
-    font-weight: 650;
+  .theme-picker:has(select:focus-visible) {
+    outline: 3px solid var(--accent);
+    outline-offset: 2px;
   }
 
-  :global(html[data-theme="high-contrast"]) .theme-btn[aria-pressed="true"] {
-    background: var(--accent);
-    color: var(--accent-ink);
-  }
-
-  .auth-actions {
+  .account {
     display: inline-flex;
+    flex: 0 0 auto;
     align-items: center;
-    gap: 0.5rem;
+    gap: 0.6rem;
   }
 
   .user-pill {
@@ -369,15 +364,8 @@
     align-items: center;
     gap: 0.4rem;
     min-width: 0;
-    max-width: 160px;
-    padding: 0.2rem 0.6rem;
-    min-block-size: 30px;
-    border: 1px solid var(--border);
-    border-radius: var(--radius-pill);
-    background: var(--surface);
-    font-size: 0.8rem;
-    font-weight: 500;
-    color: var(--ink);
+    max-width: 150px;
+    font-size: 0.9rem;
   }
 
   .user-handle {
@@ -388,41 +376,35 @@
   }
 
   .user-avatar {
-    width: 18px;
-    height: 18px;
+    width: 20px;
+    height: 20px;
     border-radius: 50%;
     object-fit: cover;
   }
 
   .signin-popover {
+    min-width: 240px;
     margin: 0;
-    padding: 0.75rem;
+    padding: 1rem;
     border: 1px solid var(--border-strong);
     border-radius: var(--radius-md);
     background: var(--surface);
     color: var(--ink);
     box-shadow: var(--shadow-md);
-    min-width: 220px;
   }
 
   .signin-popover:popover-open {
+    position: fixed;
+    inset-block: var(--header-height) auto;
+    inset-inline: auto max(4vw, calc((100vw - 1220px) / 2));
     display: flex;
     flex-direction: column;
-    gap: 0.45rem;
-    position: fixed;
-    inset-block-start: 4.25rem;
-    inset-inline-end: 1.25rem;
-    inset-inline-start: auto;
-    inset-block-end: auto;
+    gap: 0.5rem;
   }
 
   .popover-title {
-    margin: 0 0 0.2rem;
-    font-size: 0.74rem;
+    margin: 0 0 0.25rem;
     font-weight: 600;
-    letter-spacing: 0.05em;
-    text-transform: uppercase;
-    color: var(--ink-muted);
   }
 
   .popover-link {
@@ -430,113 +412,78 @@
     justify-content: flex-start;
   }
 
+  /* Matches isSmallNavViewport() above. */
   @media (max-width: 1180px) {
     .header-inner {
-      grid-template-columns: 1fr auto;
-      padding-block: 0.45rem;
+      gap: 0.75rem;
     }
 
     .brand-btn {
-      grid-column: 1;
-      grid-row: 1;
+      margin-inline-end: 0;
     }
 
-    .header-right {
-      grid-column: 2;
-      grid-row: 1;
+    .brand-btn :global(svg) {
+      height: 26px;
     }
 
-    .primary-nav {
-      grid-column: 1 / -1;
-      grid-row: 2;
-    }
-  }
-
-  @media (max-width: 700px) {
-    .header-inner {
-      padding-inline: 0.85rem;
-      gap: 0.35rem 0.65rem;
+    .nav-menu-toggle {
+      display: inline-flex;
     }
 
-    .header-right {
-      display: contents;
+    .header-panel {
+      display: none;
     }
 
-    .auth-actions {
-      grid-column: 2;
-      grid-row: 1;
-      justify-self: end;
-    }
-
-    .theme-switcher {
-      grid-column: 1 / -1;
-      grid-row: 3;
-      display: grid;
-      grid-template-columns: repeat(3, minmax(0, 1fr));
-      margin-block-start: 0.15rem;
-    }
-
-    .theme-btn {
-      /* Label may wrap inside its equal grid column at 320px / high zoom
-         instead of overflowing the column edge-on. */
-      min-block-size: 44px;
-      white-space: normal;
-      text-align: center;
+    .header-panel.is-open {
+      position: absolute;
+      inset-block-start: 100%;
+      inset-inline: 0;
+      display: flex;
+      flex-direction: column;
+      align-items: stretch;
+      gap: 0.75rem;
+      max-height: calc(100dvh - var(--header-height));
+      padding: 0.75rem 1rem 1rem;
+      overflow-y: auto;
+      border: 1px solid var(--border);
+      border-block-start: none;
+      background: var(--surface);
+      box-shadow: var(--shadow-md);
     }
 
     .primary-nav {
-      grid-row: 2;
+      flex: 0 0 auto;
     }
 
-    .nav-list {
-      padding-block-end: 0.2rem;
-    }
-
-    .nav-tab {
-      padding-inline: 0.75rem;
+    .user-pill {
+      max-width: 60%;
     }
   }
 
-  @media (pointer: coarse) {
-    .theme-btn {
-      min-block-size: 44px;
-    }
-  }
-
-  /* Short landscape viewports (and high browser zoom, which also shrinks
-     CSS height): unstuck the header so playback controls are not crowded
-     out by a multi-row sticky header. */
+  /* Short landscape viewports and high zoom: give the height back to playback. */
   @media (max-height: 600px) {
     .site-header {
       position: static;
     }
   }
 
-  @media (max-width: 380px) {
-    .wordmark {
-      font-size: 1.08rem;
+  @media (max-width: 435px) {
+    .header-inner {
+      gap: 0.25rem;
     }
 
-    .brand-icon {
-      width: 26px;
+    .brand-btn :global(svg) {
+      height: clamp(17px, 5.5vw, 23px);
     }
 
-    .brand-btn {
-      gap: 0.35rem;
+    .nav-menu-toggle {
+      min-inline-size: 44px;
+      justify-content: center;
+      padding-inline: 0;
     }
 
-    .theme-btn {
-      font-size: 0.72rem;
-      padding-inline: 0.3rem;
-    }
-
-    .nav-list {
-      gap: 0;
-    }
-
-    .nav-tab {
-      padding-inline: 0.55rem;
-      font-size: 0.82rem;
+    .nav-menu-toggle svg {
+      display: none;
     }
   }
 </style>
