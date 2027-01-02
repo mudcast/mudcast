@@ -5,6 +5,10 @@ pushing an image, and deploying are separate human decisions outside every
 workflow in this repository; see the operator plan below and
 [`LAUNCH.md`](LAUNCH.md).
 
+## Offline deployment tests
+
+`make check-scripts` requires Python 3 and runs the bandwidth, rollback and retention tests with synthetic data. CI and `make release` both run this target. A missing interpreter fails the gate. Register new deployment suites here with an explicit discovery command in the Makefile. Run `node --test scripts/wiring.test.mjs` to catch unregistered suites.
+
 ## Pipeline map (existing boundaries, preserved)
 
 - [`ci.yml`](../.github/workflows/ci.yml) — per push to `main` and per pull

@@ -162,6 +162,7 @@ Wire-format and semantic changes to `MCSP`, `.mcast`, `GMCP MUDcast 1`, or `/.we
    node --test packages/core/core.test.mjs
    node --check packages/player/mudcast-player.js
    node --test docs/docs.test.mjs   # documentation checks
+   make check-scripts   # includes offline deployment tests (Python 3)
    make docs-check   # offline documentation checks (links, anchors, guide claims)
    ```
    If your change touches `apps/web` or `apps/docs`, run the matching `npm run check` / `npm run build` above on a clean checkout.

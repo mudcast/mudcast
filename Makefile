@@ -117,12 +117,9 @@ check-scripts: ## syntax-check build scripts
 	sh scripts/preflight-env.test.sh
 	bash -n integrations/mudlet/build.sh
 	bash scripts/release-rehearsal.test.sh
-	@if command -v python3 >/dev/null 2>&1; then \
-		python3 -I -B -m unittest discover -s deploy/rollback -p 'test_*.py'; \
-	else echo "rollback-guard tests: SKIPPED, python3 is not present" >&2; fi
-	@if command -v python3 >/dev/null 2>&1; then \
-		python3 -I -B -m unittest discover -s deploy/retention -p 'test_*.py'; \
-	else echo "ops-retention tests: SKIPPED, python3 is not present" >&2; fi
+	$(PYTHON) -I -B -m unittest discover -s deploy/bandwidth -p 'test_*.py'
+	$(PYTHON) -I -B -m unittest discover -s deploy/rollback -p 'test_*.py'
+	$(PYTHON) -I -B -m unittest discover -s deploy/retention -p 'test_*.py'
 
 web-check: apps/web/node_modules/.package-lock.json ## svelte-check the Svelte app
 	cd apps/web && $(NPM) run check

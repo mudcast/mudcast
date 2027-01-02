@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const read = (p) => readFileSync(join(root, p), "utf8");
 // Host operations tooling with its own runbooks; not part of the release gates.
-const OUTSIDE = ["ops/", "deploy/"];
+const OUTSIDE = ["ops/"];
 const IGNORED = new Set(["node_modules", "dist", ".git", ".astro", ".skill-scratch", ".glassharbor-scratch"]);
 
 function walk(dir, out = []) {
@@ -34,8 +34,15 @@ const packageTests = ["apps/web", "packages/client"].flatMap((dir) =>
   JSON.parse(read(`${dir}/package.json`)).scripts.test.split(/\s+/)
     .filter((w) => /\.test\.mjs$/.test(w)).map((w) => join(dir, w).replaceAll("\\", "/")));
 
+// unittest discovers test_*.py in the named suite directory. A sibling
+// directory (or a new nested suite) still needs its own registration.
+const discovered = new Set([...commands.matchAll(
+  /^\t\$\(PYTHON\) -I -B -m unittest discover -s (deploy\/[\w/-]+) -p 'test_\*\.py'$/gm,
+)].map((m) => m[1]));
+
 test("every JS and Python test file is run by make or CI", () => {
   const unrun = files.filter((f) => /\.test\.(mjs|sh)$|(^|\/)test_\w+\.py$/.test(f))
+    .filter((f) => !(basename(f).startsWith("test_") && f.endsWith(".py") && discovered.has(dirname(f))))
     // release-rehearsal.test.sh is invoked by name from check-scripts.
     .filter((f) => !commands.includes(f) && !commands.includes(`bash ${f}`) && !packageTests.includes(f));
   assert.deepEqual(unrun, []);

@@ -84,6 +84,7 @@ go vet ./...
 go test -race -count=1 ./...
 (cd sdk/go && go vet ./... && go test -race -count=1 ./...)
 node --test packages/core/core.test.mjs packages/core/privacy.test.mjs packages/player/mudcast-player.test.mjs packages/player/privacy.test.mjs
+make check-scripts   # includes offline deployment tests (Python 3)
 make docs-check   # offline documentation checks (links, anchors, guide claims)
 node --check packages/player/mudcast-player.js
 node scripts/browser-gate.mjs packages/player/browser.test.mjs   # needs Chrome/Chromium; REQUIRE_BROWSER=1 forbids skips
