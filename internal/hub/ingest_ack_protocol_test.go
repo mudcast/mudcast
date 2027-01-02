@@ -229,9 +229,9 @@ func TestBatchDroppedCountsOverHTTP(t *testing.T) {
 	}
 	var ebody struct {
 		mudcast.ErrorMessage
-		BatchID      string `json:"batch_id"`
-		Accepted     int    `json:"accepted"`
-		Dropped      int    `json:"dropped"`
+		BatchID       string `json:"batch_id"`
+		Accepted      int    `json:"accepted"`
+		Dropped       int    `json:"dropped"`
 		DroppedFrames uint64 `json:"dropped_frames"`
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &ebody); err != nil {

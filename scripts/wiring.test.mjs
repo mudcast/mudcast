@@ -77,3 +77,14 @@ test("release reaches the integration kit and CI runs it", () => {
   assert.match(makefile, /^release: check\b/m);
   assert.match(read(".github/workflows/ci.yml"), /run: make test-kit$/m);
 });
+
+test("contribution checks stay connected to CI and release", () => {
+  const ci = read(".github/workflows/ci.yml");
+  for (const [parent, target] of [["check", "fmt-check"], ["check", "check-scripts"], ["release", "verify-server"]]) {
+    assert.match(makefile, new RegExp("^" + parent + ": .*?\\b" + target + "\\b", "m"));
+    assert.match(ci, new RegExp("^ +(?:- )?run: make .*?\\b" + target + "\\b", "m"));
+  }
+  const policy = read(".github/workflows/pr-policy.yml");
+  assert.match(policy, /^ +types: .+\bedited\b/m);
+  assert.match(policy, /^ +- run: node scripts\/pr-policy\.mjs$/m);
+});

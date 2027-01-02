@@ -41,6 +41,7 @@ jobs:
           cache-dependency-path: |
             go.sum
             sdk/go/go.sum
+      - run: make fmt-check
       - run: make build
       - run: make vet
       - run: make test
@@ -95,8 +96,8 @@ jobs:
       # Offline: scans the staged tree just built (all routes incl. docs/pair).
       - name: Hosted privacy gate on staged site
         run: make hosted-privacy
-      - name: Build hub binary
-        run: make server
+      - name: Build hub binary and compare a repeat build
+        run: make server verify-server
       - name: Route smoke with production flags
         run: make smoke
       # After smoke: rebuilding the site would wipe dist/web/downloads. Nothing is uploaded.
