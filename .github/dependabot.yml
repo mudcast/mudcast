@@ -1,0 +1,56 @@
+version: 2
+updates:
+  # Keep shared dependencies aligned across the hub, SDK and runnable examples.
+  - package-ecosystem: gomod
+    directories:
+      - /
+      - /sdk/go
+      - /examples/sdk-consumer
+      - /skills/mudcast-integration/assets/glassharbor-example
+      - /skills/mudcast-integration/assets/telnet-starter
+    schedule:
+      interval: weekly
+      day: monday
+      time: "09:00"
+      timezone: America/New_York
+    open-pull-requests-limit: 2
+    groups:
+      shared-go:
+        patterns: ["*"]
+        group-by: dependency-name
+
+  # Only the two apps install external npm dependencies.
+  - package-ecosystem: npm
+    directories: ["/apps/web", "/apps/docs"]
+    schedule:
+      interval: weekly
+      day: monday
+      time: "09:00"
+      timezone: America/New_York
+    open-pull-requests-limit: 3
+    groups:
+      app-maintenance:
+        patterns: ["*"]
+        update-types: ["minor", "patch"]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+      time: "09:00"
+      timezone: America/New_York
+    open-pull-requests-limit: 2
+    groups:
+      action-maintenance:
+        patterns: ["*"]
+        update-types: ["minor", "patch"]
+
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+      time: "09:00"
+      timezone: America/New_York
+    open-pull-requests-limit: 1

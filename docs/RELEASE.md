@@ -5,6 +5,12 @@ pushing an image, and deploying are separate human decisions outside every
 workflow in this repository; see the operator plan below and
 [`LAUNCH.md`](LAUNCH.md).
 
+## Dependency maintenance
+
+[Dependabot](../.github/dependabot.yml) checks Go modules, the two npm apps, GitHub Actions and Docker base images on Mondays at 09:00 Eastern. The portable packages currently have no external npm dependencies. Update the directory list when adding manifests.
+
+Review each PR and wait for the required checks. Compare Go and Node upgrades with the versions used in CI, containers and contributor instructions. Security updates can arrive between scheduled checks. No dependency update merges automatically.
+
 ## Contribution checks
 
 - `make fmt-check` checks Go formatting. Use the Go version in `go.mod`.
