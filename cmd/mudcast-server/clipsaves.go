@@ -11,7 +11,8 @@ import (
 // operator socket (see metrics.go). Hub-internal counters are never counted
 // here; only refusals this process's own gates issue.
 type serverCounters struct {
-	clipSaveRefusals atomic.Uint64
+	clipSaveRefusals          atomic.Uint64
+	logoutPersistenceFailures atomic.Uint64
 }
 
 // wrapClipSaves is the hub-wide "public clip saves off" switch (-clip-saves,

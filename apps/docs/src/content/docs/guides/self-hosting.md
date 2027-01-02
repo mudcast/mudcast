@@ -122,7 +122,7 @@ Then test the result. Block egress for the service user in your firewall. Check 
 
 Use OAuth when your public hub needs broadcaster accounts. Set any combination of these variables. Both values are required for each provider you enable.
 
-You can run a private or local hub without OAuth. It will have no sign-in step. Production mode will not start without a provider.
+You can run a private or local hub without OAuth. It will have no sign-in step. A hub with no provider cannot offer unlisted streams on the hosted terms. Production mode will not start without a provider.
 
 ```bash
 export MUDCAST_SESSION_SECRET="$(openssl rand -hex 32)"

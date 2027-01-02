@@ -8,7 +8,7 @@ separately from automated results, and feedback alone is not sign-off.
 
 There are two ways to run this walkthrough:
 
-- **Hosted demo (preferred for nontechnical volunteers).** Open <https://mudcast.org/?demo=1> on a
+- **Hosted demo (preferred for nontechnical volunteers).** Open <https://mudcast.org/demo> on a
   phone or computer, in the browser and screen reader you already use. No installation, download,
   or MUDcast account is needed, and there is nothing to build or run. The short [five-minute feedback guide](SCREEN-READER-FEEDBACK.md)
   is enough for most volunteers; the hosted steps below add a few more checks.
@@ -19,13 +19,13 @@ There are two ways to run this walkthrough:
   replay timing, pairing pages).
 
 The hosted demo is offered to volunteers only after the other opening gates pass and the operator
-records that invitation under the hosted accessibility gate. If `/?demo=1` does not load, is
+records that invitation under [B3](ACCEPTANCE.md#b-hosted-product). If `/demo` does not load, is
 not clearly labelled as a synthetic demo, or asks you to sign in or install something, record
 that as the result and stop. Do not install anything to work around it.
 
 If a step does not work, write down what you heard and move on. An unexpected result is useful.
 
-## Hosted demo: `/?demo=1`
+## Hosted demo: `/demo`
 
 Use your normal speech rate and verbosity. Note them in your results if you are willing.
 
@@ -58,7 +58,7 @@ is itself a finding.
 
 | # | Do this | Expected |
 |---|---|---|
-| H1 | Open <https://mudcast.org/?demo=1> (`/?demo=1`) | The main heading is "Synthetic demo", and the player's status is "Demo", never "Live". It is playing, or waiting at **Start demo**. There is no sign-in prompt and nothing to install. If a sign-in or download is demanded, stop and report the exact wording |
+| H1 | Open <https://mudcast.org/demo> (`/demo`) | The main heading is "Synthetic demo", and the player's status is "Demo", never "Live". It is playing, or waiting at **Start demo**. There is no sign-in prompt and nothing to install. If a sign-in or download is demanded, stop and report the exact wording |
 | H2 | Set **Screen-reader speech mode** (labelled "Speech" on screen) to **Rooms & Highlights**. Press the start button and listen to the end | "Speech mode: rooms and highlights". Then each new room's name once; "Fighting a marsh troll." and "Combat over." once each, and the same for a bone sentinel; then "Demo ended." Other game text is not read out. Is the first room name cut off? |
 | H3 | Press the start button. Press **Keys**, then **Speak Room**, then **Close shortcuts dialog** | Room, zone and exits, such as "The Old Bridge, in Fenwick. Exits: e, w.", spoken inside the dialog and not repeated on closing. Are the one-letter exits clear? |
 | H4 | Press the start button. Press **Keys**, then **Speak Vitals**. Leave the dialog open, press it again during a fight, then close the dialog | "Hit points", "Mana" and "Move", each with its number and maximum. During a fight the opponent and its condition follow, such as "Fighting a bone sentinel, has some cracks." Outside a fight no opponent is named |
@@ -198,7 +198,7 @@ Leave the outcome blank for anything not done. Send no attachments, recordings, 
 real game logs, or credentials.
 
 ```text
-Hosted demo feedback (/?demo=1)
+Hosted demo feedback (/demo)
 Tester (name or initials, as you prefer; leave blank if you do not want to say):
 Date and approximate time:
 Optional: screen reader and version, browser and version, operating system:

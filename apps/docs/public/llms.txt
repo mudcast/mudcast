@@ -2,8 +2,6 @@
 
 > Target MCSP v0.2. Check your hub's configured policies and negotiated limits.
 > The protocol remains open to implementation feedback before the v1 freeze.
-Synthetic demo: /?demo=1 (no login). Integration skill: skills/mudcast-integration/SKILL.md.
-
 
 MUDcast (github.com/mudcast/mudcast) is an open, community-owned live streaming
 protocol (MCSP v0.2, CC0-1.0), self-hostable Go hub (mudcast-server), universal
@@ -18,7 +16,7 @@ state, behind a server-enforced publication delay.
 - Spec license: CC0-1.0 (docs/spec/LICENSE)
 - Accessibility contract: https://github.com/mudcast/mudcast/blob/main/docs/ACCESSIBILITY.md
 - Compatibility results: https://github.com/mudcast/mudcast/blob/main/docs/COMPATIBILITY.md
-- Docs site (human-readable): /docs/ on a packaged hub (mudcast.org is not launched)
+- Docs site (human-readable): /docs/ on a packaged hub (mudcast.org is not launched publicly yet)
 - Code license: Apache-2.0
 
 ## Core Invariants (normative summary)
@@ -26,7 +24,7 @@ state, behind a server-enforced publication delay.
 1. Single publication timeline: t_pub = t_now - max(mud_policy_min_delay,
    streamer_delay). No consumer surface (live WebSocket fanout, late-joiner
    `init` snapshot, GET /v1/streams, badges, .mcast clips, agent decision
-   traces) may read ahead of t_pub. Delay increases never leak early; delay
+   traces) may read ahead of t_pub. Delay increases never leak early. Delay
    decreases never reorder seq.
 2. Panic purge: frame code `p` wipes the entire unpublished delay ring
    [t_pub, t_now], clears Room.Info, and enters blackout. Under blackout,
@@ -34,9 +32,14 @@ state, behind a server-enforced publication delay.
 3. Authentication is not privacy: verified_mud (Ed25519 well-known
    attestation), privacy_mode (structural | heuristic | none), and
    delay_enforced are independent capabilities. A static well-known file
-   proves domain ownership only; it does not classify game output.
+   proves domain ownership only. It does not classify game output.
 4. Zero credentials over Telnet: RFC 8628 device pairing over HTTPS only.
-5. AI decision traces are optional `a` frames; an AI badge implies no consent
+   Pairing defaults to public. The broadcaster may choose unlisted at approval
+   (anyone with the link can watch. The stream and its clips are kept out of
+   every listing, redirect, badge and announcement). Publishing without an
+   account is not offered: approval needs a signed-in session wherever a
+   sign-in provider is configured, and production mode requires one.
+5. AI decision traces are optional `a` frames. An AI badge implies no consent
    and no access to hidden reasoning or private prompts.
 
 ## HTTP Endpoints (reference hub, mudcast-server)
@@ -45,8 +48,9 @@ state, behind a server-enforced publication delay.
 
 Sent only when the method is GET, HEAD, or OPTIONS and the path matches the
 allow-list in internal/hub/http.go `isPublicCORSRequest` exactly: the path is
-`/v1/streams`, or `/v1/streams/.../clip.mcast`, or any `/v1/watch/...` path, or
-any `/packages/...` path. Matching responses also carry
+`/v1/streams`, or `/v1/streams/{id}` (a lone stream id, no further segment),
+or `/v1/streams/.../clip.mcast`, or any `/v1/watch/...` path, or any
+`/packages/...` path. Matching responses also carry
 `Access-Control-Allow-Methods: GET, OPTIONS` and
 `Access-Control-Allow-Headers: Content-Type, Authorization`, and an OPTIONS
 request to a matching path is short-circuited with 204 and no body. No CORS
@@ -57,16 +61,17 @@ DELETE on the paths below, every `/v1/device/*` route, `/v1/ingest*`,
 
 | Route                          | Methods        | Purpose |
 |--------------------------------|----------------|---------|
-| /v1/streams                    | GET, HEAD (+ OPTIONS) | Live streams published at <= t_pub |
+| /v1/streams                    | GET, HEAD (+ OPTIONS) | Live streams published at <= t_pub. Public streams only: an unlisted broadcast is never listed here. |
+| /v1/streams/{id}               | GET, HEAD (+ OPTIONS) | One stream's published summary by id. Answers for an unlisted stream too (visibility says so): the share link is the capability. 404 before publication start. |
 | /v1/streams/{id}/clip.mcast    | GET, HEAD (+ OPTIONS) | Export published history as .mcast NDJSON |
 | /v1/watch/{id}                 | GET (WS) (+ OPTIONS preflight) | WebSocket viewer fanout (init snapshot + live frames) |
-| /packages/                     | GET, HEAD (+ OPTIONS) | Static package files when a packages dir is configured (prefix rule; e.g. /packages/core/index.js for @mudcast/core, /packages/player/mudcast-player.js for <mudcast-player>) |
+| /packages/                     | GET, HEAD (+ OPTIONS) | Static package files when a packages dir is configured (prefix rule. For example, /packages/core/index.js for @mudcast/core, /packages/player/mudcast-player.js for <mudcast-player>) |
 
 ### All other routes (never wildcard CORS)
 
 Served without `Access-Control-Allow-Origin` for every method. Some are public
 reads without CORS (badges and cards still display cross-site in an `<img>` —
-no CORS read is needed); ingest, pairing, clip creation, verification, and
+no CORS read is needed). Ingest, pairing, clip creation, verification, and
 session routes additionally enforce same-origin and/or Bearer/session checks in
 their handlers. Plain GET routes also answer HEAD (Go ServeMux), without CORS.
 
@@ -77,27 +82,29 @@ their handlers. Plain GET routes also answer HEAD (Go ServeMux), without CORS.
 | /v1/clips                      | GET, HEAD      | Saved clip listing |
 | /v1/clips/{id}/card.svg        | GET, HEAD      | Shareable SVG clip card |
 | /v1/clips/{id}/card.png        | GET, HEAD      | Shareable PNG clip card |
-| /v1/clips/{file}               | GET, HEAD      | Download a saved .mcast clip; {file} must be {id}.mcast (other names are 404) |
+| /v1/clips/{file}               | GET, HEAD      | Download a saved .mcast clip. {file} must be {id}.mcast (other names are 404) |
 | /clip/{id}                     | GET, HEAD      | HTML clip page for a saved clip |
 | /live/{handle}                 | GET, HEAD      | Redirect to the live viewer (?stream=...) when a live broadcaster/character matches, else to / |
 | /m/{slug}                      | GET, HEAD      | Redirect to the viewer filtered by MUD slug (?mud={slug}) |
-| /@{handle}                     | GET, HEAD      | Redirect to the live viewer for a handle (GET/HEAD wrapper before routing; no CORS) |
+| /@{handle}                     | GET, HEAD      | Redirect to the live viewer for a handle (GET/HEAD wrapper before routing, no CORS) |
+| /demo                          | GET, HEAD      | App shell for the synthetic demo (no sign-in) |
+| /demo/{$}                      | GET, HEAD      | Exactly /demo/: permanent (308) redirect to /demo, query kept |
 | /v1/ingest                     | GET (WS)       | MCSP v0.2 WebSocket producer ingest |
 | /v1/ingest/batch               | POST           | HTTPS micro-batch ingest (~250ms, idempotent via batch_id) |
-| /v1/ingest/stats               | GET, HEAD      | Refused-frame count for the stream bound to the caller Bearer token (no-store; never takes a stream id) |
+| /v1/ingest/stats               | GET, HEAD      | Refused-frame count for the stream bound to the caller Bearer token (no-store. Never takes a stream id) |
 | /v1/streams/{id}/clips         | POST           | Create a saved clip (broadcaster opt-in enforced) |
 | /v1/muds/verify                | POST           | Fetch and verify /.well-known/mudcast.json for a domain |
 | /v1/device/code                | POST           | Start RFC 8628 device pairing |
 | /v1/device/token               | POST           | Poll for a session-bound Bearer ingest token |
 | /v1/device/lookup              | GET, HEAD      | Look up a pending pairing by user code (?code=...) |
-| /v1/device/approve             | POST           | Approve a pairing by user_code (strict same-origin; sign-in required when OAuth is configured) |
-| /v1/device/revoke              | POST           | Revoke the caller's own Bearer ingest token (strict same-origin, Authorization header only, never the URL; stops its stream; 204 on success) |
+| /v1/device/approve             | POST           | Approve a pairing by user_code with the broadcaster's `visibility` choice: `public` (default) or `unlisted` (link-only: never listed, ranked or announced). Strict same-origin. Sign-in required when OAuth is configured |
+| /v1/device/revoke              | POST           | Revoke the caller's own Bearer ingest token (strict same-origin, Authorization header only, never the URL. Stops its stream. 204 on success) |
 | /pair                          | GET, HEAD      | Browser device-code approval UI |
 | /auth/me                       | GET, HEAD      | Session/provider status JSON (authenticated flag, providers) |
 | /auth/{provider}/login         | GET, HEAD      | Start OAuth2 + PKCE login for a provider (when configured) |
 | /auth/{provider}/callback      | GET, HEAD      | Complete OAuth2 login for a provider (when configured) |
 | /auth/logout                   | POST           | Clear the session cookie (strict same-origin POST) |
-| /                              | GET, HEAD      | Static web viewer when a web dir is configured (catch-all file server; no CORS) |
+| /                              | GET, HEAD      | Static web viewer when a web dir is configured (catch-all file server, no CORS) |
 
 ## Wire Protocol (MCSP v0.2)
 
@@ -121,39 +128,39 @@ their handlers. Plain GET routes also answer HEAD (Go ServeMux), without CORS.
 - mudcast keygen [--kid <id>] — Ed25519 signing-key generator for
   /.well-known/mudcast.json attestations (stdout: signing_keys JSON snippet,
   stderr: MUDCAST_SIGNING_KEY seed).
-- Nothing is published to a package registry yet (no npm registry package;
-  `npm install -g mudcast` applies only once that is announced). A hub built
-  with `make release` serves CLI/SDK tarballs and native binaries from its own
-  /downloads/ page; otherwise build from a checkout (Go 1.26.9).
+- Nothing is published to a package registry yet. There is no npm registry
+  package. `npm install -g mudcast` applies only once that is announced. A hub
+  built with `make release` serves CLI/SDK tarballs and native binaries from
+  its own /downloads/ page. Otherwise build from a checkout (Go 1.26.9).
 - Go-free setup (Mudlet, TinTin++, install routes): /docs/guides/setup/
 - Custom client example (same-origin viewer, consent-gated producer): /docs/guides/custom-client/
 
 ## Broadcaster Integrations
 
 - Mudlet: integrations/mudlet/mudcast.mpackage — pure-Lua HTTPS micro-batching.
-  Commands: mc live [delay], mc confirm, mc stop, mc mask, mc blackout, mc panic, mc clip,
+  Common commands include: mc live [delay], mc confirm, mc stop, mc mask, mc blackout, mc panic, mc clip,
   mc delay <sec>, mc hub <url>, mc status.
 - TinTin++: integrations/tintin/mudcast.tin — screen-reader-friendly GMCP
-  MUDcast 1 script. Commands: dp live, dp start, dp confirm, dp mask, dp blackout,
+  MUDcast 1 script. Common commands include: dp live, dp start, dp confirm, dp mask, dp blackout,
   dp unmask, dp panic, dp clip, dp stop, dp delay <sec>.
 
 ## Embeddable Player (@mudcast/player, zero-build ESM)
 
 ```html
 <script type="module" src="https://your-hub.example/packages/player/mudcast-player.js"></script>
-<mudcast-player hub-url="https://your-hub.example"stream-id="<id>" theme="dark"></mudcast-player>
+<mudcast-player hub-url="https://your-hub.example" stream-id="<id>" theme="dark"></mudcast-player>
 ```
 
 - Attributes: stream-id, hub-url, theme (dark | paperback | light | high-contrast).
 - The player imports @mudcast/core (../core/index.js when served from a hub's
-  /packages/ directory); deploy both packages together.
+  /packages/ directory). Deploy both packages together.
 - Accessibility: real selectable UTF-8 text (never canvas), controlled
   screen-reader live-region pacing with Pause (Alt+P) and Catch-Up (Alt+C),
   spoken vitals/room/AI status on demand (Alt+V / Alt+R / Alt+A), focus
   terminal (Alt+L), shortcuts dialog (Alt+/), WCAG AAA high-contrast theme
   (prefers-contrast: more), prefers-reduced-motion support.
 - Note: broad accessibility validation with real screen-reader users is still
-  pending; treat current behavior as under test.
+  pending. Treat current behavior as under test.
 
 ## Self-Hosting Essentials
 
@@ -171,13 +178,27 @@ their handlers. Plain GET routes also answer HEAD (Go ServeMux), without CORS.
   sessions (unless the session secret is stable), live delay rings.
 - Guide: /docs/guides/self-hosting/ on a packaged hub
 
+## Coding Agents and First Contributions
+
+- Coding-agent skill: https://github.com/mudcast/mudcast/blob/main/skills/mudcast-integration/SKILL.md
+  Give the agent your project and this checkout. Start with synthetic data
+  on a loopback hub. Show the results before connecting to a real game or
+  hub. If a bridge filters Telnet text, label the filter heuristic.
+- Good first contribution: a synthetic compatibility test for your client.
+  Include a prompt, a public line, a private message that must stay hidden,
+  and a panic before publication. Record what you tested and what you left
+  out. The kit is at tests/compatibility/README.md. A greeting alone does
+  not establish gameplay compatibility.
+
 ## Conformance & Community Status
 
-- Conformance fixtures are in docs/spec/fixtures; the v1.0
+- Conformance fixtures are in docs/spec/fixtures. The v1.0
   freeze requires two independent implementations passing identical fixtures.
 - No live production user counts, testimonials, or blind-player testing
   sign-off exist yet (planned before broad launch). Compatibility rows in
-  docs/COMPATIBILITY.md record observed (undated) test runs.
+  docs/COMPATIBILITY.md record historical observed (undated) test runs. They
+  have not been re-verified for this candidate. Do not cite them as current
+  verification.
 - Security reports: private disclosure only —
   https://github.com/mudcast/mudcast/security/advisories (see SECURITY.md).
 - Code of Conduct: https://github.com/mudcast/mudcast/blob/main/CODE_OF_CONDUCT.md

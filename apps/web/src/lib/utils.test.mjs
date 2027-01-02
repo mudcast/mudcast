@@ -287,7 +287,7 @@ describe("mobile nav, zoom, and touch reach (source contract)", () => {
     const start = stage.indexOf('<div class="empty-stage">');
     assert.notEqual(start, -1);
     const emptyMarkup = stage.slice(start, stage.indexOf("</section>", start));
-    assert.match(emptyMarkup, /<a class="demo-link" href="\/\?demo=1">/);
+    assert.match(emptyMarkup, /<a class="demo-link" href="\/demo">/);
     assert.match(emptyMarkup, /Play sample/);
     assert.match(emptyMarkup, /Open \.mcast/);
     assert.doesNotMatch(emptyMarkup, /Watch a text adventure unfold/);
@@ -324,6 +324,48 @@ describe("mobile nav, zoom, and touch reach (source contract)", () => {
     assert.match(mudsView, /mud\.policy_checked_at/);
     assert.match(mudsView, /<time datetime=\{mud\.policy_checked_at\}>/);
     assert.match(mudsView, /privacyModeLabel\(mud\.privacy_mode\)/);
+  });
+});
+
+describe("UI privacy minimization: public handle only, no remote profile image (source contract)", () => {
+  const read = (rel) => readFileSync(new URL(rel, import.meta.url), "utf8");
+  const header = read("components/Header.svelte");
+  const app = read("../App.svelte");
+  const types = read("types.ts");
+  const legacyWatch = readFileSync(new URL("../../../../web/index.html", import.meta.url), "utf8");
+  const pair = readFileSync(new URL("../../../../web/pair.html", import.meta.url), "utf8");
+  const owned = { header, app, types, legacyWatch, pair };
+
+  it("no owned UI reads a provider avatar URL, display name, subject or email", () => {
+    for (const [name, src] of Object.entries(owned)) {
+      assert.doesNotMatch(src, /avatar_url|display_name/, `${name}: provider profile field read`);
+      assert.doesNotMatch(src, /\.user\.provider|authState\.user\.provider|data\.user\.provider/, `${name}: provider id rendered as identity`);
+      assert.doesNotMatch(src, /\.user\.subject|\.user\.email|user\.subject|user\.email/, `${name}: private provider id or email read`);
+    }
+    assert.doesNotMatch(types, /display_name\?:|avatar_url\?:|provider\?:/, "AuthUser keeps only the public handle");
+    assert.match(types, /interface AuthUser \{\s+handle\?: string;\s+\}/);
+  });
+
+  it("identity is normalized to the handle at the /auth/me boundary and shown with a local avatar", () => {
+    assert.match(app, /user: data\?\.authenticated && data\?\.user \? \{ handle \} : undefined/);
+    assert.match(header, /<span class="user-avatar" aria-hidden="true">\{avatarInitials\}<\/span>/);
+    assert.match(header, /const displayHandle = \$derived\(auth\.user\?\.handle\?\.trim\(\) \|\| "Signed in"\)/);
+    assert.doesNotMatch(header, /<img class="user-avatar"/);
+    assert.match(legacyWatch, /avatar\.setAttribute\("aria-hidden", "true"\)/);
+    assert.doesNotMatch(legacyWatch, /createElement\("img"\)[\s\S]{0,200}auth-avatar/);
+    assert.match(pair, /function publicHandleOf\(user\)/);
+    assert.match(pair, /avatar\.setAttribute\("aria-hidden", "true"\)/);
+    assert.doesNotMatch(pair, /auth-provider-tag/);
+  });
+
+  it("no owned UI surface loads a third-party tracker, beacon or web font", () => {
+    for (const [name, src] of Object.entries(owned)) {
+      assert.doesNotMatch(src, /googletagmanager|google-analytics|gtag\(|sendBeacon|cloudflareinsights|static\.cloudflare|plausible|matomo|mixpanel|hotjar/i, `${name}: tracker`);
+      assert.doesNotMatch(src, /fonts\.googleapis\.com|fonts\.gstatic\.com|@font-face/, `${name}: remote web font`);
+    }
+    // Intentional same-origin OAuth navigation for anonymous sign-in stays.
+    assert.match(header, /href=\{`\/auth\/\$\{encodeURIComponent\(provider\)\}\/login/);
+    assert.match(pair, /return `\/auth\/\$\{encodeURIComponent\(provider\)\}\/login/);
   });
 });
 

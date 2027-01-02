@@ -77,7 +77,7 @@ const (
 	// batchIdleTimeout (5m), so a 45s grace would rarely apply to them. Confirm before changing the promise.
 	DefaultReconnectGrace = 5 * time.Minute
 	// DefaultEndedStreamTTL is how long an ended stream with no viewers is retained before eviction.
-	DefaultEndedStreamTTL = time.Hour
+	DefaultEndedStreamTTL = 15 * time.Minute
 )
 
 // Stream states reported to consumers. StateStarting is reported before the hub-clock publication start
@@ -151,6 +151,9 @@ type Config struct {
 	Directory directory.Store
 	// ClipsDir is the filesystem directory where saved .mcast clips are stored.
 	ClipsDir string
+	// Blocks holds the operator's broadcast blocks and enforces them at
+	// pairing approval and ingest. Nil uses an in-memory store.
+	Blocks *BlockStore
 	// Webhooks configures outbound HTTP webhooks for stream.live and clip.created events.
 	Webhooks []WebhookConfig
 	// WebhookHTTPClient overrides the HTTP client used for webhook delivery (defaults to a 5s timeout client).
@@ -224,8 +227,12 @@ type stream struct {
 	effectiveDelay int
 
 	// Ingest-only state (never exposed directly to consumers).
-	activeSessionID  string
-	authBound        bool
+	activeSessionID string
+	authBound       bool
+	// principal is the canonical account principal ("provider:subject") bound
+	// to the ingest grant for this stream. Private moderation/quota state only:
+	// never included in StreamSummary, snapshots, clips or any public payload.
+	principal        string
 	ingestDelay      int
 	lastPublishAt    time.Time
 	pending          []pendingFrame // FIFO deque from pendingHead; publishAt is non-decreasing
@@ -246,6 +253,11 @@ type stream struct {
 	// publicAt is the hub-clock publication start (registration + effective delay). Before it, consumers
 	// see no producer metadata and the stream is excluded from directory listings, clips and webhooks.
 	publicAt time.Time
+	// visibility is the broadcaster's approved publication visibility (public | unlisted), bound to the
+	// ingest grant at registration. Empty means public: unauthenticated (dev) hubs have no approval step
+	// and every stream there is listed, as before. An unlisted stream is reachable only through its
+	// share link (by stream id) and is kept out of every listing, redirect, badge and announcement.
+	visibility string
 
 	// Published consumer-facing state (strictly <= t_pub, except immediate panic blackout).
 	lastSeq           uint64
@@ -264,6 +276,12 @@ type stream struct {
 	publishedHead     int
 	publishedBytes    int
 	liveWebhookSent   bool
+	// Directory-ranking activity flags (see Hub.recordBroadcastActivity):
+	// each is set once this stream object has reported its first published
+	// frame / its published end to the directory store. A new session
+	// replaces the stream object, so the flags reset per broadcast.
+	broadcastRecorded bool
+	endRecorded       bool
 	endedAt           time.Time
 	flushNow          time.Time // hub clock of the flush currently publishing frames
 
@@ -276,7 +294,10 @@ type cachedWellKnown struct {
 }
 
 // Hub manages active MUDcast streams, single-timeline delay queues, privacy masks, and viewer fanout.
-type producerLease struct{ token string }
+type producerLease struct {
+	token     string
+	principal string
+}
 
 type Hub struct {
 	clipWriteMu      sync.Mutex
@@ -295,17 +316,33 @@ type Hub struct {
 	auth             *auth.Manager
 	directory        directory.Store
 	clipsDir         string
+	blocks           *BlockStore
 	webhooks         *webhookDispatcher
 	pairing          *PairingStore
 	rateMu           sync.Mutex
 	rateBuckets      map[string]*ipRateBucket
-	streams          map[string]*stream
-	sessionKey       [32]byte // HMAC key for session IDs derived from sessionless batch hellos
-	nextViewerID     uint64
-	reconnectGrace   time.Duration
-	endedStreamTTL   time.Duration
-	paneRatePerSec   int // resolved: 0 = disabled, >0 = bytes/sec budget
-	paneBurstBytes   int // resolved token-bucket capacity when enabled
+	authRateMu       sync.Mutex
+	authRateBuckets  map[string]*ipRateBucket
+	lastRateSweep    atomic.Int64 // unix nano of last idle-bucket sweep (0 = none yet)
+
+	// Fixed-label aggregate auth counters (never labelled by IP, handle,
+	// subject or URL), read by AuthMetrics for the operator socket only.
+	mAuthLogins           atomic.Uint64
+	mAuthCallbackState    atomic.Uint64
+	mAuthCallbackDenied   atomic.Uint64
+	mAuthCallbackExchange atomic.Uint64
+	mAuthCallbackRate429  atomic.Uint64
+	mAuthLoginRate429     atomic.Uint64
+	mAuthLogoutRate429    atomic.Uint64
+	mAuthExchangeBusy     atomic.Uint64
+	mAuthTokenFailures    atomic.Uint64
+	streams               map[string]*stream
+	sessionKey            [32]byte // HMAC key for session IDs derived from sessionless batch hellos
+	nextViewerID          uint64
+	reconnectGrace        time.Duration
+	endedStreamTTL        time.Duration
+	paneRatePerSec        int // resolved: 0 = disabled, >0 = bytes/sec budget
+	paneBurstBytes        int // resolved token-bucket capacity when enabled
 }
 
 type ipRateBucket struct {
@@ -333,7 +370,7 @@ func New(cfg Config) *Hub {
 	if _, err := rand.Read(sessionKey[:]); err != nil {
 		sessionKey = sha256.Sum256([]byte("mudcast-session-key:" + nowFn().UTC().Format(time.RFC3339Nano)))
 	}
-	return &Hub{
+	h := &Hub{
 		maxStreams:       cfg.MaxStreams,
 		sessionKey:       sessionKey,
 		nowFn:            nowFn,
@@ -351,12 +388,26 @@ func New(cfg Config) *Hub {
 		webhooks:         newWebhookDispatcher(cfg.Webhooks, cfg.WebhookHTTPClient),
 		pairing:          NewPairingStore(nowFn),
 		rateBuckets:      make(map[string]*ipRateBucket),
+		authRateBuckets:  make(map[string]*ipRateBucket),
 		streams:          make(map[string]*stream),
 		reconnectGrace:   durationOrDefault(cfg.ReconnectGrace, DefaultReconnectGrace),
 		endedStreamTTL:   durationOrDefault(cfg.EndedStreamTTL, DefaultEndedStreamTTL),
 		paneRatePerSec:   paneRateOrDefault(cfg.PaneRateBytesPerSec),
 		paneBurstBytes:   paneBurstOrDefault(cfg.PaneBurstBytes, cfg.PaneRateBytesPerSec),
 	}
+	h.blocks = cfg.Blocks
+	if h.blocks == nil {
+		h.blocks = NewBlockStore()
+	}
+	// The store reads the hub clock, so expiry and retention follow it, and
+	// what the last run left overdue is purged before the first request.
+	h.blocks.setNow(nowFn)
+	h.SweepBlocks()
+	// Pairing approval refuses a blocked principal or handle before it mints a token.
+	h.pairing.blockedPairing = func(principal, handle string) (Block, bool) {
+		return h.blocks.BlockedIdentity("", principal, handle)
+	}
+	return h
 }
 
 // paneRateOrDefault resolves Config.PaneRateBytesPerSec: zero defaults to 64 KiB/s, negative disables (0).
@@ -406,18 +457,26 @@ func (h *Hub) RegisterStreamAuth(hello mudcast.HelloMessage, authBound bool) (mu
 }
 
 func (h *Hub) registerStream(hello mudcast.HelloMessage, authBound, verifiedMUD bool, streamMinDelay int) (mudcast.WelcomeMessage, error) {
-	return h.registerProducer(hello, authBound, verifiedMUD, streamMinDelay, nil)
+	return h.registerProducer(hello, authBound, verifiedMUD, streamMinDelay, mudcast.VisibilityPublic, nil)
 }
 
-func (h *Hub) registerProducer(hello mudcast.HelloMessage, authBound, verifiedMUD bool, streamMinDelay int, lease *producerLease) (mudcast.WelcomeMessage, error) {
+// registerProducer registers or resumes a stream with the visibility bound to the
+// caller's grant. visibility is hub-side publication state: it comes from the
+// approved pairing grant (public for an unauthenticated hub), never from the
+// producer's hello, and a resume keeps the stream's existing visibility.
+func (h *Hub) registerProducer(hello mudcast.HelloMessage, authBound, verifiedMUD bool, streamMinDelay int, visibility string, lease *producerLease) (mudcast.WelcomeMessage, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
 	if lease != nil && authBound && !h.tokenStillValid(lease.token) {
 		return mudcast.WelcomeMessage{}, ErrUnauthorized
 	}
+	principal := ""
+	if lease != nil {
+		principal = lease.principal
+	}
 	now := h.nowFn().UTC()
-	s, err := h.applyHelloLocked(hello, hello.Meta.StreamID, authBound, verifiedMUD, streamMinDelay, now)
+	s, err := h.applyHelloLocked(hello, hello.Meta.StreamID, authBound, verifiedMUD, streamMinDelay, mudcast.NormalizeVisibility(visibility), principal, now)
 	if err != nil {
 		return mudcast.WelcomeMessage{}, err
 	}
@@ -444,12 +503,19 @@ func (h *Hub) registerProducer(hello mudcast.HelloMessage, authBound, verifiedMU
 
 // applyHelloLocked creates, replaces or resumes a stream for both WS and batch transports.
 // It validates everything before mutating so a rejected hello leaves the stream untouched.
-func (h *Hub) applyHelloLocked(hello mudcast.HelloMessage, streamID string, authBound, verifiedMUD bool, streamMinDelay int, now time.Time) (*stream, error) {
+// visibility applies to a new or replaced stream only (a resume keeps the stream's own).
+func (h *Hub) applyHelloLocked(hello mudcast.HelloMessage, streamID string, authBound, verifiedMUD bool, streamMinDelay int, visibility, principal string, now time.Time) (*stream, error) {
 	meta := hello.Meta
 	if strings.TrimSpace(meta.StreamID) == "" {
 		meta.StreamID = streamID
 	}
 	meta = normalizeMeta(meta, now)
+	// The operator's block is the first refusal after normalisation: nothing
+	// below creates, replaces or resumes a blocked broadcast, whatever path
+	// (public API, WS hello or batch) reached this point.
+	if _, blocked := h.blocks.BlockedIdentity(meta.StreamID, principal, meta.Broadcaster); blocked {
+		return nil, ErrBlocked
+	}
 	if meta.StreamID == "" || len(meta.StreamID) > 256 || len(meta.SessionID) > 256 || meta.DelaySec > attest.MaxMinDelaySec || meta.DelaySec < 0 || streamMinDelay > attest.MaxMinDelaySec || h.minDelaySec > attest.MaxMinDelaySec {
 		return nil, ErrInvalidHello
 	}
@@ -470,12 +536,17 @@ func (h *Hub) applyHelloLocked(hello mudcast.HelloMessage, streamID string, auth
 	if exists && s.authBound && !authBound {
 		return nil, ErrUnauthorized
 	}
+	if exists && principal != "" && s.principal != "" && s.principal != principal {
+		return nil, ErrUnauthorized
+	}
 
 	isResume := exists && (hello.ResumeFromSeq > 0 || (hello.Meta.SessionID != "" && meta.SessionID == s.activeSessionID))
 	if !isResume {
 		meta.Capabilities.DelayEnforced = floorDelay > 0
 		ns := newStream(meta, floorDelay, effDelay, now, h.paneRatePerSec, h.paneBurstBytes)
 		ns.authBound = authBound
+		ns.principal = principal
+		ns.visibility = visibility
 		if exists {
 			// New broadcast session on the same stream_id: keep viewers and resync them. The old session's
 			// unpublished content is discarded, never published under the new session's metadata.
@@ -502,6 +573,9 @@ func (h *Hub) applyHelloLocked(hello mudcast.HelloMessage, streamID string, auth
 	// derived session is the active one) still resumes instead of replacing the stream.
 	if authBound {
 		s.authBound = true
+		if s.principal == "" {
+			s.principal = principal
+		}
 	}
 	s.minDelaySec = max(s.minDelaySec, floorDelay)
 
@@ -529,6 +603,7 @@ func (h *Hub) applyHelloLocked(hello mudcast.HelloMessage, streamID string, auth
 		} else {
 			s.state = StateLive
 			s.endedAt = time.Time{}
+			s.endRecorded = false
 		}
 	}
 	return s, nil
@@ -610,10 +685,13 @@ func (h *Hub) IngestBatchAuth(req mudcast.BatchRequest, authBound bool) (mudcast
 }
 
 func (h *Hub) ingestBatch(req mudcast.BatchRequest, authBound, verifiedMUD bool, streamMinDelay int) (mudcast.BatchAck, error) {
-	return h.ingestAuthorizedBatch(req, authBound, verifiedMUD, streamMinDelay, "")
+	return h.ingestAuthorizedBatch(req, authBound, verifiedMUD, streamMinDelay, mudcast.VisibilityPublic, "", "")
 }
 
-func (h *Hub) ingestAuthorizedBatch(req mudcast.BatchRequest, authBound, verifiedMUD bool, streamMinDelay int, token string) (mudcast.BatchAck, error) {
+// ingestAuthorizedBatch is ingestBatch for a bearer-authenticated producer: visibility is
+// the grant's (public when there is no grant), so an unlisted token can only ever
+// register unlisted streams whatever its hello claims.
+func (h *Hub) ingestAuthorizedBatch(req mudcast.BatchRequest, authBound, verifiedMUD bool, streamMinDelay int, visibility, token, principal string) (mudcast.BatchAck, error) {
 	for _, f := range req.Frames {
 		if len(f.Data) > mudcast.MaxFrameBytes {
 			return mudcast.BatchAck{}, ErrFrameTooLarge
@@ -637,6 +715,9 @@ func (h *Hub) ingestAuthorizedBatch(req mudcast.BatchRequest, authBound, verifie
 	now := h.nowFn().UTC()
 	s, exists := h.streams[streamID]
 	if exists && s.authBound && !authBound {
+		return mudcast.BatchAck{}, ErrUnauthorized
+	}
+	if exists && principal != "" && s.principal != "" && s.principal != principal {
 		return mudcast.BatchAck{}, ErrUnauthorized
 	}
 
@@ -672,7 +753,7 @@ func (h *Hub) ingestAuthorizedBatch(req mudcast.BatchRequest, authBound, verifie
 			// from scratch under a fresh mask.
 			hello.Meta.SessionID = h.derivedSessionID(&req)
 		}
-		ns, err := h.applyHelloLocked(hello, streamID, authBound, verifiedMUD, streamMinDelay, now)
+		ns, err := h.applyHelloLocked(hello, streamID, authBound, verifiedMUD, streamMinDelay, mudcast.NormalizeVisibility(visibility), principal, now)
 		if err != nil {
 			return mudcast.BatchAck{}, err
 		}
@@ -764,8 +845,10 @@ func (h *Hub) disconnectProducer(streamID, sessionID string, lease *producerLeas
 // It also ends streams whose producer exceeded the reconnect grace and evicts long-ended streams.
 func (h *Hub) Flush(now time.Time) {
 	now = now.UTC()
+	h.maybeSweepIdleRateBuckets(now)
 
 	var liveEvents []mudcast.StreamSummary
+	var activities []broadcastActivity
 	var publicBaseURL string
 
 	h.mu.Lock()
@@ -799,15 +882,67 @@ func (h *Hub) Flush(now time.Time) {
 		}
 
 		if h.webhooks != nil && !s.liveWebhookSent && s.state == StateLive && s.mask != mudcast.MaskBlackout &&
-			s.isPublicLocked(now) {
+			s.isPublicLocked(now) && !s.unlisted() {
 			s.liveWebhookSent = true
 			liveEvents = append(liveEvents, s.summaryLocked())
+		}
+
+		// Directory ranking activity: a verified stream that has actually
+		// published frames counts as broadcast activity for its game — at
+		// its first publication and again at its published end, so the
+		// recorded time tracks the latest broadcast. Streams that never
+		// publish (still in the delay ring, panicked unpublished, or ended
+		// frame-less) record nothing. Neither does an unlisted stream: the
+		// recorded time is served by GET /v1/muds and promotes the game in
+		// the directory's "recently streamed" tier (RankForDisplay), so
+		// recording it would publish that someone broadcast that game, and
+		// when, against the broadcaster's unlisted choice. Like the webhook
+		// above, activity is a promotion surface and unlisted stays off it.
+		// Collected here, written after unlock.
+		if h.directory != nil && s.meta.Capabilities.VerifiedMUD && s.isPublicLocked(now) && !s.unlisted() &&
+			len(s.publishedFrames)-s.publishedHead > 0 {
+			if slug := strings.ToLower(strings.TrimSpace(s.meta.MUD)); slug != "" {
+				if !s.broadcastRecorded {
+					s.broadcastRecorded = true
+					activities = append(activities, broadcastActivity{
+						slug: slug,
+						at:   time.UnixMilli(s.publishedTimes[s.publishedHead]).UTC(),
+					})
+				}
+				if s.state == StateEnded && !s.endRecorded && !s.endedAt.IsZero() {
+					s.endRecorded = true
+					activities = append(activities, broadcastActivity{slug: slug, at: s.endedAt})
+				}
+			}
 		}
 	}
 	h.mu.Unlock()
 
 	for _, ev := range liveEvents {
 		h.webhooks.EmitStreamLive(ev, publicBaseURL, now)
+	}
+	h.recordBroadcastActivity(activities)
+}
+
+// broadcastActivity is one hub-observed published-broadcast fact queued by
+// Flush for the directory store. Times are hub-clock publication times,
+// never producer-supplied.
+type broadcastActivity struct {
+	slug string
+	at   time.Time
+}
+
+// recordBroadcastActivity persists collected activity after the hub lock is
+// released (the store flushes to disk). It is best-effort ranking data: a
+// store failure must never delay or fail publication, and the per-stream
+// flags in Flush already prevent a retry storm — the next broadcast of the
+// same game records again.
+func (h *Hub) recordBroadcastActivity(activities []broadcastActivity) {
+	if h.directory == nil {
+		return
+	}
+	for _, a := range activities {
+		_, _, _ = h.directory.RecordBroadcast(a.slug, a.at)
 	}
 }
 
@@ -911,7 +1046,9 @@ func (h *Hub) Snapshot(streamID string) (mudcast.InitSnapshot, error) {
 }
 
 // Streams returns directory summaries strictly from published (<= t_pub) state. Streams that have not reached
-// their hub-clock publication start are omitted.
+// their hub-clock publication start are omitted, and so is every unlisted stream: the directory, the Watch
+// page, the live badge and the /live and /@ redirects all read this list, so an unlisted broadcast never
+// reaches a discovery or promotion surface through it.
 func (h *Hub) Streams() []mudcast.StreamSummary {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -919,7 +1056,7 @@ func (h *Hub) Streams() []mudcast.StreamSummary {
 	now := h.nowFn().UTC()
 	out := make([]mudcast.StreamSummary, 0, len(h.streams))
 	for _, s := range h.streams {
-		if !s.isPublicLocked(now) {
+		if !s.isPublicLocked(now) || s.unlisted() {
 			continue
 		}
 		out = append(out, s.summaryLocked())
@@ -936,6 +1073,27 @@ func (h *Hub) Streams() []mudcast.StreamSummary {
 
 func (s *stream) isPublicLocked(now time.Time) bool {
 	return !now.Before(s.publicAt)
+}
+
+// unlisted reports whether the broadcast was approved as unlisted (link-only).
+func (s *stream) unlisted() bool {
+	return s.visibility == mudcast.VisibilityUnlisted
+}
+
+// StreamByID returns the published (<= t_pub) summary of one stream its caller
+// already holds the id of. Unlike Streams it includes an unlisted stream: the
+// share link is the capability, and a viewer following it needs the title,
+// retention and visibility the Watch page shows. Before the publication start
+// the stream does not exist to consumers (ErrStreamNotFound).
+func (h *Hub) StreamByID(streamID string) (mudcast.StreamSummary, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	s, ok := h.streams[streamID]
+	if !ok || !s.isPublicLocked(h.nowFn().UTC()) {
+		return mudcast.StreamSummary{}, ErrStreamNotFound
+	}
+	return s.summaryLocked(), nil
 }
 
 func (s *stream) summaryLocked() mudcast.StreamSummary {
@@ -963,7 +1121,17 @@ func (s *stream) summaryLocked() mudcast.StreamSummary {
 		RoomName:        roomName,
 		ZoneName:        zoneName,
 		StartedAt:       s.meta.StartedAt,
+		Visibility:      s.visibilityLabel(),
 	}
+}
+
+// visibilityLabel is the honest consumer-facing visibility: public unless the
+// stream was approved unlisted. Empty (pre-approval / dev hub) reads as public.
+func (s *stream) visibilityLabel() string {
+	if s.unlisted() {
+		return mudcast.VisibilityUnlisted
+	}
+	return mudcast.VisibilityPublic
 }
 
 // ExportClip returns the .mcast header and published (<= t_pub) frames for streamID.
@@ -1007,6 +1175,11 @@ func (h *Hub) exportWindow(streamID string) (mudcast.McastHeader, []mudcast.Fram
 		Term:            s.meta.Term,
 		StartedAt:       s.meta.StartedAt,
 		Title:           s.meta.Title,
+	}
+	if s.unlisted() {
+		// The file says where it came from: a clip cut from an unlisted stream is
+		// itself unlisted and is never placed on a clip list.
+		header.Visibility = mudcast.VisibilityUnlisted
 	}
 
 	start := s.publishedHead
@@ -1501,6 +1674,8 @@ func (s *stream) setStateLocked(state string) {
 	}
 	if state != StateEnded {
 		s.endedAt = time.Time{}
+		// A resumed broadcast may publish a fresh end later.
+		s.endRecorded = false
 	}
 	s.state = state
 }
@@ -1593,6 +1768,7 @@ func (s *stream) initSnapshotLocked(now time.Time) mudcast.InitSnapshot {
 			EffectiveDelay: s.effectiveDelay,
 			Mask:           s.mask,
 			State:          StateStarting,
+			Visibility:     s.visibilityLabel(),
 			Scrollback:     []string{},
 			GMCPLatest:     map[string]json.RawMessage{},
 			ViewerCount:    len(s.viewers),
@@ -1646,6 +1822,7 @@ func (s *stream) initSnapshotLocked(now time.Time) mudcast.InitSnapshot {
 		EffectiveDelay: s.effectiveDelay,
 		Mask:           s.mask,
 		State:          s.state,
+		Visibility:     s.visibilityLabel(),
 		Scrollback:     scrollback,
 		GMCPLatest:     gmcpCopy,
 		RecentAgent:    agentCopy,

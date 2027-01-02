@@ -550,7 +550,7 @@
       </div>
 
       <div class="empty-primary-actions">
-        <a class="demo-link" href="/?demo=1"><span aria-hidden="true">▶&nbsp;</span>Watch the demo</a>
+        <a class="demo-link" href="/demo"><span aria-hidden="true">▶&nbsp;</span>Watch the demo</a>
         <button type="button" class="text-button" aria-disabled={sampleLoading} onclick={() => void onLoadSample()}>
           {sampleLoading ? "Loading sample…" : "Play sample"}
         </button>

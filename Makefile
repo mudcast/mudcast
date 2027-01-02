@@ -3,7 +3,8 @@
 #   make site     -> dist/web/ (Svelte app + pair.html + /docs/) and dist/packages/ (staged separately)
 #   make server   -> dist/bin/mudcast-server (static, CGO disabled)
 #   make smoke    -> boots the hub with production flags and probes public routes
-#   make release  -> check + site + server + cli + downloads + verify-downloads + smoke
+#   make docs-check -> offline documentation tests (links, anchors, guide claims)
+#   make release  -> check + site + test-a11y + server + cli + downloads + verify-downloads + smoke + test-staged-site
 
 SHELL := /bin/sh
 .DEFAULT_GOAL := help
@@ -11,6 +12,7 @@ SHELL := /bin/sh
 GO   ?= go
 NODE ?= node
 NPM  ?= npm
+PYTHON ?= python3
 DIST ?= dist
 
 # 1 = a missing packages/client is an error, not a skip (set by `release` and CI).
@@ -24,7 +26,7 @@ SITE_WEB := $(DIST)/web
 PKG_DIR  := $(DIST)/packages
 SERVER   := $(DIST)/bin/mudcast-server
 
-.PHONY: help build vet test test-node test-browser check-packages check-scripts web-check check \
+.PHONY: help build vet test test-kit test-node docs-check test-browser test-site test-a11y test-staged-site hosted-privacy check-packages check-scripts web-check check \
         test-client web docs stage site server smoke release cli downloads verify-downloads \
         rehearse docker clean run-server run-demo
 
@@ -45,14 +47,45 @@ test: ## go test -race hub and SDK
 	cd sdk/go && $(GO) test -race -count=1 ./...
 
 # ---- JS packages and tooling ---------------------------------------------------------------
-test-node: test-client ## node --test for packages, docs, integrations and staging scripts
+# Offline documentation gate: links, anchors and guide-vs-code claims.
+# No network, browser or npm install. test-node depends on it, so it runs
+# once per `make test-node`, `make check` and `make release` invocation.
+docs-check: ## offline docs tests (links, anchors, guide claims; no network)
+	$(NODE) --test docs/docs.test.mjs apps/docs/regressions.test.mjs
+
+test-node: test-client docs-check ## node --test for packages, docs, integrations and staging scripts
 	$(NPM) --prefix apps/web test
-	$(NODE) --test docs/docs.test.mjs
-	$(NODE) --test packages/core/core.test.mjs packages/core/privacy.test.mjs packages/player/mudcast-player.test.mjs packages/player/privacy.test.mjs integrations/integrations.test.mjs tests/tintin/tintin.e2e.test.mjs docs/spec/fixtures/conformance.test.mjs docs/spec/fixtures/standalone-consumer.test.mjs scripts/stage-site.test.mjs scripts/stage-downloads.test.mjs scripts/smoke-downloads.test.mjs scripts/browser-gate.test.mjs scripts/packages-install.test.mjs
+	$(NODE) --test examples/web-bridge/bridge.test.mjs examples/web-bridge/bridge.hub.test.mjs
+	$(NODE) --test packages/core/core.test.mjs packages/core/privacy.test.mjs packages/player/mudcast-player.test.mjs packages/player/privacy.test.mjs integrations/integrations.test.mjs tests/tintin/tintin.e2e.test.mjs docs/spec/fixtures/conformance.test.mjs docs/spec/fixtures/standalone-consumer.test.mjs scripts/stage-site.test.mjs scripts/pair-page.test.mjs scripts/release-candidate.test.mjs packages/cli/test/launcher.test.mjs scripts/build-cli.test.mjs scripts/stage-chrome.test.mjs scripts/clip-chrome.test.mjs scripts/stage-downloads.test.mjs scripts/smoke-downloads.test.mjs scripts/browser-gate.test.mjs scripts/packages-install.test.mjs scripts/wiring.test.mjs scripts/hosted-privacy-check.test.mjs
 	$(MAKE) test-browser
 
 test-browser: ## player browser suite via browser-gate (REQUIRE_BROWSER=1 forbids skips)
 	$(NODE) scripts/browser-gate.mjs packages/player/browser.test.mjs
+
+test-site: site test-staged-site ## rebuild the site, then run the strict staged-site browser gate
+
+# Does not rebuild, so staged downloads survive. A skip (no browser, no staged site) fails.
+test-staged-site: ## strict browser gate on the existing $(DIST): shell, themes, focus, mobile
+	MUDCAST_DIST="$(DIST)" REQUIRE_BROWSER=1 $(NODE) scripts/browser-gate.mjs apps/web/tests/site.browser.test.mjs
+
+# Offline gate on the existing staged tree (all routes incl. docs and pair): no
+# analytics tags, trackers/beacons, remote fonts or remote profile loads, plus
+# source retention/opt-in defaults. Does not rebuild; missing dist fails.
+hosted-privacy: ## hosted-privacy gate on the staged site + source defaults (no network)
+	$(NODE) scripts/hosted-privacy-check.mjs --staged $(DIST)
+
+test-a11y: web ## speech, keyboard, contrast and forced-colors browser suite (needs Node 22 and Chrome)
+	REQUIRE_BROWSER=1 $(NODE) scripts/browser-gate.mjs tests/at/a11y.browser.test.mjs tests/at/surfaces.browser.test.mjs tests/at/pairing.browser.test.mjs apps/web/tests/demo.browser.test.mjs docs/guides.browser.test.mjs
+
+# The integration kit, SDK consumer example and compatibility kit: separate Go
+# modules and Python suites that `go test ./...` at the root never reaches.
+test-kit: ## integration kit, SDK consumer and compatibility kit tests (needs Go and Python 3)
+	cd skills/mudcast-integration/assets/telnet-starter && $(GO) vet ./... && $(GO) test -race -count=1 ./...
+	cd skills/mudcast-integration/assets/glassharbor-example && $(GO) vet ./... && $(GO) test -race -count=1 ./...
+	cd examples/sdk-consumer && $(GO) vet ./... && $(GO) test -race -count=1 ./...
+	$(PYTHON) -I -B tests/compatibility/test_compat.py
+	REQUIRE_GO=1 $(PYTHON) -I -B tests/compatibility/test_bridge_cadence.py
+	$(PYTHON) -I -B tests/compatibility/compat.py validate tests/compatibility/samples/synthetic-a.result.json tests/compatibility/samples/synthetic-b.result.json
 
 test-client: ## npm test for the JS client SDK (packages/client)
 	@if [ -f packages/client/package.json ]; then \
@@ -70,19 +103,31 @@ check-packages: ## syntax-check the zero-build packages
 
 check-scripts: ## syntax-check build scripts
 	$(NODE) --check scripts/stage-site.mjs
+	$(NODE) --check scripts/sync-clip-chrome.mjs
 	$(NODE) --check scripts/smoke.mjs
 	$(NODE) --check scripts/smoke-downloads.mjs
 	$(NODE) --check scripts/stage-downloads.mjs
 	$(NODE) --check scripts/browser-gate.mjs
 	$(NODE) --check scripts/packages-install.test.mjs
+	$(NODE) --check scripts/ops-rehearsal.mjs
+	$(NODE) --check scripts/hosted-privacy-check.mjs
+	$(NODE) scripts/hosted-privacy-check.mjs --source-only
+	$(NODE) --test scripts/ops-rehearsal.test.mjs
 	sh -n scripts/preflight-env.sh
+	sh scripts/preflight-env.test.sh
 	bash -n integrations/mudlet/build.sh
 	bash scripts/release-rehearsal.test.sh
+	@if command -v python3 >/dev/null 2>&1; then \
+		python3 -I -B -m unittest discover -s deploy/rollback -p 'test_*.py'; \
+	else echo "rollback-guard tests: SKIPPED, python3 is not present" >&2; fi
+	@if command -v python3 >/dev/null 2>&1; then \
+		python3 -I -B -m unittest discover -s deploy/retention -p 'test_*.py'; \
+	else echo "ops-retention tests: SKIPPED, python3 is not present" >&2; fi
 
 web-check: apps/web/node_modules/.package-lock.json ## svelte-check the Svelte app
 	cd apps/web && $(NPM) run check
 
-check: vet test test-node check-packages check-scripts web-check ## All non-packaging gates
+check: vet test test-kit docs-check test-node check-packages check-scripts web-check ## All non-packaging gates
 
 apps/web/node_modules/.package-lock.json: apps/web/package-lock.json apps/web/package.json
 	cd apps/web && $(NPM) ci --no-audit --no-fund
@@ -115,7 +160,7 @@ smoke: server site ## Boot the hub with production flags and probe routes
 # smoke comes last: `site` wipes staged downloads, and make runs it only once per invocation.
 release: REQUIRE_INTEGRATED = 1
 release: SMOKE_FLAGS = --require-downloads
-release: check site server cli downloads verify-downloads smoke ## Every gate, then the site, downloads and binary
+release: check site hosted-privacy test-a11y server cli downloads verify-downloads smoke test-staged-site ## Every gate, then the site, downloads and binary
 
 # ---- Player downloads (no publish) ---------------------------------------------------------
 cli: ## Build native binaries and npm tarballs into dist/cli (scripts/build-cli.*)
@@ -130,6 +175,9 @@ verify-downloads: ## Check SHA256SUMS and install the npm tarballs offline
 
 rehearse: ## Local container rehearsal (needs docker and `make docker`; never pulls)
 	bash scripts/release-rehearsal.sh
+
+ops-rehearse: server ## Offline B5/B6 ops rehearsal on loopback (backup/restore, read-only, operator stop/metrics; no docker, no pulls)
+	$(NODE) scripts/ops-rehearsal.mjs --bin $(SERVER) --web web --packages packages
 
 docker: ## Build the container image locally (mudcast/mudcast:local)
 	docker build -t mudcast/mudcast:local .

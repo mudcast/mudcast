@@ -767,6 +767,7 @@ func (s *proxySession) cmdLive(titleArg string) {
 		// origin attestation, so VerifiedMUD stays false (the hub also
 		// forces it false for every device-code request).
 		DelaySec:    s.cfg.DelaySec,
+		DelaySecSet: true, // disclose explicit 0 as requested, never omit it
 		PrivacyMode: mudcast.PrivacyHeuristic,
 		VerifiedMUD: false,
 		AllowClips:  s.cfg.AllowClips,
@@ -873,6 +874,8 @@ func (s *proxySession) sendConsent(title string) {
 	s.sendLocal("[mudcast] Before you approve, this will be public on %s:", s.cfg.HubURL)
 	s.sendLocal("[mudcast]   MUD %s, character %s, title %q, delay %ds, clips %s, VOD %s, GMCP %s.",
 		s.cfg.MUD, char, title, s.cfg.DelaySec, onOff[s.cfg.AllowClips], onOff[s.cfg.AllowVOD], onOff[!s.cfg.NoGMCP])
+	s.sendLocal("[mudcast]   Visibility: PUBLIC by default. Anyone can watch, and the stream is listed on the hub's live channels and public stream list while it is live.")
+	s.sendLocal("[mudcast]   When you approve in the browser you can choose Unlisted instead: only people with the link can watch, and nothing is listed.")
 	s.sendLocal("[mudcast]   Privacy filtering is heuristic: unrecognized private chat CAN be broadcast. Published output cannot be recalled.")
 }
 
@@ -1016,9 +1019,21 @@ func (s *proxySession) pollAndConnect(pairCtx context.Context, myGen uint64, tit
 		return
 	}
 
-	s.sendLocal("[mudcast] ● LIVE — Watch: %s (delay %ds)", watchURL, welcome.EffectiveDelay)
+	s.sendLiveLine(tokResp.Visibility, watchURL, welcome.EffectiveDelay)
 
 	go s.watchProducerDone(prod, myGen)
+}
+
+// sendLiveLine reports that the hub accepted the stream, with the visibility
+// the hub approved (an older hub that names none approved public): an unlisted
+// stream is link-only and on no list, so the player is told so, with the link.
+func (s *proxySession) sendLiveLine(visibility, watchURL string, delaySec int) {
+	if mudcast.NormalizeVisibility(visibility) == mudcast.VisibilityUnlisted {
+		s.sendLocal("[mudcast] ● LIVE, unlisted — Watch: %s (delay %ds)", watchURL, delaySec)
+		s.sendLocal("[mudcast]   Only people with this link can watch. It is not on the hub's live channels, stream list, clips or announcements. Anyone you give the link to can pass it on.")
+		return
+	}
+	s.sendLocal("[mudcast] ● LIVE — Watch: %s (delay %ds)", watchURL, delaySec)
 }
 
 // goLive installs prod and opens capture, discarding any partial line.

@@ -14,6 +14,11 @@ import (
 // It strictly reads published (<= t_pub) streams via h.Streams() so unpublished
 // or delayed streams never leak through badges.
 //
+// Only a listed record may appear: a pending or hidden record that owns the
+// requested slug, domain or endpoint reads exactly like an unknown MUD — no
+// verified/pending/listed state, no crawl stamps and no live streams — so
+// the badge cannot publish an unreviewed submission or an operator removal.
+//
 // Query parameters:
 //   - style: "flat" (default GitHub README shield) or "broadcast" (tally-lamp pill)
 //   - label: optional left-side label override (default "MUDcast", max 24 chars)
@@ -48,34 +53,51 @@ func (h *Hub) handleMUDBadgeSVG(w http.ResponseWriter, r *http.Request) {
 		return host
 	}
 
-	var muds []directory.MUDRecord
+	// muds is the public directory; unlisted holds the pending and hidden
+	// records that must read as unknown here.
+	var muds, unlisted []directory.MUDRecord
 	if h.directory != nil {
 		if list, err := h.directory.ListMUDs(directory.MUDFilter{}); err == nil {
 			muds = list
 		}
-	}
-
-	// Target listing for this badge: slug match wins, then domain/host match.
-	var target *directory.MUDRecord
-	for i := range muds {
-		if strings.EqualFold(muds[i].Slug, needle) {
-			target = &muds[i]
-			break
-		}
-	}
-	if target == nil {
-		for i := range muds {
-			if muds[i].Domain != "" && hostOf(muds[i].Domain) == hostOf(needle) {
-				target = &muds[i]
-				break
+		if all, err := h.directory.ListMUDs(directory.MUDFilter{IncludeUnlisted: true}); err == nil {
+			for _, rec := range all {
+				if !rec.IsListed() {
+					unlisted = append(unlisted, rec)
+				}
 			}
 		}
 	}
 
+	// Target listing for this badge: slug match wins, then domain/host match.
+	find := func(list []directory.MUDRecord) *directory.MUDRecord {
+		for i := range list {
+			if strings.EqualFold(list[i].Slug, needle) {
+				return &list[i]
+			}
+		}
+		for i := range list {
+			if list[i].Domain != "" && hostOf(list[i].Domain) == hostOf(needle) {
+				return &list[i]
+			}
+		}
+		return nil
+	}
+	target := find(muds)
+	// Resolutions of the needle against the public directory and against the
+	// records that are not public.
+	listedMatches := matchListedMUDs(muds, needle)
+	// A non-listed record owning the needle suppresses the badge — no live
+	// stream resolves to it either — so neither the directory state nor the
+	// streams of an unreviewed or hidden MUD reach it. A listed record that
+	// resolves to the needle (by any tier) keeps precedence, so the public
+	// directory behaves exactly as before.
+	suppressed := target == nil && len(listedMatches) == 0 && len(matchListedMUDs(unlisted, needle)) > 0
+
 	// Slugs matched when the needle itself is resolved as a client claim
 	// (e.g. needle is a domain while the stream claims its slug).
 	needleSlugs := map[string]bool{}
-	for _, rec := range matchListedMUDs(muds, needle) {
+	for _, rec := range listedMatches {
 		needleSlugs[strings.ToLower(rec.Slug)] = true
 	}
 
@@ -83,6 +105,9 @@ func (h *Hub) handleMUDBadgeSVG(w http.ResponseWriter, r *http.Request) {
 	// without one. Directory tiers resolve slug, domain, Telnet/TelnetTLS
 	// host[:port] (proxy sends host, Mudlet sends host:port), then name.
 	matches := func(mud, streamSlug, mudName string) bool {
+		if suppressed {
+			return false
+		}
 		if mud == "" {
 			return strings.EqualFold(streamSlug, needle) || strings.EqualFold(slugifyMUD(mudName), needle)
 		}

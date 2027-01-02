@@ -35,9 +35,11 @@ func TestVerifyPolicySurvivesStaleCrawlWriteBack(t *testing.T) {
 	const operator = "192.0.2.2:1"
 
 	// Listed and verified. The crawler snapshots the record, then fetches.
+	// (Verification alone files it as pending; the operator lists it.)
 	if w := serveAdmission(h, "POST", "/v1/muds/verify", verifyBody, operator); w.Code != http.StatusOK {
 		t.Fatalf("first verify: %d %s", w.Code, w.Body)
 	}
+	listMUD(t, store, "market")
 	first, ok, err := store.GetMUD("market")
 	if err != nil || !ok {
 		t.Fatalf("listing after verify: ok=%v err=%v", ok, err)

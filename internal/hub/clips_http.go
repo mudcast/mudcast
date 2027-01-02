@@ -33,6 +33,8 @@ const (
 )
 
 func (h *Hub) handleListClips(w http.ResponseWriter, r *http.Request) {
+	// Clip lists change with every save, expiry sweep and operator takedown.
+	w.Header().Set("Cache-Control", "no-store")
 	if h.directory == nil {
 		writeJSON(w, http.StatusOK, []directory.ClipRecord{})
 		return
@@ -58,7 +60,9 @@ func (h *Hub) handleListClips(w http.ResponseWriter, r *http.Request) {
 	live := make([]directory.ClipRecord, 0, len(list))
 	ttl := currentClipLimits().ttl
 	for _, rec := range list {
-		if h.clipRecordExpired(rec, ttl) {
+		// The store already holds unlisted clips back; a store that does not
+		// must not let one reach the public list either.
+		if rec.Unlisted || h.clipRecordExpired(rec, ttl) {
 			continue
 		}
 		rec.FilePath = ""
@@ -244,6 +248,9 @@ func (h *Hub) handleCreateClip(w http.ResponseWriter, r *http.Request) {
 		FrameCount:      len(frames),
 		FilePath:        destPath,
 		CreatedAt:       h.nowFn().UTC(),
+		// An unlisted stream's clip is unlisted too: link-only, never on the
+		// clip list, never announced.
+		Unlisted: header.Visibility == mudcast.VisibilityUnlisted,
 	}
 	if err := h.directory.SaveClip(rec); err != nil {
 		_ = os.Remove(destPath)
@@ -256,7 +263,11 @@ func (h *Hub) handleCreateClip(w http.ResponseWriter, r *http.Request) {
 	_, slug := h.streamBlackedOut(streamID)
 	if reason := h.clipWithdrawn(streamID, origin); reason != nil {
 		if err := h.DeleteSavedClip(clipID); err != nil {
-			log.Printf("clips: discarding withdrawn %s: %v", clipID, err)
+			if rec.Unlisted {
+				log.Printf("clips: discarding a withdrawn unlisted clip: %v", pathFreeError(err)) // never its id, not even via the path
+			} else {
+				log.Printf("clips: discarding withdrawn %s: %v", clipID, err)
+			}
 		}
 		switch {
 		case errors.Is(reason, errClipBlackout):
@@ -276,7 +287,9 @@ func (h *Hub) handleCreateClip(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusInsufficientStorage, "clip_storage_full", "unable to retain clip", true)
 		return
 	}
-	if h.webhooks != nil {
+	if h.webhooks != nil && !rec.Unlisted {
+		// clip.created announces a new public clip to third parties. An unlisted
+		// clip is not announced: its link reaches only the people it is shared with.
 		baseURL := h.webhookBaseURL(r)
 		h.webhooks.emitClipCreated(
 			func() bool {
@@ -300,11 +313,16 @@ func (h *Hub) handleCreateClip(w http.ResponseWriter, r *http.Request) {
 		"card_url":     "/v1/clips/" + clipID + "/card.svg",
 		"card_png_url": "/v1/clips/" + clipID + "/card.png",
 		"trimmed":      trimmed,
+		"visibility":   mudcast.NormalizeVisibility(header.Visibility),
 		"record":       rec,
 	})
 }
 
 func (h *Hub) handleGetClipMcast(w http.ResponseWriter, r *http.Request) {
+	// A removed clip must disappear from shared caches at once, like the
+	// listing that refers to it, and a 404 must not be held either. Only the
+	// small preview cards are cacheable.
+	w.Header().Set("Cache-Control", "no-store")
 	if h.clipsDir == "" {
 		writeJSONError(w, http.StatusNotFound, "clip_not_found", "clip not found", false)
 		return
@@ -414,6 +432,14 @@ func (h *Hub) handleClipPage(w http.ResponseWriter, r *http.Request) {
 	cardURL := baseURL + "/v1/clips/" + id + "/card.png"
 	mcastURL := "/v1/clips/" + id + ".mcast"
 
+	// The page is reached through the clip's own link, so an unlisted clip is
+	// served here like any other; it says that it is not on the clip list, so a
+	// viewer is never left looking for it there.
+	visibilityNote := ""
+	if header.Visibility == mudcast.VisibilityUnlisted {
+		visibilityNote = `<p class="meta meta-visibility">Unlisted clip: it is not shown in Recent Clips. Anyone with this link can watch it.</p>`
+	}
+
 	page := fmt.Sprintf(`<!doctype html>
 <html lang="en">
 <head>
@@ -480,6 +506,7 @@ func (h *Hub) handleClipPage(w http.ResponseWriter, r *http.Request) {
       <div>
         <h1>%s</h1>
         <div class="meta">%s · Broadcaster: %s</div>
+%s
       </div>
       <nav class="actions" aria-label="Clip actions">
         <a href="%s" download="%s.mcast">Download .mcast</a>
@@ -534,6 +561,7 @@ func (h *Hub) handleClipPage(w http.ResponseWriter, r *http.Request) {
 		html.EscapeString(title),
 		html.EscapeString(mudLabel),
 		html.EscapeString(broadcaster),
+		visibilityNote,
 		html.EscapeString(mcastURL),
 		html.EscapeString(id),
 		clipChromeFooter,

@@ -74,6 +74,12 @@ Expected (trimmed): core ends `# pass 40` / `# fail 0`, the player syntax check 
 
 For either PR: keep it to one topic, add or update the nearest test, paste the commands you ran and their last lines into the PR description, and say plainly what you did not test. Conventional-commit titles (`docs:`, `test:`, `feat:`, `fix:`) help reviewers — see *Before Opening a Pull Request* below.
 
+## How we build
+
+Small fixes are welcome. A few lines that explain and reproduce a bug can help as much as a patch. If you're fixing it, keep the change simple and show how to catch the bug if it comes back.
+
+For performance changes, share what you measured, how to repeat it and what improved. A benchmark is useful for a faster parser. A typo fix needs no benchmark.
+
 ## Quick Local Setup
 
 Writing a JavaScript client against an existing hub needs no Go: see [Build a Custom Client](apps/docs/src/content/docs/guides/custom-client.md). Working on this repository does.
@@ -156,8 +162,11 @@ Wire-format and semantic changes to `MCSP`, `.mcast`, `GMCP MUDcast 1`, or `/.we
    node --test packages/core/core.test.mjs
    node --check packages/player/mudcast-player.js
    node --test docs/docs.test.mjs   # documentation checks
+   make docs-check   # offline documentation checks (links, anchors, guide claims)
    ```
    If your change touches `apps/web` or `apps/docs`, run the matching `npm run check` / `npm run build` above on a clean checkout.
+
+   Documentation is part of the gate: `make docs-check` must pass. If your change alters behaviour a reader can observe, update the document that owns it (see the path-to-document mapping in [AGENTS.md](AGENTS.md#which-document-a-change-touches)). If it genuinely does not, tick "No doc impact because: …" in the pull request template with a one-line reason instead of editing docs.
 3. Use clear commit messages (`feat:`, `fix:`, `docs:`, `test:`, `refactor:`, `chore:`).
 
 ## Reporting Bugs

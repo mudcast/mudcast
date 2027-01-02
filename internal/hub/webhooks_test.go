@@ -176,8 +176,8 @@ func TestClipCardPNGAndOGTags(t *testing.T) {
 	if pngResp.Header.Get("Content-Type") != "image/png" {
 		t.Fatalf("expected Content-Type image/png, got %q", pngResp.Header.Get("Content-Type"))
 	}
-	if pngResp.Header.Get("Cache-Control") != "public, max-age=3600" {
-		t.Fatalf("expected Cache-Control public, max-age=3600, got %q", pngResp.Header.Get("Cache-Control"))
+	if pngResp.Header.Get("Cache-Control") != "public, max-age=300" {
+		t.Fatalf("expected Cache-Control public, max-age=300 (matching card.svg), got %q", pngResp.Header.Get("Cache-Control"))
 	}
 	if pngResp.Header.Get("Access-Control-Allow-Origin") != "" {
 		t.Fatalf("unexpected CORS * on card.png, got %q", pngResp.Header.Get("Access-Control-Allow-Origin"))

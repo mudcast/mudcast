@@ -22,15 +22,23 @@ func TestGooglePrivacy(t *testing.T) {
 		t.Fatal(err)
 	}
 	u, err := url.Parse(raw)
-	if err != nil || u.Query().Get("scope") != "openid profile" {
-		t.Fatalf("unexpected scope: %v", err)
+	if err != nil || u.Query().Get("scope") != "openid" {
+		t.Fatalf("unexpected scope: %v (err=%v)", u.Query().Get("scope"), err)
 	}
 
 	// A session from an earlier release must not keep publishing its old handle.
-	c, err := m.IssueSessionCookie(UserIdentity{
-		Provider: ProviderGoogle, Subject: "google-123",
-		Handle: "jane_doe", DisplayName: "jane@example.com",
-	}, true)
+	// Legacy cookie signed with an old handle and email display name.
+	cValue, err := m.signJSON(sessionPayload{
+		User: UserIdentity{
+			Provider: ProviderGoogle, Subject: "google-123",
+			Handle: "jane_doe", DisplayName: "jane@example.com", AvatarURL: "https://example.com/jane.png",
+		},
+		Exp: m.now().Add(DefaultSessionTTL).Unix(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := &http.Cookie{Name: SessionCookieName, Value: cValue}
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -38,8 +46,8 @@ func TestGooglePrivacy(t *testing.T) {
 	r.AddCookie(c)
 	got, ok := m.VerifySession(r)
 	want := m.googleHandle("google-123")
-	if !ok || got.Handle != want || got.DisplayName != want {
-		t.Fatalf("legacy session not rewritten: %+v", got)
+	if !ok || got.Handle != want || got.DisplayName != "" || got.AvatarURL != "" {
+		t.Fatalf("legacy session not rewritten minimally: %+v", got)
 	}
 	if !regexp.MustCompile(`^google_[0-9a-f]{24}$`).MatchString(want) {
 		t.Fatalf("unexpected handle shape: %q", want)

@@ -54,13 +54,21 @@ export default defineConfig({
           label: 'Start Here',
           items: [
             { label: 'Overview', slug: 'index' },
-            { label: 'Go Live in Under 10 Minutes', slug: 'guides/go-live' },
+            { label: 'Set Up Without Go', slug: 'guides/setup' },
+            { label: 'Go Live', slug: 'guides/go-live' },
+          ],
+        },
+        {
+          label: 'Developers',
+          items: [
+            { label: 'Build a Custom Client', slug: 'guides/custom-client' },
+            { label: 'Build a Web Bridge', slug: 'guides/web-bridge' },
           ],
         },
         {
           label: 'MUD Admin Dev Kit',
           items: [
-            { label: 'Get Listed & Badges (60s)', slug: 'guides/mud-admins' },
+            { label: 'Get Listed & Badges', slug: 'guides/mud-admins' },
             { label: 'Dynamic Badges & Embeds', slug: 'dev-kit/badges' },
             { label: 'Advanced: Native Server SDK', slug: 'guides/native-server' },
             { label: 'Self-Hosting Guide', slug: 'guides/self-hosting' },

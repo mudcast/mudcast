@@ -8,7 +8,7 @@
 **Domain:** `mudcast.org` · **GitHub Org:** `github.com/mudcast` · **License:** Apache-2.0 (code) / CC0-1.0 (protocol specs)
 
 **Founding Ecosystem:**
-- **Dark Pawns** (`darkpawns.org/live`) — Reference server implementation & flagship Haunted Paperback showcase (zero in-game commands; 100% R1/R2 faithful).
+- **Dark Pawns** — Native reference integration under development. The client-side Mudlet broadcast and the server-side GMCP integration are separate paths.
 - **Pawn** — First autonomous AI streamer (Pippin, D2/Jev races, 24/7 AI adventuring parties).
 - **Observer / Pawn App** — Remains its own full workbench (missions, model config, decisions, Memento, party management), consuming the shared neutral `@mudcast/core` and `@mudcast/player` packages alongside `mudcast.org`.
 
@@ -109,16 +109,19 @@ Dark Pawns (and other MUDs) do **not** need web SSO or user accounts.
 
 ### 5.1 Broadcaster Identity (Hub-Side)
 - **Sign-in providers:** **Google**, **Discord**, and **GitHub** OAuth2/OIDC.
-- **Unlisted Ephemeral Streams:** Allowed without an account (random 24h URL, never listed in public directory); public directory listing, persistent `/@handle` channels, and permanent clips require an account.
+- **Unlisted Streams (link-only), for authenticated broadcasters:** Pairing approval defaults to **public** and offers a visible **unlisted** choice (a client may hint it; the broadcaster decides in the browser, and the decision is explained before approval). An unlisted broadcast is reachable only through its share link (`/?stream=<id>`, `GET /v1/streams/{id}`, `/v1/watch/{id}`): anyone with the link can watch, and a hub MUST keep it out of every discovery or promotion surface — the public stream list (`GET /v1/streams`) and the Watch page, `/live/{handle}` and `/@handle` redirects, live badges, MUD activity ranking, the public clip list, and `stream.live`/`clip.created` announcements. A clip cut from an unlisted stream is itself unlisted (link-only, never listed, never announced). Visibility is hub-side publication state bound to the approved ingest grant: a producer never sets it in a hello, a resume keeps it, and an unlisted stream id carries an unguessable suffix because the link is the capability. *Implementation status (v0.2 reference hub): implemented. Where a sign-in provider is configured, approval — and therefore unlisted — requires a signed-in session, and production mode requires a provider.*
+- **Publishing without an account is not offered.** An earlier draft of this section allowed "unlisted ephemeral streams without an account"; that is struck rather than shipped. The hosted service approves pairing only in a signed-in session, and no hub code path creates an unlisted stream without an approval. Public listing, persistent `/@handle` channels and permanent clips likewise require an account. (A hub started without sign-in providers is a local test mode: everything it streams is anonymous, public and unlisted alike, and it is not a hosted configuration.) Broadcaster-facing documentation must therefore say: *approval needs a sign-in; public is the default; unlisted is a choice.*
 
 ### 5.2 Server-Initiated Device Pairing ([RFC 8628](https://www.rfc-editor.org/rfc/rfc8628) — Zero Credentials Over Telnet)
 Persistent bearer tokens must **never** be transmitted over an ordinary Telnet session ([RFC 6750](https://www.rfc-editor.org/rfc/rfc6750)). Instead:
 
-1. Player triggers pairing via client-swallowed command (`dp live` in `mudcast.tin` → `GMCP MUDcast.Pair {}`, or "Go Live" in `/play`). **No secret is sent from client to MUD.**
-2. **MUD server → Hub (HTTPS):** Server calls `POST https://mudcast.org/v1/device/code` and receives `{device_code, user_code: "K7P-9X2", verification_uri, interval, expires_in}`.
-3. **MUD server → Client (GMCP):** Server sends `MUDcast.PairCode {"code":"K7P-9X2","verify_url":"https://mudcast.org/pair","expires_in":300}` (a short-lived, public display code).
-4. **Broadcaster → Hub (Browser):** Broadcaster opens `mudcast.org/pair`, signs in (Google/Discord/GitHub), and approves `K7P-9X2`.
-5. **MUD server → Hub (HTTPS):** Server polls `POST https://mudcast.org/v1/device/token` and receives a **narrowly scoped, session-bound (or revocable) ingest credential directly from the hub over TLS**.
+1. After consent, the client requests pairing via GMCP (for example, `MUDcast.Pair {}`). The client consumes its own controls locally. **No secret is sent from client to MUD.**
+2. **MUD server → Hub (HTTPS):** Server calls `POST https://mudcast.org/v1/device/code` and receives `{device_code, user_code: "K7P-9X2", verification_uri, interval, expires_in}`. The request carries the client's disclosure (delay, privacy mode, clips/VOD/GMCP consent) and may add `visibility: "unlisted"` as a **hint** that pre-selects the unlisted choice on the approval page; anything else, or nothing, pre-selects public. A hint never decides anything. Disclosed `delay_sec` is likewise a client-requested hint, never an enforced minimum: `GET /v1/device/lookup` returns `delay_sec` as the normalised requested value (including explicit `0`) or `null` when omitted, plus `hub_min_delay_sec` for the hub's configured floor, while the enforced effective delay is settled at ingest as `max(hub_floor, mud_policy_floor, hello.delay_sec)` and reported in `effective_delay_sec`.
+3. **MUD server → Client (GMCP):** Server sends `MUDcast.PairCode {"code":"K7P-9X2","verify_url":"https://mudcast.org/pair","expires_in":300}` (a short-lived code for the player to enter privately).
+4. **Broadcaster → Hub (Browser):** Broadcaster opens `mudcast.org/pair`, signs in (Google/Discord/GitHub), chooses who can find the broadcast (**public** by default, or **unlisted**), and approves `K7P-9X2` (`POST /v1/device/approve` with `visibility`). An absent or unknown value is public.
+5. **MUD server → Hub (HTTPS):** Server polls `POST https://mudcast.org/v1/device/token` and receives a **narrowly scoped, session-bound (or revocable) ingest credential directly from the hub over TLS**, together with the approved `visibility` so the client can tell the player what was approved.
+
+The hub binds the approved visibility to the minted credential. Every stream that credential registers carries it, whatever the producer's hello says; a resume keeps it. An unlisted credential therefore cannot be widened into a listed stream by the producer.
 
 Zero bearer credentials ever touch Telnet (cleartext or TLS) or the game's command parser.
 
@@ -162,7 +165,9 @@ Every stream declares `broadcaster_type: "human" | "ai"`. AI streams include opt
 
 ### 6.1 Simplified Wire Format
 - **Transports:** WebSocket (`wss://<hub>/v1/ingest`, `wss://<hub>/v1/watch/<id>`) and HTTPS micro-batching (`POST /v1/ingest/batch`, ~250ms, enabling zero-dependency pure-Lua Mudlet `postHTTP()`).
-- **Encoding:** **UTF-8 JSON only** ([RFC 8259](https://www.rfc-editor.org/rfc/rfc8259)) on the wire and in `.mcast` NDJSON files. Legacy encodings (e.g., Latin-1 / CP1252) are converted to UTF-8 at the producer boundary while preserving `"source_encoding": "latin1"` as metadata. (Binary/CBOR deferred unless measurements justify it.)
+- **Encoding:** **UTF-8 JSON only** ([RFC 8259](https://www.rfc-editor.org/rfc/rfc8259)) on the wire and in `.mcast` NDJSON files. (Binary/CBOR deferred unless measurements justify it.)
+  - Legacy encodings (e.g., Latin-1 / CP1252) are converted to UTF-8 once, at the producer boundary: `o` frame `data` strings and GMCP strings on the wire are always UTF-8 JSON strings, whatever `source_encoding` says. Undecodable bytes become U+FFFD; producers chunking an arbitrary UTF-8 byte stream must reassemble a rune split across reads before conversion (a partial sequence on its own converts to U+FFFD).
+  - `term.source_encoding` is descriptive metadata recording the **original** producer input encoding (e.g. `"latin1"`, `"cp1252"`, `"utf-8"`; omitted or empty means UTF-8). After conversion the producer **preserves** `"source_encoding": "latin1"` (or `"cp1252"`) as metadata — it is not rewritten to `"utf-8"` — and consumers render `o` `data` directly as UTF-8 without re-decoding it with `source_encoding` (re-decoding UTF-8 `"é"` bytes as Latin-1 yields mojibake `"Ã©"`). Reference Go SDK contract: `Producer.EmitOutput` expects raw bytes in `term.source_encoding` and normalizes once, so pass raw source bytes unless `term.source_encoding` is `"utf-8"`.
 
 ### 6.2 Terminal Capability Profiles
 - **`basic` (v0.1–0.5 default):** ANSI SGR colors, scrolling text, prompts, line wrapping, bounded SGR-clean scrollback snapshots. Covers ~95% of MUDs cleanly without full VT emulation ambiguity.
@@ -184,6 +189,7 @@ Every ingest and viewer session enforces:
 - **Heartbeat:** Use the advertised heartbeat interval. A producer sends `{"type":"ping"}` and receives `{"type":"pong"}`. Revalidate bearer grants on active ingest.
 - **Backpressure:** Respect the negotiated frame limit. Slow viewers must be resynchronized from the delayed snapshot. Never discard a privacy control to make room for output. A 64 KiB/s per-pane rate, 64 KiB compressed snapshots and 45-second disconnect grace are v1 interoperability targets pending conformance testing.
 - **Unknown frames & errors:** Errors are sent as `{"type":"error","error":{"type":"error","code":"...","message":"...","retryable":false,"seq":7}}`; `seq` names the offending producer frame and is omitted if unknown. Viewers ignore unknown optional frame codes cleanly.
+- **Viewer heartbeat:** The reference hub closes watch connections after 60 seconds without an incoming JSON message, even during continuous playback. The reference client sends `{"type":"ping"}` every 20 seconds and the hub replies with `{"type":"pong"}`. WebSocket control frames alone do not reset this deadline. After a disconnect, reconnect and apply the new delayed snapshot. Other hubs may use different timeouts.
 - **Viewer envelopes:** `type` is `init` (with `init`), `frame` (with `frame`), `viewers` (with `viewer_count`), `error` or `pong`. An `init` replaces all viewer state and may arrive again when a new session takes over the stream. `init.last_seq` is the published cursor: skip later `main`-pane frames with `0 < seq <= last_seq`. A frame with `seq` 0 is unnumbered (such as the hub's immediate blackout status): always apply it and do not move the cursor.
 - **Credentials:** Send bearer tokens and device codes only over `https`/`wss` (loopback excepted), and do not follow redirects with them.
 
@@ -191,7 +197,7 @@ Every ingest and viewer session enforces:
 The first ingest WebSocket message is `{"type":"hello","hello":{...}}`. Subsequent events use `{"type":"frame","frame":{"seq":1,"dt_ms":0,"code":"o","data":"Hello\n"}}`. The same frame **objects** appear in HTTP batches. Optional `pane` defaults to `"main"`. See the [complete batch fixture](fixtures/batch.json).
 
 The following codes describe events. The viewer init is a separate envelope.
-- `init` — Delayed `t_pub` snapshot: metadata, capabilities, `term`, `gmcp_latest`, last 150 lines of SGR-clean scrollback, recent `"a"` agent decisions.
+- `init` — Delayed `t_pub` snapshot: metadata, capabilities, `term`, `gmcp_latest`, last 150 lines of SGR-clean scrollback, recent `"a"` agent decisions, and `visibility` (`"public"` | `"unlisted"`, see §5.1). A consumer that receives no `visibility` treats the stream as public; a viewer SHOULD show an unlisted stream as unlisted, since its audience reached it through a link and not a list.
 - `o` — Output text (UTF-8 with ANSI SGR).
 - `g` — GMCP state update (`{"pkg": "Char.Vitals", "data": {...}}`).
 - `m` — Marker / bookmark (`{"label": "...", "kind": "clip"|"chapter"}`).
@@ -201,7 +207,7 @@ The following codes describe events. The viewer init is a separate envelope.
 - `p` — Panic purge notice (internal ingest control: wipes `[t_pub, t_now]` ring).
 - `x` — End of stream (`{"reason": "stopped"|"disconnect"|"revoked"}`).
 
-`.mcast` files store a version 3 JSON header followed by one `[dt_ms, code, data, pane?]` array per line. The first element is the elapsed time in milliseconds since the preceding event. Replay order is line order. Ingest sequence numbers are not required in a clip. See the [paired replay fixture](fixtures/replay.ndjson). Golden files: `fixtures/batch.json`, `fixtures/replay.ndjson`, `fixtures/envelopes.json`, `fixtures/scenarios.json` (virtual clock in-fixture). From the repository root, run `go test ./internal/hub -run TestCommunityFixture`, `node --test docs/spec/fixtures/conformance.test.mjs docs/spec/fixtures/standalone-consumer.test.mjs`, `(cd examples/sdk-consumer && go test ./...)`, and `node --test integrations/integrations.test.mjs` (Lua).
+`.mcast` files store a version 3 JSON header followed by one `[dt_ms, code, data, pane?]` array per line. The first element is the elapsed time in milliseconds since the preceding event. Replay order is line order. Ingest sequence numbers are not required in a clip. A clip cut from an unlisted stream carries `"visibility": "unlisted"` in its header; the field is absent on public clips. See the [paired replay fixture](fixtures/replay.ndjson). Golden files: `fixtures/batch.json`, `fixtures/replay.ndjson`, `fixtures/envelopes.json`, `fixtures/scenarios.json` (virtual clock in-fixture). From the repository root, run `go test ./internal/hub -run TestCommunityFixture`, `node --test docs/spec/fixtures/conformance.test.mjs docs/spec/fixtures/standalone-consumer.test.mjs`, `(cd examples/sdk-consumer && go test ./...)`, and `node --test integrations/integrations.test.mjs` (Lua).
 
 ### 6.5 `GMCP MUDcast 1` (Zero-Command Client ↔ Server Control)
 Uses Telnet Option 201 (`IAC SB 201 ... IAC SE`), preserving Dark Pawns R1/R2:
@@ -209,6 +215,15 @@ Uses Telnet Option 201 (`IAC SB 201 ... IAC SE`), preserving Dark Pawns R1/R2:
 - **Server → Client:** `MUDcast.PairCode {"code":"K7P-9X2","verify_url":"https://mudcast.org/pair","expires_in":300}`, `MUDcast.Status {"state":"live"|"reconnecting"|"stopped","url":"...","effective_delay_sec":90}`, `MUDcast.ClipCreated {"url":"..."}`.
 
 ---
+
+### 6.6 Gameplay presentation fidelity (required before v1 freeze)
+
+A viewer connecting to a stream should recognize the game from its transcript alone. Use the output a player sees in a named client, at the same terminal width, palette and game settings, as the reference. This is a v1 acceptance requirement. It does not change the v0.2 wire format or certify current implementations.
+
+- **Producer.** Preserve the presentation of permitted output, including game-specific combat colors, prompt segments, visible effects, item alignment and spacing between rounds. Document intentionally omitted categories and unsupported features separately. Never forward raw session output to fill gaps. Exclude private input and suppressed content, including any formatting state that could reveal it.
+- **Transport.** Preserve ordered UTF-8 text and safe SGR styling. Frame boundaries must not add line breaks or reset styling. Treat CRLF and LF as one logical newline each, including split CRLF. Preserve blank lines, leading and trailing spaces and prompts without a newline. Preserve relative timing after the publication delay, subject to scheduling and network jitter. Never relax the publication horizon or masking rules for fidelity.
+- **Viewer.** Preserve the game's choice of colors and emphasis by default. Define fixtures for 16-color, indexed 256-color and truecolor SGR, bold, italic, underline, reverse and resets, including changes within a line and across frames. Keep text selectable. Allow palette, contrast, wrapping and speech overrides without rewriting the source transcript. Never execute unsafe control sequences.
+- **Evidence.** Compare paired synthetic client and viewer transcripts for two distinct engine families. Record the client settings, versions and intentional omissions. Compare text, hard line breaks, style spans and cadence separately. Check live viewing, late join and clip replay over matching published ranges, including split frames and a privacy transition. A hidden interval must not restore suppressed text or style. Every unexplained mismatch blocks the freeze. Require an independent implementation to pass the same portable fixtures.
 
 ## 7. Accessibility (Founding Protocol & Player Requirement)
 

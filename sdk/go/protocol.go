@@ -20,6 +20,16 @@ const (
 	PrivacyHeuristic  = "heuristic"
 	PrivacyNone       = "none"
 
+	// Stream visibility, chosen by the broadcaster when approving device
+	// pairing (public is the default). Visibility is hub-side publication
+	// state bound to the approved ingest grant: a producer never sets it in
+	// a hello, and a client may only hint it in the device-code request so
+	// the pairing page can pre-select the choice. Public streams appear on
+	// every discovery surface. Unlisted streams are reachable only through
+	// their share link and are never listed, ranked or announced.
+	VisibilityPublic   = "public"
+	VisibilityUnlisted = "unlisted"
+
 	MaskNone     = "none"
 	MaskMap      = "map"
 	MaskBlackout = "blackout"
@@ -29,6 +39,17 @@ const (
 	MaxFrameBytes    = 32 * 1024
 	MaxSnapshotBytes = 64 * 1024
 )
+
+// NormalizeVisibility maps an absent, empty or unknown value to public, so an
+// older client, a tampered request or a corrupt record can never produce an
+// unknown visibility state. Only an explicit "unlisted" (case-insensitive,
+// trimmed) is unlisted.
+func NormalizeVisibility(v string) string {
+	if strings.EqualFold(strings.TrimSpace(v), VisibilityUnlisted) {
+		return VisibilityUnlisted
+	}
+	return VisibilityPublic
+}
 
 // Frame codes defined by MCSP v0.2.
 const (
@@ -74,10 +95,15 @@ type AgentMeta struct {
 }
 
 // TermConfig declares terminal dimensions and original source encoding metadata.
+// SourceEncoding records the producer's original terminal input encoding as
+// informational metadata ("utf-8", "latin1"/"iso-8859-1", "cp1252"/"windows-1252";
+// omitted/empty means UTF-8). Regardless of this value, MCSP frame text on the
+// wire and in .mcast files is UTF-8 JSON; consumers must not re-decode it using
+// SourceEncoding. Producer.EmitOutput uses it only to interpret input bytes.
 type TermConfig struct {
 	Cols           int    `json:"cols"`
 	Rows           int    `json:"rows"`
-	SourceEncoding string `json:"source_encoding,omitempty"` // utf-8 | latin1
+	SourceEncoding string `json:"source_encoding,omitempty"` // original encoding metadata: "utf-8" | "latin1" | "cp1252" (aliases accepted)
 }
 
 // StreamMeta holds immutable and slowly changing session metadata.
@@ -325,16 +351,20 @@ type BatchAck struct {
 
 // InitSnapshot is delivered to late-joining viewers strictly at the delayed publication horizon t_pub.
 type InitSnapshot struct {
-	Meta           StreamMeta                 `json:"meta"`
-	PublishedAt    time.Time                  `json:"published_at"`
-	LastSeq        uint64                     `json:"last_seq"`
-	EffectiveDelay int                        `json:"effective_delay_sec"`
-	Mask           string                     `json:"mask"`
-	State          string                     `json:"state"` // live | reconnecting | ended
-	Scrollback     []string                   `json:"scrollback"`
-	GMCPLatest     map[string]json.RawMessage `json:"gmcp_latest"`
-	RecentAgent    []AgentTracePayload        `json:"recent_agent,omitempty"`
-	ViewerCount    int                        `json:"viewer_count"`
+	Meta           StreamMeta `json:"meta"`
+	PublishedAt    time.Time  `json:"published_at"`
+	LastSeq        uint64     `json:"last_seq"`
+	EffectiveDelay int        `json:"effective_delay_sec"`
+	Mask           string     `json:"mask"`
+	State          string     `json:"state"` // live | reconnecting | ended
+	// Visibility is the hub-bound publication visibility (public | unlisted).
+	// Consumers that do not know the field treat it as public; hubs emit it
+	// explicitly so a viewer can tell an unlisted stream is link-only.
+	Visibility  string                     `json:"visibility"`
+	Scrollback  []string                   `json:"scrollback"`
+	GMCPLatest  map[string]json.RawMessage `json:"gmcp_latest"`
+	RecentAgent []AgentTracePayload        `json:"recent_agent,omitempty"`
+	ViewerCount int                        `json:"viewer_count"`
 }
 
 // WatchEnvelope wraps hub->viewer WebSocket messages.
@@ -365,6 +395,10 @@ type StreamSummary struct {
 	RoomName        string       `json:"room_name,omitempty"`
 	ZoneName        string       `json:"zone_name,omitempty"`
 	StartedAt       time.Time    `json:"started_at"`
+	// Visibility is public | unlisted. GET /v1/streams lists public streams
+	// only, so an unlisted value only ever comes from a direct by-id lookup
+	// of a stream the caller already holds the link to.
+	Visibility string `json:"visibility"`
 }
 
 // McastHeader is the first line of a .mcast NDJSON replay/clip file.
@@ -383,6 +417,9 @@ type McastHeader struct {
 	Term            TermConfig   `json:"term"`
 	StartedAt       time.Time    `json:"started_at"`
 	Title           string       `json:"title"`
+	// Visibility is set only on clips cut from an unlisted stream, so the
+	// file itself says it was never listed. Absent means public.
+	Visibility string `json:"visibility,omitempty"`
 }
 
 // cp1252Table maps Windows-1252 bytes 0x80..0x9F to their Unicode code points.
@@ -423,8 +460,19 @@ var cp1252Table = [32]rune{
 }
 
 // NormalizeUTF8 converts raw producer bytes to valid UTF-8 at the producer boundary (RFC 8259).
-// When sourceEncoding is "latin1" or "iso-8859-1", each byte is mapped 1:1 to its Unicode code point.
-// When sourceEncoding is "cp1252", bytes 0x80..0x9F are mapped via the Windows-1252 table.
+//   - "latin1" or "iso-8859-1" (case-insensitive, trimmed): each byte maps 1:1 to
+//     U+0000..U+00FF (including C1 controls U+0080..U+009F).
+//   - "cp1252" or "windows-1252" (case-insensitive, trimmed): bytes 0x80..0x9F map
+//     via the Windows-1252 table (undefined slots become U+FFFD, never C1 controls);
+//     all other bytes map 1:1.
+//   - "utf-8" (and "", or any other unrecognized value): valid UTF-8 is returned
+//     unchanged; otherwise each invalid byte is replaced by one U+FFFD, matching
+//     Go's range-over-string / utf8.DecodeRune and encoding/json behavior.
+//
+// NormalizeUTF8 is stateless: it cannot join a multi-byte UTF-8 sequence split
+// across separate calls. Callers chunking an arbitrary UTF-8 byte stream must
+// carry incomplete trailing runes (e.g. via utf8.FullRune) into the next chunk
+// before calling NormalizeUTF8 (or Producer.EmitOutput).
 func NormalizeUTF8(raw []byte, sourceEncoding string) string {
 	enc := strings.ToLower(strings.TrimSpace(sourceEncoding))
 	if enc == "cp1252" || enc == "windows-1252" {
@@ -450,5 +498,10 @@ func NormalizeUTF8(raw []byte, sourceEncoding string) string {
 	if utf8.Valid(raw) {
 		return string(raw)
 	}
-	return strings.ToValidUTF8(string(raw), "\uFFFD")
+	var b strings.Builder
+	b.Grow(len(raw))
+	for _, r := range string(raw) {
+		b.WriteRune(r)
+	}
+	return b.String()
 }

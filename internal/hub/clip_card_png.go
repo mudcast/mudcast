@@ -188,7 +188,9 @@ func freshCachedPNG(cachePath, mcastPath string) ([]byte, bool) {
 
 func writeClipPNG(w http.ResponseWriter, pngBytes []byte) {
 	w.Header().Set("Content-Type", "image/png")
-	w.Header().Set("Cache-Control", "public, max-age=3600")
+	// Same five-minute window as card.svg: a deleted clip's preview must not
+	// outlive its card in shared caches by an hour.
+	w.Header().Set("Cache-Control", "public, max-age=300")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(pngBytes)
 }

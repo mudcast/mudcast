@@ -11,6 +11,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/mudcast/mudcast/internal/auth"
 	mudcast "github.com/mudcast/mudcast/sdk/go"
 )
 
@@ -30,6 +31,11 @@ const (
 	// maxPairingDelaySec bounds the client-reported delay shown on the
 	// pairing page (one day, matching the Mudlet client's own limit).
 	maxPairingDelaySec = 86400
+	// unlistedStreamIDBytes is the random suffix of an unlisted stream ID.
+	// The share link is the only way to reach an unlisted stream, so its ID
+	// must not be guessable: 80 bits, against the 24 bits that is enough for
+	// a listed stream whose ID is handed out by the directory anyway.
+	unlistedStreamIDBytes = 10
 )
 
 // Sentinel errors returned by PairingStore operations.
@@ -38,6 +44,7 @@ var (
 	ErrPairingExpired     = errors.New("hub: pairing code expired")
 	ErrPairingUsed        = errors.New("hub: pairing code already approved")
 	ErrInvalidBroadcaster = errors.New("hub: broadcaster handle is required")
+	ErrInvalidPrincipal   = errors.New("hub: invalid account principal")
 	ErrTooManyPending     = errors.New("hub: too many pending pairing codes")
 	ErrTooManyTokens      = errors.New("hub: too many active ingest tokens")
 )
@@ -62,29 +69,44 @@ func sanitizePairingText(s string, maxLen int) string {
 }
 
 // IngestGrant represents the authenticated identity bound to a minted Bearer ingest token.
+// Visibility is the broadcaster's approved choice (public | unlisted); every
+// stream this token registers inherits it and no hello can change it.
 type IngestGrant struct {
 	Broadcaster string
-	StreamID    string
-	MUD         string
-	Character   string
-	ExpiresAt   time.Time
+	// Principal is the canonical "provider:subject" account identifier for
+	// OAuth-approved grants (empty on dev hubs without sessions). Private:
+	// never serialised to public responses and never in stream metadata.
+	Principal  string `json:"-"`
+	StreamID   string
+	MUD        string
+	Character  string
+	Visibility string
+	ExpiresAt  time.Time
 }
 
 // DeviceLookupInfo holds safe display metadata returned to the /pair confirmation UI.
 // It intentionally never includes device_code.
 //
 // The disclosure fields are the client's normalised claims about what
-// approval will publish, and are always present (no omitempty) so an
-// explicit off/0 is visible as such. VerifiedMUD is always false
-// here: a device-code request is unattested, and origin verification
-// happens separately (attestation at ingest), never by client
-// self-assertion.
+// approval will publish. They are claims, never enforced values: the
+// hub's own floor is HubMinDelaySec (set by the hub HTTP handler from
+// Config.MinDelaySec) and the effective delay is only settled at ingest
+// (reported in effective_delay_sec), where MUD policy minimums can also
+// apply. DelaySec is the client's requested delay (including explicit 0)
+// or nil (JSON null, never a synthetic 0) when the client omitted it.
+// VerifiedMUD is always false here: a device-code request is unattested,
+// and origin verification happens separately (attestation at ingest),
+// never by client self-assertion.
 type DeviceLookupInfo struct {
 	MUD       string `json:"mud,omitempty"`
 	MUDName   string `json:"mud_name,omitempty"`
 	Character string `json:"character,omitempty"`
 	Title     string `json:"title,omitempty"`
-	DelaySec  int    `json:"delay_sec"`
+	DelaySec  *int   `json:"delay_sec"`
+	// HubMinDelaySec is the hub's configured minimum delay floor. It is
+	// always present; 0 means the hub itself sets no floor (game policy
+	// minimums at ingest can still apply).
+	HubMinDelaySec int `json:"hub_min_delay_sec"`
 	// PrivacyMode is one of structural | heuristic | none, or "" when
 	// the client disclosed nothing recognisable.
 	PrivacyMode string `json:"privacy_mode"`
@@ -93,6 +115,10 @@ type DeviceLookupInfo struct {
 	AllowVOD    bool   `json:"allow_vod"`
 	GMCP        bool   `json:"gmcp"`
 	ExpiresIn   int    `json:"expires_in"`
+	// Visibility is the pairing page's pre-selected choice, normalised from
+	// the client's hint: unlisted only when the client asked for it exactly,
+	// public otherwise. The broadcaster makes the real choice at approval.
+	Visibility string `json:"visibility"`
 }
 
 // normalizePairingDisclosure sanitises the client-reported consent
@@ -102,6 +128,9 @@ type DeviceLookupInfo struct {
 // echoed), and VerifiedMUD is forced false because a device-code
 // request carries no origin attestation.
 func normalizePairingDisclosure(req mudcast.DeviceCodeRequest) mudcast.DeviceCodeRequest {
+	if req.DelaySec != 0 {
+		req.DelaySecSet = true
+	}
 	if req.DelaySec < 0 {
 		req.DelaySec = 0
 	}
@@ -116,6 +145,7 @@ func normalizePairingDisclosure(req mudcast.DeviceCodeRequest) mudcast.DeviceCod
 		req.PrivacyMode = ""
 	}
 	req.VerifiedMUD = false
+	req.Visibility = mudcast.NormalizeVisibility(req.Visibility)
 	return req
 }
 
@@ -127,9 +157,11 @@ type deviceEntry struct {
 	expiresAt   time.Time
 	approved    bool
 	broadcaster string
+	principal   string
 	streamID    string
 	token       string
 	tokenExp    time.Time
+	visibility  string // approved visibility; empty until approved
 }
 
 // PairingStore manages in-memory RFC 8628 device authorization codes and Bearer ingest tokens.
@@ -140,6 +172,10 @@ type PairingStore struct {
 	byUser   map[string]*deviceEntry
 	tokens   map[string]IngestGrant
 	policy   policyGate // kept here so it is per-Hub
+	// blockedPairing, when set, refuses approval for a blocked principal or
+	// handle. It is backed by the hub's block store; nil in a stand-alone
+	// store, which then blocks nothing.
+	blockedPairing func(principal, handle string) (Block, bool)
 }
 
 // NewPairingStore creates a new PairingStore using nowFn (or time.Now when nil).
@@ -247,27 +283,67 @@ func (s *PairingStore) LookupByUserCode(userCode string) (DeviceLookupInfo, erro
 		rem = 1
 	}
 
+	var delaySec *int
+	if entry.req.DelaySecSet {
+		d := entry.req.DelaySec
+		delaySec = &d
+	}
 	return DeviceLookupInfo{
 		MUD:         entry.req.MUD,
 		MUDName:     entry.req.MUDName,
 		Character:   entry.req.Character,
 		Title:       entry.req.Title,
-		DelaySec:    entry.req.DelaySec,
+		DelaySec:    delaySec,
 		PrivacyMode: entry.req.PrivacyMode,
 		VerifiedMUD: entry.req.VerifiedMUD,
 		AllowClips:  entry.req.AllowClips,
 		AllowVOD:    entry.req.AllowVOD,
 		GMCP:        entry.req.GMCP,
 		ExpiresIn:   rem,
+		Visibility:  entry.req.Visibility,
 	}, nil
 }
 
-// Approve approves a pending user code exactly once and mints a Bearer ingest token bound
-// to (broadcaster, streamID, mud, character) with a 24-hour TTL.
+// Approve approves a pending user code exactly once as a PUBLIC broadcast and
+// mints a Bearer ingest token bound to (broadcaster, streamID, mud, character)
+// with a 24-hour TTL. Public is the default: a request that names no
+// visibility is listed like every stream before unlisted existed.
 func (s *PairingStore) Approve(userCode, broadcaster string) (string, error) {
+	return s.ApproveWithVisibility(userCode, broadcaster, mudcast.VisibilityPublic)
+}
+
+// ApproveWithVisibility is Approve with the broadcaster's visibility choice
+// (public | unlisted; anything else is public). The choice is bound to the
+// minted token, so every stream it registers carries it and no producer hello
+// can widen an unlisted grant into a listed stream. An unlisted stream gets a
+// stream ID with an unguessable suffix, because its share link is the only
+// way to reach it. A broadcaster the operator has blocked is refused with
+// ErrBlocked before anything is minted.
+func (s *PairingStore) ApproveWithVisibility(userCode, broadcaster, visibility string) (string, error) {
+	return s.ApproveWithPrincipal(userCode, broadcaster, "", visibility)
+}
+
+// ApproveWithPrincipal is ApproveWithVisibility bound to a verified canonical
+// principal ("provider:subject") in addition to the public display handle.
+// Token quotas and principal blocks key on principal when non-empty, so two
+// providers sharing a username do not share blocks or token budgets and a
+// username change keeps its block and quota. Legacy callers passing an empty
+// principal keep handle-keyed quota behaviour.
+func (s *PairingStore) ApproveWithPrincipal(userCode, broadcaster, principal, visibility string) (string, error) {
+	visibility = mudcast.NormalizeVisibility(visibility)
 	handle := sanitizePairingText(broadcaster, 64)
 	if handle == "" {
 		return "", ErrInvalidBroadcaster
+	}
+	if principal != "" {
+		if _, _, err := auth.ParsePrincipal(principal); err != nil {
+			return "", ErrInvalidPrincipal
+		}
+	}
+	if s.blockedPairing != nil {
+		if _, blocked := s.blockedPairing(principal, handle); blocked {
+			return "", ErrBlocked
+		}
 	}
 	norm := normalizeUserCode(userCode)
 	if norm == "" {
@@ -297,7 +373,11 @@ func (s *PairingStore) Approve(userCode, broadcaster string) (string, error) {
 	}
 	held := 0
 	for _, g := range s.tokens {
-		if strings.EqualFold(g.Broadcaster, handle) {
+		if principal != "" {
+			if g.Principal == principal {
+				held++
+			}
+		} else if g.Principal == "" && strings.EqualFold(g.Broadcaster, handle) {
 			held++
 		}
 	}
@@ -310,20 +390,24 @@ func (s *PairingStore) Approve(userCode, broadcaster string) (string, error) {
 		token = ingestTokenPrefix + randomHex(ingestTokenBytes)
 	}
 
-	streamID := makePairedStreamID(handle, entry.req.Character)
+	streamID := makePairedStreamID(handle, entry.req.Character, visibility == mudcast.VisibilityUnlisted)
 	tokenExp := now.Add(ingestTokenTTL)
 
 	entry.approved = true
 	entry.broadcaster = handle
+	entry.principal = principal
 	entry.streamID = streamID
 	entry.token = token
 	entry.tokenExp = tokenExp
+	entry.visibility = visibility
 
 	s.tokens[token] = IngestGrant{
 		Broadcaster: handle,
+		Principal:   principal,
 		StreamID:    streamID,
 		MUD:         entry.req.MUD,
 		Character:   entry.req.Character,
+		Visibility:  visibility,
 		ExpiresAt:   tokenExp,
 	}
 
@@ -371,12 +455,19 @@ func (s *PairingStore) Poll(deviceCode string) (mudcast.DeviceTokenResponse, int
 		}, http.StatusBadRequest
 	}
 
+	// Report remaining lifetime from approval (poll may be up to deviceCodeTTL
+	// later), never a fresh 86400s that overstates the token's real TTL.
+	expiresIn := int(entry.tokenExp.Sub(now) / time.Second)
+	if expiresIn < 1 {
+		expiresIn = 1
+	}
 	resp := mudcast.DeviceTokenResponse{
 		AccessToken: entry.token,
 		TokenType:   "Bearer",
 		Broadcaster: entry.broadcaster,
 		StreamID:    entry.streamID,
-		ExpiresIn:   int(ingestTokenTTL / time.Second),
+		ExpiresIn:   expiresIn,
+		Visibility:  entry.visibility,
 	}
 	s.deleteDeviceLocked(entry)
 	return resp, http.StatusOK
@@ -513,13 +604,21 @@ func randomUserCode() string {
 	return string(out)
 }
 
-func makePairedStreamID(broadcaster, character string) string {
+// makePairedStreamID derives <broadcaster>-<character>-<random hex>. A listed
+// stream needs only enough randomness to avoid collisions (24 bits, which the
+// per-broadcaster token cap keeps rare); an unlisted stream's ID is a
+// capability, since its share link is the only route to it, so it gets 80 bits.
+func makePairedStreamID(broadcaster, character string, unlisted bool) string {
 	base := slugify(broadcaster)
 	if base == "" {
 		base = "broadcaster"
 	}
 	char := slugify(character)
-	suffix := randomHex(3)
+	suffixBytes := 3
+	if unlisted {
+		suffixBytes = unlistedStreamIDBytes
+	}
+	suffix := randomHex(suffixBytes)
 	if char != "" {
 		return base + "-" + char + "-" + suffix
 	}

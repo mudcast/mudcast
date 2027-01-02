@@ -69,6 +69,7 @@ note "loopback publish 127.0.0.1:${PORT}; container trusted-proxy=${GATEWAY}"
 
 # Synthetic, disposable secrets. Never printed in full.
 SESSION_SECRET="$(openssl rand -hex 32)"
+IDENTITY_SECRET="$(openssl rand -hex 32)"
 FAKE_CID="fake-review-client-${RID}"
 FAKE_CSECRET="fake-review-secret-${RID}"
 
@@ -81,6 +82,7 @@ neg() { # neg <name> <expected-log-substring> <env...> -- <extra flags or 'KEEP'
 	set +e
 	out="$(docker run --rm --name "${NAME}-neg" \
 		-e MUDCAST_GOOGLE_CLIENT_ID="$FAKE_CID" -e MUDCAST_GOOGLE_CLIENT_SECRET="$FAKE_CSECRET" \
+		-e MUDCAST_IDENTITY_SECRET="$IDENTITY_SECRET" \
 		"$@" "$IMAGE" $FLAGS 2>&1)"
 	rc=$?
 	set -e
@@ -99,6 +101,7 @@ neg "refuses start with placeholder session secret" "MUDCAST_SESSION_SECRET" \
 set +e
 out="$(docker run --rm --name "${NAME}-neg" \
 	-e MUDCAST_SESSION_SECRET="$SESSION_SECRET" \
+	-e MUDCAST_IDENTITY_SECRET="$IDENTITY_SECRET" \
 	"$IMAGE" $FLAGS 2>&1)"; rc=$?
 set -e
 docker rm -f "${NAME}-neg" >/dev/null 2>&1 || true
@@ -113,6 +116,7 @@ fi
 docker run -d --name "$NAME" --label "rehearsal.id=${RID}" \
 	-p "127.0.0.1:${PORT}:8787" \
 	-e MUDCAST_SESSION_SECRET="$SESSION_SECRET" \
+	-e MUDCAST_IDENTITY_SECRET="$IDENTITY_SECRET" \
 	-e MUDCAST_GOOGLE_CLIENT_ID="$FAKE_CID" \
 	-e MUDCAST_GOOGLE_CLIENT_SECRET="$FAKE_CSECRET" \
 	"$IMAGE" $FLAGS >/dev/null

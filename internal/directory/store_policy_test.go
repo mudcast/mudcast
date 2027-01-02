@@ -3,6 +3,7 @@ package directory
 import (
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"sync"
 	"testing"
@@ -229,8 +230,8 @@ func TestDeleteMUDTombstoneBlocksStaleCrawl(t *testing.T) {
 	stale := snap
 	stale.MSSP, stale.PlayersOnline, stale.LastCrawled, stale.UpdatedAt = map[string]string{"PLAYERS": "9"}, 9, policyAt(4), policyAt(4)
 
-	if err := s.DeleteMUD("market"); err != nil {
-		t.Fatal(err)
+	if gone, err := s.DeleteMUD("market"); err != nil || gone.Slug != "market" || gone.Domain != "market.example" {
+		t.Fatalf("delete returned %+v, %v", gone, err)
 	}
 	if _, ok, _ := s.GetMUD("market"); ok {
 		t.Fatal("listing still present after delete")
@@ -254,7 +255,7 @@ func TestDeleteMUDTombstoneBlocksStaleCrawl(t *testing.T) {
 	wantPolicy(t, mustGetMUD(t, s, "market"), 0, false, false, policyAt(0))
 
 	// Deleting again re-arms the tombstone against the same old crawl.
-	if err := s.DeleteMUD("market"); err != nil {
+	if _, err := s.DeleteMUD("market"); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.UpsertMUD(stale); !errors.Is(err, ErrStaleUpdate) {
@@ -279,15 +280,122 @@ func TestDeleteMUDTombstoneBlocksStaleCrawl(t *testing.T) {
 		t.Fatalf("crawl fields after re-list: %+v", got)
 	}
 
-	// Deleting a missing slug is a no-op, not an error.
-	if err := s.DeleteMUD("market"); err != nil {
+	// Deleting a missing or blank slug reports ErrMUDNotFound and changes nothing.
+	if _, err := s.DeleteMUD("market"); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.DeleteMUD("market"); err != nil {
+	if _, err := s.DeleteMUD("market"); !errors.Is(err, ErrMUDNotFound) {
+		t.Fatalf("second delete err = %v, want ErrMUDNotFound", err)
+	}
+	if _, err := s.DeleteMUD(""); !errors.Is(err, ErrMUDNotFound) {
+		t.Fatalf("blank delete err = %v, want ErrMUDNotFound", err)
+	}
+}
+
+// A crawl write-back after DeleteMUD is refused whatever policy the
+// snapshot carries — including a snapshot that predates a tightening the
+// deleted record carried, and a fallback rebuild with no policy stamp.
+// Only a genuinely newer policy check (or a fresh verification built
+// without crawl data) may file a new record.
+func TestDeleteMUDTombstoneBlocksAnyStaleCrawlWriteBack(t *testing.T) {
+	s, _ := openPolicyStore(t)
+	if err := s.UpsertMUD(listedMarket()); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.DeleteMUD(""); err != nil {
+	snap, _, err := s.GetMUD("market")
+	if err != nil {
 		t.Fatal(err)
+	}
+	// The deleted record carries tightened policy the snapshot predates.
+	tight := listedMarket()
+	tight.MinDelaySec, tight.StopStreams, tight.ClientStreamsDisabled = 120, []string{"s1"}, true
+	tight.PolicyCheckedAt, tight.UpdatedAt = policyAt(5), policyAt(5)
+	if err := s.UpsertMUD(tight); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.DeleteMUD("market"); err != nil {
+		t.Fatal(err)
+	}
+
+	stale := snap // older policy (MinDelaySec 0), PolicyCheckedAt t0
+	stale.MSSP, stale.PlayersOnline, stale.LastCrawled, stale.UpdatedAt = map[string]string{"PLAYERS": "9"}, 9, policyAt(9), policyAt(9)
+	if err := s.UpsertMUD(stale); !errors.Is(err, ErrStaleUpdate) {
+		t.Fatalf("different-policy stale crawl after delete: %v", err)
+	}
+	fallback := MUDRecord{
+		Slug: "market", Domain: "market.example", Name: "Market MUD",
+		MSSP: map[string]string{"NAME": "Market MUD", "PLAYERS": "7"}, PlayersOnline: 7,
+		LastCrawled: policyAt(11), UpdatedAt: policyAt(11),
+	}
+	if err := s.UpsertMUD(fallback); !errors.Is(err, ErrStaleUpdate) {
+		t.Fatalf("fallback crawl after delete: %v", err)
+	}
+	if _, ok, _ := s.GetMUD("market"); ok {
+		t.Fatal("deleted listing resurrected by a stale crawl write-back")
+	}
+	// A fresh verification (newer policy stamp, no crawl data) still files.
+	fresh := listedMarket()
+	fresh.MSSP, fresh.PlayersOnline, fresh.LastCrawled = nil, 0, time.Time{}
+	fresh.PolicyCheckedAt, fresh.UpdatedAt = policyAt(12), policyAt(12)
+	if err := s.UpsertMUD(fresh); err != nil {
+		t.Fatalf("fresh verify after delete: %v", err)
+	}
+	if got := mustGetMUD(t, s, "market"); got.Status != StatusPending {
+		t.Fatalf("re-filed record must be pending: %+v", got)
+	}
+}
+
+// A failed flush during permanent deletion rolls back both the listing and
+// its tombstone: the record stays readable and on disk, and a later ordinary
+// write is not treated as a post-delete resurrection.
+func TestDeleteMUDRollsBackOnFlushFailure(t *testing.T) {
+	base := t.TempDir()
+	dir := filepath.Join(base, "store")
+	path := filepath.Join(dir, "d.json")
+	s, err := OpenFileStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.UpsertMUD(listedMarket()); err != nil {
+		t.Fatal(err)
+	}
+	// Make CreateTemp inside dir fail without relying on file permissions
+	// (which root bypasses): move the directory aside and put a regular file
+	// in its place.
+	if err := os.Rename(dir, filepath.Join(base, "store-aside")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(dir, []byte("not a directory"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.DeleteMUD("market"); err == nil {
+		t.Fatal("delete succeeded despite unwritable store path")
+	}
+	if got := mustGetMUD(t, s, "market"); got.Slug != "market" || got.Domain != "market.example" || !got.Verified {
+		t.Fatalf("listing lost after failed delete: %+v", got)
+	}
+	// The prior tombstone (none) is still absent and the listing map intact;
+	// once storage is reachable again, a normal update still works and a
+	// fresh delete persists.
+	if err := os.Remove(dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(filepath.Join(base, "store-aside"), dir); err != nil {
+		t.Fatal(err)
+	}
+	reloaded, err := OpenFileStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := mustGetMUD(t, reloaded, "market"); got.Domain != "market.example" {
+		t.Fatalf("on-disk record changed by failed delete: %+v", got)
+	}
+	gone, err := s.DeleteMUD("market")
+	if err != nil || gone.Domain != "market.example" {
+		t.Fatalf("delete after recovery: %+v %v", gone, err)
+	}
+	if _, ok, err := s.GetMUD("market"); err != nil || ok {
+		t.Fatalf("record still present after recovered delete: ok=%v err=%v", ok, err)
 	}
 }
 
@@ -369,7 +477,7 @@ func TestUpdateMSSP(t *testing.T) {
 	}
 
 	// Deleted listings are never resurrected by a crawl.
-	if err := s.DeleteMUD("market"); err != nil {
+	if _, err := s.DeleteMUD("market"); err != nil {
 		t.Fatal(err)
 	}
 	if rec, ok, err := s.UpdateMSSP("market", map[string]string{"PLAYERS": "5"}, policyAt(12)); ok || err != nil || rec.Slug != "" {

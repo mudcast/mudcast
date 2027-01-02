@@ -1,0 +1,34 @@
+# mudcast-ops-retention-check.service — check-only weekly ops-privacy audit.
+#
+# Proposed hosted configuration, not installed by default and never
+# destructive: the ExecStart runs `ops-retention.py check`, which reads
+# only and exits non-zero on findings (expired/unredacted diagnostics,
+# expired or unencrypted backups, broken quarantine). The unit then
+# fails, which is the alert; an operator runs plan-expire and, only
+# after resolving the findings, `expire` by hand. There is intentionally
+# no timer here that deletes anything.
+#
+# Adjust the three directory flags (and the tool path) to the host layout
+# before installing. Paths mirror deploy/README.md "Ops privacy
+# retention": diagnostics /var/log/mudcast-diagnostics (a scoped operator
+# directory, not the global journal), backups in the operator-chosen
+# encrypted root, --data-dir only for read-only quarantine verification.
+#
+# Install (staging first):
+#   cp deploy/mudcast-ops-retention-check.service deploy/mudcast-ops-retention-check.timer \
+#      /etc/systemd/system/
+#   systemctl daemon-reload && systemctl enable --now mudcast-ops-retention-check.timer
+# Verify failures with: systemctl status mudcast-ops-retention-check; journalctl -u mudcast-ops-retention-check
+
+[Unit]
+Description=MUDcast ops retention check (read-only)
+After=local-fs.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I /opt/mudcast/scripts/ops-retention.py check \
+    --diagnostics-dir /var/log/mudcast-diagnostics \
+    --backup-dir /var/backups/mudcast \
+    --data-dir /var/lib/mudcast \
+    --caddyfile /etc/caddy/Caddyfile \
+    --unit-file /etc/systemd/system/mudcast-server.service

@@ -63,5 +63,6 @@ CMD ["-addr", "127.0.0.1:8787", \
      "-require-auth", \
      "-min-delay", "30", \
      "-mssp-interval", "0", \
+     "-max-streams", "12", \
      "-public-url", "https://mudcast.org", \
      "-trusted-proxy", "127.0.0.1"]

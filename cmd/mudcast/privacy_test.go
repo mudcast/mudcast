@@ -187,3 +187,50 @@ func TestRehearsalClassification(t *testing.T) {
 		}
 	}
 }
+
+// The consent text before pairing states that the broadcast is public and
+// listed by default: anyone can watch, and the stream appears in the hub's
+// live channel list. The unlisted choice is named as a choice made in the
+// browser, after the public default, never as what approval does.
+func TestConsentStatesPublicListing(t *testing.T) {
+	client := &bufConn{}
+	s := &proxySession{cfg: ProxyConfig{MUD: "m", HubURL: "http://127.0.0.1:1", Char: "Hero", DelaySec: 30}, client: client, ctrlCh: make(chan controlAction, 1)}
+
+	s.handleLocalCommand("##preview My title")
+
+	out := client.out.String()
+	for _, want := range []string{
+		"Before you approve, this will be public on http://127.0.0.1:1",
+		"Visibility: PUBLIC by default. Anyone can watch, and the stream is listed on the hub's live channels and public stream list while it is live.",
+		"choose Unlisted instead: only people with the link can watch, and nothing is listed",
+		"cannot be recalled",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in %q", want, out)
+		}
+	}
+	if strings.Index(out, "PUBLIC by default") > strings.Index(out, "choose Unlisted instead") {
+		t.Error("the public default must be stated before the unlisted choice")
+	}
+	if strings.Contains(out, "anyone with the link") {
+		t.Error("consent text understates listing as link-only")
+	}
+}
+
+// The line printed when the hub accepts the stream reports the visibility the
+// hub approved: an unlisted stream says it is link-only and unlisted.
+func TestLiveLineReportsApprovedVisibility(t *testing.T) {
+	client := &bufConn{}
+	s := &proxySession{cfg: ProxyConfig{MUD: "m", HubURL: "http://127.0.0.1:1", Char: "Hero", DelaySec: 30}, client: client, ctrlCh: make(chan controlAction, 1)}
+	s.sendLiveLine(mudcast.VisibilityUnlisted, "http://127.0.0.1:1/?stream=x", 30)
+	s.sendLiveLine(mudcast.VisibilityPublic, "http://127.0.0.1:1/?stream=y", 30)
+	s.sendLiveLine("", "http://127.0.0.1:1/?stream=z", 30)
+	out := client.out.String()
+	if !strings.Contains(out, "● LIVE, unlisted — Watch: http://127.0.0.1:1/?stream=x (delay 30s)") ||
+		!strings.Contains(out, "Only people with this link can watch. It is not on the hub's live channels, stream list, clips or announcements.") {
+		t.Errorf("unlisted live line missing in %q", out)
+	}
+	if strings.Count(out, "● LIVE — Watch:") != 2 {
+		t.Errorf("public/unknown visibility should print the plain live line twice: %q", out)
+	}
+}

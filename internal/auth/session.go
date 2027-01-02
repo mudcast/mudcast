@@ -33,13 +33,6 @@ func sanitizeAvatarURL(raw string) string {
 	return ""
 }
 
-// isPathToken reports whether s is safe to interpolate as one URL path segment.
-func isPathToken(s string) bool {
-	return s != "" && strings.IndexFunc(s, func(r rune) bool {
-		return !(r == '_' || r >= '0' && r <= '9' || r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z')
-	}) < 0
-}
-
 // revocationKey identifies a session by its signed payload only. The signature
 // text is excluded because base64 allows more than one spelling of the same MAC.
 // The caller must have verified the token.
@@ -95,15 +88,24 @@ func (m *Manager) loadRevocations() error {
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
-	if err == nil {
-		err = json.Unmarshal(raw, &m.revoked)
-	}
 	if err != nil {
+		return fmt.Errorf("auth: load revocation file: %w", err)
+	}
+	var decoded map[string]int64
+	if err := json.Unmarshal(raw, &decoded); err != nil {
 		// Fail closed: starting empty would revive logged-out sessions.
 		return fmt.Errorf("auth: load revocation file: %w", err)
 	}
-	if m.revoked == nil {
-		m.revoked = map[string]int64{}
+	if decoded == nil {
+		// JSON literal "null" is valid syntax but carries no revocation map;
+		// refuse rather than starting with zero revocations.
+		return errors.New("auth: load revocation file: expected a JSON object, got null")
+	}
+	now := m.now().Unix()
+	for k, exp := range decoded {
+		if now < exp {
+			m.revoked[k] = exp
+		}
 	}
 	return nil
 }
@@ -129,6 +131,16 @@ func (m *Manager) saveRevocations() error {
 	}
 	if err != nil {
 		return fmt.Errorf("auth: save revocations: %w", err)
+	}
+	// Sync the parent directory so the rename itself survives power loss.
+	d, err := os.Open(filepath.Dir(m.revocationFile))
+	if err != nil {
+		return fmt.Errorf("auth: sync revocation dir: %w", err)
+	}
+	syncErr := d.Sync()
+	closeErr := d.Close()
+	if err := errors.Join(syncErr, closeErr); err != nil {
+		return fmt.Errorf("auth: sync revocation dir: %w", err)
 	}
 	return nil
 }

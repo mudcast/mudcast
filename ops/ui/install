@@ -1,0 +1,57 @@
+#!/bin/sh
+set -eu
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
+test "$(id -u)" = 0
+umask 022
+self=$(readlink -f "$0")
+test "$self" = /root/mci
+cd /opt/mudcast
+for path in /root "$self" /opt /opt/mudcast /usr/local/sbin /etc/sudoers.d web packages; do
+  test ! -L "$path"
+  test -e "$path"
+  bad=$(find "$path" -maxdepth 0 \( ! -user root -o -perm /022 \) -print -quit)
+  test -z "$bad"
+done
+for path in ui-live ui-incoming ui-previous .ui-lock /etc/sudoers.d/mc-ui /usr/local/sbin/mc-ui; do
+  test ! -e "$path" && test ! -L "$path" || exit 1
+done
+bad=$(find web packages \( ! -user root -o -perm /022 -o ! \( -type d -o -type f \) \) -print -quit)
+test -z "$bad"
+for f in web/index.html web/pair.html web/docs/index.html web/downloads/SHA256SUMS packages/core/index.js packages/core/package.json packages/player/mudcast-player.js packages/player/package.json; do
+  test -f "$f" && test -s "$f" && test -n "$(find "$f" -perm -004 -print)" || exit 1
+done
+tmp=$(mktemp -d /opt/mudcast/.bootstrap-XXXXXX)
+exchange() {
+  /usr/bin/python3 -I - "$tmp/$1" "$1" <<'PY'
+import ctypes, sys, os
+if ctypes.CDLL(None).renameat2(-100,os.fsencode(sys.argv[1]),-100,os.fsencode(sys.argv[2]),2):
+    sys.exit('link exchange failed')
+PY
+}
+cleanup() {
+  if test ! -f /etc/sudoers.d/mc-ui; then
+    for part in web packages; do
+      if test -L "$part"; then exchange "$part" || exit 1; fi
+    done
+    rm -f /usr/local/sbin/mc-ui
+    rm -rf ui-live
+  fi
+  rm -rf "$tmp"
+}
+trap cleanup EXIT
+sed '1,/^__HELPER__$/d' "$self" >"$tmp/helper"
+echo "@HASH@  $tmp/helper" | sha256sum -c -
+printf '%s\n' 'deploy ALL=(root) NOPASSWD: NOSETENV: /usr/local/sbin/mc-ui ""' >"$tmp/rule"
+/usr/sbin/visudo -cf "$tmp/rule"
+mkdir ui-live
+cp -a web packages ui-live/
+for part in web packages; do
+  ln -s "ui-live/$part" "$tmp/$part"
+  exchange "$part"
+done
+install -m755 "$tmp/helper" /usr/local/sbin/mc-ui
+install -m440 "$tmp/rule" /etc/sudoers.d/mc-ui
+echo 'MUDcast UI helper installed'
+exit 0
+__HELPER__

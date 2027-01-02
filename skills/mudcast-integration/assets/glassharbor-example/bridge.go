@@ -386,6 +386,7 @@ func (b *Bridge) Pair(ctx context.Context, opts Options, show func(PairPrompt)) 
 		Title:           o.Title,
 		BroadcasterType: mudcast.BroadcasterHuman,
 		DelaySec:        o.DelaySec,
+		DelaySecSet:     true, // disclose explicit 0 as requested, never omit it
 		PrivacyMode:     o.PrivacyMode,
 		VerifiedMUD:     false, // device-code disclosure cannot prove origin
 		AllowClips:      o.AllowClips,

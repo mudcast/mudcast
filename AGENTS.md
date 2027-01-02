@@ -22,6 +22,14 @@ This guide gives human contributors and coding agents the architectural invarian
 
 ---
 
+## Engineering philosophy
+
+Fix the root cause. Keep ordinary bug fixes simple and add a regression test that reproduces the failure.
+
+On a hot path, measure a representative workload before changing code. Identify the bottleneck, estimate the relevant CPU, memory or network limit, and keep only reproducible gains. Include the benchmark command and before-and-after results.
+
+Preserve correctness, privacy, accessibility, protocol independence and resource limits. The publication delay is a safety guarantee. Measure delivery overhead from the moment a frame becomes eligible for publication.
+
 ## Repository Map
 
 ```text
@@ -34,7 +42,7 @@ cmd/
 ├── mudcast/                  Universal client CLI (`mudcast proxy host:port`)
 └── mudcast-demo/             Standalone AI streamer demo (Pippin)
 internal/
-├── hub/                      Single-timeline delay ring, panic purge, clips, WS/batch ingest, RFC 8628 pairing
+├── hub/                      Single-timeline delay ring, panic purge, clips, WS/batch ingest, RFC 8628 pairing, operator blocks
 ├── attest/                   `/.well-known/mudcast.json` fetcher & Ed25519 session attestation
 ├── directory/                Atomic JSON-backed MUD & clip directory + Telnet MSSP (Option 70) crawler
 └── auth/                     Stdlib Google / Discord / GitHub OAuth2+PKCE + HMAC-SHA256 session cookies
@@ -47,6 +55,25 @@ integrations/tintin/          Screen-reader-friendly TinTin++ script (`mudcast.t
 
 ---
 
+## Which document a change touches
+
+When a change alters behaviour a reader can observe, update the document that owns it:
+
+| Change path | Update / check |
+| --- | --- |
+| `docs/spec/**`, wire formats (`.mcast`, GMCP, `/.well-known/mudcast.json`) | `docs/spec/MCSP-v0.2.md` and fixtures in `docs/spec/fixtures/` |
+| `internal/hub/**`, `cmd/**` behaviour | Matching guide in `apps/docs/src/content/docs/guides/`; `docs/RELEASE.md` if release-affecting |
+| `packages/core/**`, `packages/player/**` | `docs/ACCESSIBILITY.md` for accessibility behaviour; `guides/custom-client.md` for API changes |
+| `apps/web/**` | Relevant guide; `docs/ACCESSIBILITY.md` for accessibility behaviour |
+| `apps/docs/**` | The docs content itself; run `make docs-check` |
+| `web/`, `integrations/**` | Relevant guide and integration README |
+| `Makefile`, `scripts/**`, `.github/**` | `docs/RELEASE.md`; update the gates below if verification changes |
+| Privacy, retention or analytics-adjacent behaviour | `docs/LAUNCH-DECISIONS.md` (hosted policy) and `docs/DATA-INVENTORY.md`; never weaken the hosted-privacy gate |
+
+If a change touches none of these documents, use the no-doc-impact option in the pull request template and say why in one line. `make docs-check` (offline) must pass either way.
+
+---
+
 ## Verification Gates
 
 Run all gates before opening a PR or pushing:
@@ -56,8 +83,10 @@ go build ./...
 go vet ./...
 go test -race -count=1 ./...
 (cd sdk/go && go vet ./... && go test -race -count=1 ./...)
-node --test packages/core/core.test.mjs
+node --test packages/core/core.test.mjs packages/core/privacy.test.mjs packages/player/mudcast-player.test.mjs packages/player/privacy.test.mjs
+make docs-check   # offline documentation checks (links, anchors, guide claims)
 node --check packages/player/mudcast-player.js
+node scripts/browser-gate.mjs packages/player/browser.test.mjs   # needs Chrome/Chromium; REQUIRE_BROWSER=1 forbids skips
 ```
 
 Use conventional commits (`feat:`, `fix:`, `docs:`, `test:`, `refactor:`, `chore:`). Keep protocol changes in sync with `docs/spec/MCSP-v0.2.md` and see [`ROADMAP.md`](ROADMAP.md) for current milestone priorities.

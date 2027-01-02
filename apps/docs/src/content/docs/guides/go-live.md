@@ -10,7 +10,7 @@ Connect your client, review what viewers can see, then pair with a hub you trust
 Use [Mudlet](#option-1-mudlet-mudcastmpackage), the [proxy](#option-2-universal-cli-proxy-mudcast-proxy) for other clients, or [TinTin++](#option-3-tintin-mudcasttin). TinTin++ can use the proxy route too. If your game offers native streaming, follow its in-game instructions.
 
 :::caution[Before broadcasting]
-Check your MUD’s rules and get consent. Start after login. **Treat every broadcast as public.** Approving the pairing starts the stream. Anyone with access to the hub can find it on Watch and in the stream list.
+Check your MUD’s rules and get consent. Start after login. Approving a pairing asks who can find the broadcast. **Public** is the default. Anyone can watch a public broadcast. It is listed on the hub’s Watch page and public stream list while it is live. **Unlisted** is a choice on the same page. Only people with the link can watch an unlisted broadcast. It is on no list. Anyone you share the link with can pass it on. Either way, approving starts the stream.
 
 Client filters can hide public text and miss private messages, especially unfamiliar channels and wrapped lines beyond Mudlet’s five or the proxy’s eight continuation lines. In rehearsal, `PUBLIC` means unclassified. Review the actual text.
 
@@ -57,9 +57,9 @@ mc live 30
 mc confirm
 ```
 
-`mc live` is a safe preview only. It sends nothing. Check the hub, delay, GMCP, clips, VOD and character details before you confirm.
+`mc live` is a safe preview only. It sends nothing. Check the preview's Hub, Listing, delay, GMCP, clips, VOD and character lines. The Listing line says PUBLIC by default. You can choose Unlisted on the pairing page instead.
 
-`mc confirm` asks the hub for a pairing code over HTTPS. Mudlet prints the code and an approval link. One example link is `https://your-hub.example/pair`. Open that link and approve the code there. The pairing page may show the delay, privacy, clips and GMCP details. It may ask you to sign in if the hub requires it. Check the details carefully. Approving starts the stream. The stream goes live only after the hub accepts the approved token. The delay you set applies then. The hub may enforce a longer minimum delay.
+`mc confirm` asks the hub for a pairing code over HTTPS. Mudlet prints the code and an approval link. One example link is `https://your-hub.example/pair`. Open that link and approve the code there. The pairing page may show the delay, privacy, clips and GMCP details. It may ask you to sign in if the hub requires it. Choose Public or Unlisted on that page. Read what each choice means there. Approving starts the stream. The stream goes live only after the hub accepts the approved token. The delay you set applies then. The hub may enforce a longer minimum delay.
 
 After approval, Mudlet prints a PUBLIC or UNLISTED line and a Watch link. Share that link only with people you want to watch.
 
@@ -152,7 +152,7 @@ All proxy commands start with `##`. The proxy handles them on your computer. It 
 - `##revoke` — Revoke your ingest token at the hub (pair again to resume). On failure the token may stay valid up to 24 hours after approval. Type `##revoke` again to retry
 - `##help` — List proxy commands
 
-When you type `##live`, the proxy first prints what will be public. It then prints a pairing link and code. It prints `Waiting for approval...` next. Open the link and approve the code. Check the broadcast details before approving. After the hub accepts, you should see a `LIVE — Watch:` line with a watch link and delay in your client.
+When you type `##live`, the proxy first prints what will be public. It then prints a pairing link and code. It prints `Waiting for approval...` next. Open the link and approve the code. Choose Public or Unlisted on the pairing page. After the hub accepts, you should see a `LIVE — Watch:` line with a watch link and delay in your client. An unlisted stream adds a line that only people with the link can watch.
 
 The proxy has no delay command while live. Stop the proxy and restart it with a new `--delay` value to change delay.
 

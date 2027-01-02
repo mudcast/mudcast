@@ -1,0 +1,14 @@
+# Weekly check-only timer for mudcast-ops-retention-check.service.
+# It can alert (the service fails on findings); it can never delete.
+# Expiry stays a manual, confirmed `ops-retention.py expire` run.
+
+[Unit]
+Description=Weekly MUDcast ops retention check (read-only)
+
+[Timer]
+OnCalendar=weekly
+Persistent=true
+Unit=mudcast-ops-retention-check.service
+
+[Install]
+WantedBy=timers.target

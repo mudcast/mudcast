@@ -1,7 +1,10 @@
 package hub
 
 import (
+	"bufio"
+	"encoding/json"
 	"errors"
+	"io/fs"
 	"log"
 	"os"
 	"path/filepath"
@@ -156,12 +159,19 @@ func (h *Hub) DeleteSavedClip(id string) error {
 // the count and aggregate-byte budgets are satisfied. Failures are
 // best-effort: a failing eviction never blocks new consenting saves, the
 // low-disk guard in handleCreateClip provides the hard backstop.
+//
+// The inventory this runs over is every clip on disk, unlisted included: an
+// unlisted clip takes the same bytes as a public one, so it is swept at the
+// same TTL and counts against the same budgets, whatever the public list
+// shows. Nothing here may name an unlisted clip in a log line — its id is the
+// capability its link carries — so evictions are reported as counts, and a
+// failed deletion of an unlisted clip is logged without its id.
 func (h *Hub) enforceClipLimits() {
 	if h.directory == nil || h.clipsDir == "" {
 		return
 	}
 	limits := currentClipLimits()
-	clips, err := h.directory.ListClips("", 0) // newest-first
+	clips, err := h.directory.ListAllClips() // newest-first, unlisted included
 	if err != nil {
 		return
 	}
@@ -173,11 +183,15 @@ func (h *Hub) enforceClipLimits() {
 	}
 	kept := make([]keptEntry, 0, len(clips))
 	var totalBytes int64
-	var evict []string
+	type eviction struct {
+		rec    directory.ClipRecord
+		reason string // "expired" or "over budget"
+	}
+	var evict []eviction
 
 	for _, rec := range clips {
 		if h.clipRecordExpired(rec, limits.ttl) {
-			evict = append(evict, rec.ClipID)
+			evict = append(evict, eviction{rec, "expired"})
 			continue
 		}
 		// The cached PNG preview counts against the byte budget too.
@@ -196,7 +210,7 @@ func (h *Hub) enforceClipLimits() {
 		last := kept[len(kept)-1]
 		kept = kept[:len(kept)-1]
 		totalBytes -= last.size
-		evict = append(evict, last.rec.ClipID)
+		evict = append(evict, eviction{last.rec, "over budget"})
 	}
 	for limits.maxCount >= 0 && len(kept) > limits.maxCount {
 		evictOldest()
@@ -205,10 +219,31 @@ func (h *Hub) enforceClipLimits() {
 		evictOldest()
 	}
 
-	for _, id := range evict {
+	for _, e := range evict {
+		id := e.rec.ClipID
 		if err := h.DeleteSavedClip(id); err != nil && !errors.Is(err, ErrClipNotFound) {
-			log.Printf("clips: retention could not delete %s: %v", id, err)
+			if e.rec.Unlisted {
+				// Never the id: it is the link. Not even in the operator's log — and
+				// the OS error carries the path, which names it, so only the reason.
+				log.Printf("clips: retention could not delete an unlisted clip: %v", pathFreeError(err))
+			} else {
+				log.Printf("clips: retention could not delete %s: %v", id, err)
+			}
 		}
+	}
+	if len(evict) > 0 {
+		expired := 0
+		for _, e := range evict {
+			if e.reason == "expired" {
+				expired++
+			}
+		}
+		// Counts only, and no visibility breakdown: the journal can reach
+		// wider readers than the data directory, and "N of them unlisted" would
+		// still say that unlisted clips existed. Storage is observable without
+		// it — the private metrics count every file under clips/.
+		log.Printf("clips: retention evicted %d clip(s): %d expired, %d over the count or byte budget",
+			len(evict), expired, len(evict)-expired)
 	}
 	h.removeOrphanedClipFiles(now, limits.ttl)
 }
@@ -248,9 +283,52 @@ func (h *Hub) removeOrphanedClipFiles(now time.Time, ttl time.Duration) {
 			continue
 		}
 		if err := os.Remove(filepath.Join(h.clipsDir, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
-			log.Printf("clips: retention could not delete orphan %s: %v", name, err)
+			// An orphan has no record to say whether it was unlisted; on this
+			// failure path only, read the header so the id (the link) is named
+			// for a public clip and withheld for an unlisted one.
+			if clipFileSaysUnlisted(filepath.Join(h.clipsDir, name)) {
+				log.Printf("clips: retention could not delete an unlisted orphan clip file: %v", pathFreeError(err))
+			} else {
+				log.Printf("clips: retention could not delete orphan %s: %v", name, err)
+			}
 		}
 	}
+}
+
+// pathFreeError reduces an OS error to its reason, without the path: a clip's
+// path names its id, and an unlisted clip's id is the capability its link
+// carries, so it must not reach the journal even inside an error message.
+func pathFreeError(err error) error {
+	var pe *fs.PathError
+	if errors.As(err, &pe) {
+		return pe.Err
+	}
+	var le *os.LinkError
+	if errors.As(err, &le) {
+		return le.Err
+	}
+	return err
+}
+
+// clipFileSaysUnlisted reports whether a .mcast file's header line carries
+// visibility "unlisted". Unreadable or malformed input reads as not unlisted.
+func clipFileSaysUnlisted(path string) bool {
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	line, err := bufio.NewReaderSize(f, 64*1024).ReadBytes('\n')
+	if err != nil && len(line) == 0 {
+		return false
+	}
+	var header struct {
+		Visibility string `json:"visibility"`
+	}
+	if json.Unmarshal(line, &header) != nil {
+		return false
+	}
+	return header.Visibility == mudcast.VisibilityUnlisted
 }
 
 func (h *Hub) clipRecordExpired(rec directory.ClipRecord, ttl time.Duration) bool {

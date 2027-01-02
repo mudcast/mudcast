@@ -1,0 +1,134 @@
+#!/usr/bin/python3 -I
+"""Fixed stdin protocol. No archives, subprocesses, supplied filesystem roots or arguments."""
+import ctypes
+import fcntl
+import hashlib
+import os
+from pathlib import Path
+import re
+import shutil
+import signal
+import sys
+import stat
+
+ROOT = Path('/opt/mudcast')
+LIVE = ROOT / 'ui-live'
+OLD = ROOT / 'ui-previous'
+NEW = ROOT / 'ui-incoming'
+PKG = {'packages/' + part for part in (
+    'core/index.js', 'core/package.json', 'player/mudcast-player.js', 'player/package.json')}
+REQUIRED = PKG | {'web/index.html', 'web/pair.html', 'web/docs/index.html'}
+INPUT = sys.stdin.buffer
+
+
+def require(ok):
+    if not ok:
+        raise SystemExit('Rejected UI deployment')
+
+
+def trusted(info):
+    require(info.st_uid == 0 and not info.st_mode & 0o022)
+
+
+def directory(path):
+    info = path.lstat()
+    trusted(info)
+    require(stat.S_ISDIR(info.st_mode))
+
+
+def receive(rootfd):
+    budget = 32 << 20
+    paths = set()
+    for _ in range(1025):
+        line = INPUT.readline(384)
+        if line == b'end\n':
+            require(REQUIRED <= paths and INPUT.read(1) == b'')
+            return
+        match = re.fullmatch(rb'([a-zA-Z0-9_./-]{1,256}) ([1-9][0-9]{0,6}) ([0-9a-f]{64})\n', line)
+        require(match)
+        name, size, digest = match.groups()
+        name = name.decode('ascii')
+        require(name in PKG or name in ('web/index.html', 'web/pair.html', 'web/sample.mcast')
+                or name.startswith(('web/assets/', 'web/docs/')))
+        parts = name.split('/')
+        require(len(parts) <= 12 and all(p and not p.startswith('.') for p in parts))
+        size = int(size)
+        budget -= size
+        require(budget >= 0 and name not in paths and len(paths) < 1024)
+        data = INPUT.read(size)
+        require(len(data) == size and hashlib.sha256(data).hexdigest().encode() == digest)
+        paths.add(name)
+        dest = NEW / name
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(name, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW,
+                     0o644, dir_fd=rootfd)
+        with os.fdopen(fd, 'wb') as out:
+            out.write(data)
+    require(False)
+
+
+def exchange(a, b):
+    swap = ctypes.CDLL(None, use_errno=True).renameat2
+    if swap(-100, os.fsencode(a), -100, os.fsencode(b), 2):
+        raise OSError(ctypes.get_errno(), 'UI exchange failed')
+
+
+def validate(tree):
+    for name in REQUIRED | {'web/downloads/SHA256SUMS'}:
+        f = tree / name
+        require(f.is_file() and f.stat().st_size and f.stat().st_mode & 4)
+
+
+def main():
+    require(os.geteuid() == 0 and len(sys.argv) == 1)
+    os.chdir('/')
+    os.umask(0o022)
+    signal.alarm(90)
+    directory(ROOT.parent)
+    directory(ROOT)
+    fd = os.open(ROOT / '.ui-lock', os.O_NOFOLLOW | os.O_CREAT | os.O_APPEND | os.O_WRONLY, 0o600)
+    with os.fdopen(fd, 'a') as lock:
+        info = os.fstat(fd)
+        trusted(info)
+        require(stat.S_ISREG(info.st_mode))
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        directory(LIVE)
+        for tree in (OLD, NEW):
+            if os.path.lexists(tree):
+                directory(tree)
+        cmd = INPUT.readline(32)
+        require(cmd in (b'publish\n', b'rollback\n'))
+        validate(LIVE)
+        if cmd == b'rollback\n':
+            require(INPUT.read(1) == b'')
+            validate(OLD)
+            exchange(LIVE, OLD)
+            return
+        if NEW.exists():
+            shutil.rmtree(NEW)
+        NEW.mkdir()
+        try:
+            directory(NEW)
+            rootfd = os.open(NEW, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            try:
+                receive(rootfd)
+            finally:
+                os.close(rootfd)
+            shutil.copytree(LIVE / 'web/downloads', NEW / 'web/downloads')
+            validate(NEW)
+            if OLD.exists():
+                shutil.rmtree(OLD)
+            NEW.rename(OLD)
+            exchange(LIVE, OLD)
+            try:
+                validate(LIVE)
+            except BaseException:
+                exchange(LIVE, OLD)
+                raise
+        finally:
+            if NEW.exists():
+                shutil.rmtree(NEW)
+
+
+if __name__ == '__main__':
+    main()

@@ -884,12 +884,19 @@ local function startBroadcastSession(tokenResp)
   mudcast.mask = "none"
 
   state.watch_url = mudcast.hub_url .. "/?stream=" .. urlEncode(state.stream_id)
+  -- The hub's answer is what counts: an older hub that names no visibility approved public.
+  state.visibility = tokenResp.visibility == "unlisted" and "unlisted" or "public"
 
   info(string.format(
     "Capture on as %s (%ds delay, heuristic privacy filter). Waiting for the hub to accept the stream.",
     state.broadcaster ~= "" and state.broadcaster or state.stream_id,
     state.effective_delay_sec
   ))
+  if state.visibility == "unlisted" then
+    info("UNLISTED: only people with the Watch link can watch. It is not on the hub's live channels, stream list, clips or announcements. Anyone you give the link to can pass it on.")
+  else
+    info("PUBLIC: anyone can watch, and the stream is listed on the hub's live channels and public stream list while live.")
+  end
   showLink("Watch", state.watch_url, "last_watch_url", "Open live stream in browser")
 
   -- The first batch always carries a non-empty frames array.
@@ -1149,6 +1156,8 @@ function mudcast.preview()
     "Public name: chosen when you approve in the browser",
     "Delay: " .. c.delay_sec .. "s. Terminal width and line timing are also sent.",
     "Text: EVERY incoming line, with colors, unless the heuristic filter recognizes it. Unrecognized private text WILL be published.",
+    "Listing: PUBLIC by default. Anyone can watch, and the stream is listed on the hub's live channels and public stream list while live.",
+    "When you approve in the browser you can choose Unlisted instead: only people with the link can watch, and nothing is listed.",
     "Party/group chat: " .. (mudcast.include_party_chat and "INCLUDED" or "excluded when recognized"),
     "GMCP (vitals, level/class/race, room): " .. yn(c.share_gmcp),
     "Clips that viewers can save: " .. yn(c.allow_clips),
@@ -1527,6 +1536,7 @@ function mudcast.status()
     lines[#lines + 1] = "Panic: " .. state.panic.status
   end
   if state.status == "live" then
+    lines[#lines + 1] = "Visibility: " .. (state.visibility == "unlisted" and "UNLISTED (link only, not listed)" or "PUBLIC (listed while live)")
     lines[#lines + 1] = "Stream ID: " .. tostring(state.stream_id)
     lines[#lines + 1] = "Watch URL: " .. tostring(state.watch_url)
     lines[#lines + 1] = string.format("Frames sent: %d (queued: %d, dropped: %d)",

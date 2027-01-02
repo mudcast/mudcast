@@ -1,0 +1,37 @@
+#!/usr/bin/env python3
+"""Stage one provider's credentials locally. Never send credentials to stdout."""
+import getpass
+import os
+from pathlib import Path
+import re
+import sys
+
+os.umask(0o077)
+folder = Path.home() / ".config" / "mudcast" / "oauth"
+providers = ("github", "discord", "google")
+if len(sys.argv) != 2 or sys.argv[1] not in (*providers, "status"):
+    sys.exit("Usage: deploy/oauth-setup github|discord|google|status")
+name = sys.argv[1]
+if name == "status":
+    for provider in providers:
+        path = folder / (provider + ".env")
+        print(provider, "staged" if path.is_file() else "missing")
+    sys.exit()
+if not sys.stdin.isatty():
+    sys.exit("Use an interactive terminal.")
+folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+if folder.is_symlink() or folder.stat().st_uid != os.getuid() or folder.stat().st_mode & 0o077:
+    sys.exit("Expected a private OAuth directory owned by this user.")
+target = folder / (name + ".env")
+if target.exists():
+    sys.exit("Already staged. Existing credentials left untouched.")
+print("Enter the " + name + " OAuth credentials. Both fields are hidden.")
+values = []
+for key in ("CLIENT_ID", "CLIENT_SECRET"):
+    value = getpass.getpass(key + ": ").strip()
+    if not re.fullmatch(r"[a-zA-Z0-9._~-]{5,512}", value):
+        sys.exit("Unexpected format. Nothing saved.")
+    values.append(f"MUDCAST_{name.upper()}_{key}={value}\n")
+with target.open("x") as output:
+    output.writelines(values)
+print(f"Saved locally in {target} (0600). No upload or activation.")

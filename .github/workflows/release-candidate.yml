@@ -1,0 +1,183 @@
+name: release-candidate
+
+# Manual candidate validation only. This workflow never publishes, uploads to a
+# package registry, pushes a container image, signs, tags, or deploys anything.
+# Its only output is a short-lived GitHub Actions artifact (the staged dist/
+# tree plus an evidence bundle) that an operator must copy out and record
+# against a revision before the artifact expires. See docs/RELEASE.md.
+#
+# Boundaries preserved: ci.yml stays the per-push/PR gate and cli.yml stays the
+# cross-compile + offline-install matrix. This workflow reuses the same real
+# commands (`make release`, `node scripts/build-cli.mjs`, `make docker`,
+# `make rehearse`) on one pinned revision instead of adding new build logic.
+
+on:
+  workflow_dispatch:
+    inputs:
+      version_label:
+        description: "Short candidate label used in the artifact name (letters, digits, . _ -)"
+        type: string
+        default: "candidate"
+        required: false
+      include_container_rehearsal:
+        description: "Also build the container image and run the local rehearsal (make docker + make rehearse)"
+        type: boolean
+        default: true
+        required: false
+
+permissions:
+  contents: read
+
+env:
+  # Same anti-skip stance as ci.yml: a missing client SDK or a skipped
+  # browser suite fails the candidate instead of passing silently.
+  REQUIRE_INTEGRATED: "1"
+  REQUIRE_BROWSER: "1"
+
+concurrency:
+  group: release-candidate-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  candidate:
+    name: Release candidate (staging + evidence, no publish)
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: |
+            go.sum
+            sdk/go/go.sum
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Validate inputs and record environment
+        env:
+          VERSION_LABEL: ${{ inputs.version_label }}
+          INCLUDE_CONTAINER: ${{ inputs.include_container_rehearsal }}
+        run: |
+          set -eu
+          STATUS="$(git status --porcelain)"
+          if [[ ! "$VERSION_LABEL" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$ ]]; then
+            echo "invalid version_label: must match ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$" >&2
+            exit 1
+          fi
+          mkdir -p candidate-evidence
+          {
+            echo "revision=$(git rev-parse HEAD)"
+            echo "ref=$GITHUB_REF"
+            echo "workflow_run=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+            echo "utc_date=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+            echo "version_label=$VERSION_LABEL"
+            echo "include_container_rehearsal=$INCLUDE_CONTAINER"
+            echo "go=$(go version)"
+            echo "node=$(node --version)"
+            echo "npm=$(npm --version)"
+            echo "git_status_porcelain_begin"
+            printf '%s\n' "$STATUS"
+            echo "git_status_porcelain_end"
+          } > candidate-evidence/environment.txt
+          cat candidate-evidence/environment.txt
+      # Same integration tools as the ci.yml packages job, so the Mudlet and
+      # TinTin++ suites do not skip for a missing binary. Skips can still
+      # occur for other reasons; the make-release log is kept as evidence.
+      - name: Install integration test tools
+        run: sudo apt-get update && sudo apt-get install -y redis-server tintin++
+      - name: Install headless Chromium for browser tests
+        run: npx --yes playwright@1.49.1 install --with-deps chromium
+      - name: Record optional test tools
+        run: |
+          {
+            echo "redis-server=$(command -v redis-server || echo MISSING)"
+            echo "tt++=$(command -v tt++ || echo MISSING)"
+            echo "script=$(command -v script || echo MISSING)"
+            echo "docker=$(command -v docker || echo MISSING)"
+          } >> candidate-evidence/environment.txt
+          cat candidate-evidence/environment.txt
+      - run: node --test scripts/release-candidate.test.mjs
+      - run: make clean
+      - name: Release gates, staging, downloads and smoke (make release)
+        run: |
+          set -o pipefail
+          make release 2>&1 | tee candidate-evidence/make-release.log
+      - name: Rebuild CLI and require identical checksums
+        run: |
+          cp dist/cli/SHA256SUMS candidate-evidence/cli-SHA256SUMS.first
+          node scripts/build-cli.mjs
+          diff candidate-evidence/cli-SHA256SUMS.first dist/cli/SHA256SUMS
+      - name: Container image and local rehearsal
+        if: ${{ inputs.include_container_rehearsal }}
+        run: |
+          set -o pipefail
+          make docker
+          # Raw responses can contain device codes. Keep only the numeric result.
+          make rehearse 2>&1 | grep -Eo 'result: [0-9]+ passed, [0-9]+ failed$' > candidate-evidence/container-rehearsal.log
+          cat candidate-evidence/container-rehearsal.log
+      - name: Assemble evidence bundle
+        if: success()
+        env:
+          INCLUDE_CONTAINER: ${{ inputs.include_container_rehearsal }}
+          REVISION: ${{ github.sha }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -eu
+          mkdir -p candidate-evidence
+          cp dist/cli/SHA256SUMS candidate-evidence/cli-SHA256SUMS
+          cp dist/web/downloads/SHA256SUMS candidate-evidence/downloads-SHA256SUMS
+          cp dist/manifest.json candidate-evidence/manifest.json
+          if [ "$INCLUDE_CONTAINER" = "true" ]; then
+            container_line="Container rehearsal: ran in this workflow (make docker + make rehearse; see container-rehearsal.log and container/)."
+          else
+            container_line="Container rehearsal: NOT RUN in this workflow (include_container_rehearsal=false). Run make docker and make rehearse locally and record that evidence separately; do not treat this candidate as container-verified."
+          fi
+          if [ "$INCLUDE_CONTAINER" = "true" ]; then
+            container_summary="ran (make docker + make rehearse)"
+          else
+            container_summary="NOT RUN"
+          fi
+          {
+            echo "# Release candidate evidence"
+            echo
+            echo "- Revision: $REVISION"
+            echo "- Workflow run: $RUN_URL"
+            echo "- Staged by: make release (check + site + hosted-privacy + test-a11y + server + cli + downloads + verify-downloads + smoke + test-staged-site)"
+            echo "- CLI reproducibility: rebuilt with node scripts/build-cli.mjs; SHA256SUMS identical (cli-SHA256SUMS.first vs cli-SHA256SUMS)"
+            echo "- $container_line"
+            echo
+            echo "This candidate was NOT published, tagged, signed, pushed, or deployed."
+            echo "Checksums detect corruption; they are not signatures."
+            echo "dist/manifest.json was written by the site stage, before downloads were staged into dist/web/downloads/; verify downloads with downloads-SHA256SUMS."
+            echo "Search make-release.log for SKIP before calling any suite tested: REQUIRE_BROWSER=1 and REQUIRE_INTEGRATED=1 fail a skipped browser/client suite, but Mudlet/TinTin skips are still possible."
+            echo "Cross-compiled binaries for non-Linux targets were built and checksum-verified here, not run on their target operating systems."
+            echo "Not covered here (separate dated gates, see docs/LAUNCH.md): dated platform compatibility re-runs, blind-player accessibility sign-off, independent-implementation protocol freeze evidence, staging-host backup/restore and rollback rehearsals, and any distribution step."
+            echo "Copy this artifact out and record the revision, date, and run URL before the artifact expires (retention: 30 days)."
+          } > candidate-evidence/evidence.md
+          cat candidate-evidence/evidence.md
+          {
+            echo "## Release candidate"
+            echo "- Revision: $REVISION"
+            echo "- Workflow run: $RUN_URL"
+            echo "- make release: passed (see candidate-evidence/make-release.log in the artifact)"
+            echo "- CLI rebuild: identical SHA256SUMS"
+            echo "- Container rehearsal: $container_summary"
+            echo "- Published/deployed/signed: no. Artifact only; copy it out within 30 days."
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload candidate artifact (not a release)
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mudcast-release-candidate-${{ inputs.version_label }}-${{ github.run_number }}
+          path: |
+            dist/web
+            dist/packages
+            dist/bin
+            dist/cli
+            dist/manifest.json
+            candidate-evidence
+          if-no-files-found: error
+          retention-days: 30

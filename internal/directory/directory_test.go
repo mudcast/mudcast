@@ -58,13 +58,29 @@ func TestFileStore_AtomicPersistenceAndCRUD(t *testing.T) {
 		t.Fatalf("UpsertMUD(other) failed: %v", err)
 	}
 
+	// Written records start pending: absent from the default (public) listing
+	// until an operator lists them, present with IncludeUnlisted.
+	if pub, err := s.ListMUDs(MUDFilter{}); err != nil || len(pub) != 0 {
+		t.Fatalf("ListMUDs public before review: %+v err=%v", pub, err)
+	}
 	// Verify filters and sorting
-	all, err := s.ListMUDs(MUDFilter{})
+	all, err := s.ListMUDs(MUDFilter{IncludeUnlisted: true})
 	if err != nil || len(all) != 2 {
 		t.Fatalf("ListMUDs all: len=%d err=%v", len(all), err)
 	}
 	if all[0].Slug != "aardwolf" || all[1].Slug != "darkpawns" {
-		t.Fatalf("expected sort by PlayersOnline desc, got %q then %q", all[0].Slug, all[1].Slug)
+		t.Fatalf("expected sort by Name asc (Aardwolf before Dark Pawns), got %q then %q", all[0].Slug, all[1].Slug)
+	}
+	if all[0].Status != StatusPending || all[1].Status != StatusPending {
+		t.Fatalf("new records not pending: %+v", all)
+	}
+	for _, slug := range []string{"darkpawns", "aardwolf"} {
+		if _, err := s.ReviewMUD(slug, StatusListed, "tester", now); err != nil {
+			t.Fatalf("ReviewMUD(%s): %v", slug, err)
+		}
+	}
+	if pub, err := s.ListMUDs(MUDFilter{}); err != nil || len(pub) != 2 {
+		t.Fatalf("ListMUDs public after review: %+v err=%v", pub, err)
 	}
 
 	verified, err := s.ListMUDs(MUDFilter{VerifiedOnly: true})
@@ -143,7 +159,7 @@ func TestFileStore_AtomicPersistenceAndCRUD(t *testing.T) {
 	}
 
 	reloadedDP, ok, err := reloaded.GetMUD("darkpawns")
-	if err != nil || !ok || reloadedDP.Name != "Dark Pawns" || reloadedDP.PlayersOnline != 12 {
+	if err != nil || !ok || reloadedDP.Name != "Dark Pawns" || reloadedDP.PlayersOnline != 12 || reloadedDP.Status != StatusListed || reloadedDP.ReviewedBy != "tester" {
 		t.Fatalf("reloaded MUD mismatch: ok=%v err=%v rec=%+v", ok, err, reloadedDP)
 	}
 

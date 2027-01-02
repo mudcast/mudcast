@@ -33,6 +33,6 @@ Sixteen streams and 64 viewers passed locally. This uses different limits and a 
 
 ## Next session as planned on 28 December
 
-Historical plan. For the current test, use the current release checklist and the effective delay shown for that stream.
+Historical plan. For the current test, use the [acceptance checklist](ACCEPTANCE.md) and the effective delay shown for that stream.
 
 Use Dark Pawns native streaming with two consenting players. Check the preview before confirming, verify the effective 90-second minimum, compare public speech with private tells and map masking, then panic before a harmless marker publishes. Check a fresh viewer during blackout and again after unmask. Confirm the marker never returns. Test clips separately with explicit permission. Record versions and results without transcripts or pairing codes.

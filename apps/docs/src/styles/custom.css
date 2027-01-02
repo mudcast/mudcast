@@ -164,6 +164,25 @@ code {
   --sl-content-width: 42rem;
   --sl-sidebar-width: 17rem;
   --sl-text-body: 1.125rem;
+  /* Widest viewport at which Starlight's fluid columns still form one group. */
+  --mc-docs-shell-width: 90rem;
+}
+/* Wider than the shell, freeze that fluid geometry and center it as a group:
+   sidebar, article (42rem measure unchanged) and TOC move in together, with
+   equal inset on both sides instead of sidebars hugging the viewport edges.
+   Below 90rem nothing changes, so the mobile drawer (inset-inline-start: 0),
+   the 50rem sidebar and the 72rem TOC keep their established behaviour. */
+@media (min-width: 90rem) {
+  :root {
+    --mc-docs-shell-inset: max(0px, calc((100vw - var(--mc-docs-shell-width)) / 2));
+  }
+  .sidebar-pane {
+    inset-inline-start: var(--mc-docs-shell-inset);
+  }
+  [data-has-sidebar] .main-frame {
+    padding-inline-start: calc(var(--sl-sidebar-width) + var(--mc-docs-shell-inset));
+    padding-inline-end: var(--mc-docs-shell-inset);
+  }
 }
 .page > header.header {
   padding-block: 0;

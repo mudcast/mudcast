@@ -30,7 +30,14 @@ type policyGate struct {
 
 // admitHello verifies hello and, on success, holds off policy updates until the
 // caller has registered the producer and called release.
-func (h *Hub) admitHello(ctx context.Context, r *http.Request, hello *mudcast.HelloMessage) (attestResult, func(), error) {
+func (h *Hub) admitHello(ctx context.Context, r *http.Request, hello *mudcast.HelloMessage, principal string) (attestResult, func(), error) {
+	// An operator block is decided on the stream ID, principal and handle alone,
+	// before anything is fetched: a blocked broadcast gets no attestation fetch,
+	// no policy read and no well-known cache entry. applyHelloLocked checks again
+	// for the paths that never come through here.
+	if _, blocked := h.blocks.BlockedIdentity(hello.Meta.StreamID, principal, hello.Meta.Broadcaster); blocked {
+		return attestResult{}, nil, ErrBlocked
+	}
 	// A cache miss makes the hub fetch a caller-chosen domain, so it is metered.
 	if att := hello.Attestation; att != nil {
 		if domain, err := attest.CanonicalDomain(att.Domain); err == nil && !h.wellKnownCached(domain) &&

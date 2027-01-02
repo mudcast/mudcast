@@ -295,3 +295,16 @@ export function playDemo(player: MudcastPlayerElement, options: DemoOptions = {}
 export function isDemoPath(pathname: string): boolean {
   return /^\/demo\/?$/.test(pathname);
 }
+
+/** The legacy alias: `/?demo=1`, however many other parameters the link carries. */
+export function isDemoQuery(search: string): boolean {
+  return new URLSearchParams(search).get("demo") === "1";
+}
+
+/**
+ * Both demo addresses, campaign parameters included: the canonical `/demo`
+ * (any query) and the legacy `/?demo=1` on the root path. Nothing else is the demo.
+ */
+export function isDemoRoute(pathname: string, search: string): boolean {
+  return isDemoPath(pathname) || (pathname === "/" && isDemoQuery(search));
+}
