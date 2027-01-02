@@ -5,6 +5,12 @@ pushing an image, and deploying are separate human decisions outside every
 workflow in this repository; see the operator plan below and
 [`LAUNCH.md`](LAUNCH.md).
 
+## Dependency maintenance
+
+[Dependabot](../.github/dependabot.yml) checks Go modules, the two npm apps, GitHub Actions and Docker base images on Mondays at 09:00 Eastern. The portable packages currently have no external npm dependencies. Update the directory list when adding manifests.
+
+Review each PR and wait for the required checks. Compare Go and Node upgrades with the versions used in CI, containers and contributor instructions. Security updates can arrive between scheduled checks. No dependency update merges automatically.
+
 The [dependency review workflow](../.github/workflows/dependency-review.yml) runs on every PR, including automated updates. Newly introduced high or critical advisories fail the check across runtime, development and unknown scopes. Review the job summary, upgrade the affected dependency or its parent and rerun CI. Check existing Dependabot alerts separately before release. A clean diff cannot establish that the base revision is free of known advisories.
 
 ## Contribution checks
