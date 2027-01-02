@@ -17,7 +17,7 @@
 FROM golang:1.26-bookworm AS gotool
 
 # ---- Stage 1: static site and downloads (node + go + make) ---------------------------------
-FROM node:22-bookworm AS site
+FROM node:26-bookworm AS site
 COPY --from=gotool /usr/local/go /usr/local/go
 ENV PATH="/usr/local/go/bin:${PATH}" GOTOOLCHAIN=local
 WORKDIR /src
