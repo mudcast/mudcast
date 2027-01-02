@@ -5,6 +5,17 @@ pushing an image, and deploying are separate human decisions outside every
 workflow in this repository; see the operator plan below and
 [`LAUNCH.md`](LAUNCH.md).
 
+## Contribution checks
+
+- `make fmt-check` checks Go formatting. Use the Go version in `go.mod`.
+- `node --test scripts/contribution.test.mjs scripts/wiring.test.mjs` checks suite registration, declared runtime dependencies and literal hosted URLs in portable source. Reviewers still check behavior, including dynamically constructed URLs.
+- `make verify-server` compares two static builds byte for byte (the second uses a fresh build cache) on the same runner and toolchain. The CLI matrix separately checks repeat builds. Neither comparison proves reproducibility across machines.
+- The PR metadata workflow reads the event JSON on open, edit, reopen, synchronization and transition to ready. It checks the conventional title and one explained documentation choice. Reviewers verify that the explanation matches the diff. The merge policy must require the check for it to block merges.
+
+## Offline deployment tests
+
+`make check-scripts` requires Python 3 and runs the bandwidth, rollback and retention tests with synthetic data. CI and `make release` both run this target. A missing interpreter fails the gate. Register new deployment suites here with an explicit discovery command in the Makefile. Run `node --test scripts/wiring.test.mjs` to catch unregistered suites.
+
 ## Pipeline map (existing boundaries, preserved)
 
 - [`ci.yml`](../.github/workflows/ci.yml) — per push to `main` and per pull

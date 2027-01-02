@@ -26,7 +26,7 @@ SITE_WEB := $(DIST)/web
 PKG_DIR  := $(DIST)/packages
 SERVER   := $(DIST)/bin/mudcast-server
 
-.PHONY: help build vet test test-kit test-node docs-check test-browser test-site test-a11y test-staged-site hosted-privacy check-packages check-scripts web-check check \
+.PHONY: fmt-check verify-server help build vet test test-kit test-node docs-check test-browser test-site test-a11y test-staged-site hosted-privacy check-packages check-scripts web-check check \
         test-client web docs stage site server smoke release cli downloads verify-downloads \
         rehearse docker clean run-server run-demo
 
@@ -37,6 +37,10 @@ help: ## List targets
 build: ## go build hub and SDK
 	$(GO) build ./...
 	cd sdk/go && $(GO) build ./...
+
+fmt-check: ## Check Go formatting across the hub, SDK and examples
+	@files=$$(gofmt -l cmd internal sdk/go examples skills) || exit 1; \
+	if [ -n "$$files" ]; then echo "Run gofmt -w on these files:"; echo "$$files"; exit 1; fi
 
 vet: ## go vet hub and SDK
 	$(GO) vet ./...
@@ -56,7 +60,7 @@ docs-check: ## offline docs tests (links, anchors, guide claims; no network)
 test-node: test-client docs-check ## node --test for packages, docs, integrations and staging scripts
 	$(NPM) --prefix apps/web test
 	$(NODE) --test examples/web-bridge/bridge.test.mjs examples/web-bridge/bridge.hub.test.mjs
-	$(NODE) --test packages/core/core.test.mjs packages/core/privacy.test.mjs packages/player/mudcast-player.test.mjs packages/player/privacy.test.mjs integrations/integrations.test.mjs tests/tintin/tintin.e2e.test.mjs docs/spec/fixtures/conformance.test.mjs docs/spec/fixtures/standalone-consumer.test.mjs scripts/stage-site.test.mjs scripts/pair-page.test.mjs scripts/release-candidate.test.mjs packages/cli/test/launcher.test.mjs scripts/build-cli.test.mjs scripts/stage-chrome.test.mjs scripts/clip-chrome.test.mjs scripts/stage-downloads.test.mjs scripts/smoke-downloads.test.mjs scripts/browser-gate.test.mjs scripts/packages-install.test.mjs scripts/wiring.test.mjs scripts/hosted-privacy-check.test.mjs
+	$(NODE) --test packages/core/core.test.mjs packages/core/privacy.test.mjs packages/player/mudcast-player.test.mjs packages/player/privacy.test.mjs integrations/integrations.test.mjs tests/tintin/tintin.e2e.test.mjs docs/spec/fixtures/conformance.test.mjs docs/spec/fixtures/standalone-consumer.test.mjs scripts/stage-site.test.mjs scripts/pair-page.test.mjs scripts/release-candidate.test.mjs packages/cli/test/launcher.test.mjs scripts/build-cli.test.mjs scripts/stage-chrome.test.mjs scripts/clip-chrome.test.mjs scripts/stage-downloads.test.mjs scripts/smoke-downloads.test.mjs scripts/browser-gate.test.mjs scripts/packages-install.test.mjs scripts/wiring.test.mjs scripts/contribution.test.mjs scripts/hosted-privacy-check.test.mjs
 	$(MAKE) test-browser
 
 test-browser: ## player browser suite via browser-gate (REQUIRE_BROWSER=1 forbids skips)
@@ -117,17 +121,14 @@ check-scripts: ## syntax-check build scripts
 	sh scripts/preflight-env.test.sh
 	bash -n integrations/mudlet/build.sh
 	bash scripts/release-rehearsal.test.sh
-	@if command -v python3 >/dev/null 2>&1; then \
-		python3 -I -B -m unittest discover -s deploy/rollback -p 'test_*.py'; \
-	else echo "rollback-guard tests: SKIPPED, python3 is not present" >&2; fi
-	@if command -v python3 >/dev/null 2>&1; then \
-		python3 -I -B -m unittest discover -s deploy/retention -p 'test_*.py'; \
-	else echo "ops-retention tests: SKIPPED, python3 is not present" >&2; fi
+	$(PYTHON) -I -B -m unittest discover -s deploy/bandwidth -p 'test_*.py'
+	$(PYTHON) -I -B -m unittest discover -s deploy/rollback -p 'test_*.py'
+	$(PYTHON) -I -B -m unittest discover -s deploy/retention -p 'test_*.py'
 
 web-check: apps/web/node_modules/.package-lock.json ## svelte-check the Svelte app
 	cd apps/web && $(NPM) run check
 
-check: vet test test-kit docs-check test-node check-packages check-scripts web-check ## All non-packaging gates
+check: fmt-check vet test test-kit docs-check test-node check-packages check-scripts web-check ## All non-packaging gates
 
 apps/web/node_modules/.package-lock.json: apps/web/package-lock.json apps/web/package.json
 	cd apps/web && $(NPM) ci --no-audit --no-fund
@@ -154,13 +155,18 @@ server: ## Static hub binary at dist/bin/mudcast-server
 	mkdir -p $(dir $(SERVER))
 	CGO_ENABLED=0 $(GO) build -buildvcs=false -trimpath -ldflags="-s -w" -o $(SERVER) ./cmd/mudcast-server
 
+verify-server: server ## Repeat the static build and compare the binaries
+	@set -eu; tmp=$$(mktemp -d); trap 'rm -rf "$$tmp"' EXIT; \
+	GOCACHE="$$tmp/cache" $(MAKE) server SERVER="$$tmp/mudcast-server"; \
+	cmp "$(SERVER)" "$$tmp/mudcast-server"
+
 smoke: server site ## Boot the hub with production flags and probe routes
 	$(NODE) scripts/smoke.mjs --bin $(SERVER) --web $(SITE_WEB) --packages $(PKG_DIR) $(SMOKE_FLAGS)
 
 # smoke comes last: `site` wipes staged downloads, and make runs it only once per invocation.
 release: REQUIRE_INTEGRATED = 1
 release: SMOKE_FLAGS = --require-downloads
-release: check site hosted-privacy test-a11y server cli downloads verify-downloads smoke test-staged-site ## Every gate, then the site, downloads and binary
+release: check site hosted-privacy test-a11y server verify-server cli downloads verify-downloads smoke test-staged-site ## Every gate, then the site, downloads and binary
 
 # ---- Player downloads (no publish) ---------------------------------------------------------
 cli: ## Build native binaries and npm tarballs into dist/cli (scripts/build-cli.*)

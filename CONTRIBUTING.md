@@ -155,6 +155,7 @@ Wire-format and semantic changes to `MCSP`, `.mcast`, `GMCP MUDcast 1`, or `/.we
 1. Read [`AGENTS.md`](AGENTS.md) for the core architectural invariants (especially `t_pub` delay consistency, panic purge/masking, and accessibility).
 2. Run the full verification suite. `make check` runs the Go and Node tests, syntax checks and the Svelte check. The core Go and Node gates are:
    ```bash
+   make fmt-check
    go build ./...
    go vet ./...
    go test -race -count=1 ./...
@@ -162,12 +163,14 @@ Wire-format and semantic changes to `MCSP`, `.mcast`, `GMCP MUDcast 1`, or `/.we
    node --test packages/core/core.test.mjs
    node --check packages/player/mudcast-player.js
    node --test docs/docs.test.mjs   # documentation checks
+   make check-scripts   # includes offline deployment tests (Python 3)
    make docs-check   # offline documentation checks (links, anchors, guide claims)
    ```
    If your change touches `apps/web` or `apps/docs`, run the matching `npm run check` / `npm run build` above on a clean checkout.
 
    Documentation is part of the gate: `make docs-check` must pass. If your change alters behaviour a reader can observe, update the document that owns it (see the path-to-document mapping in [AGENTS.md](AGENTS.md#which-document-a-change-touches)). If it genuinely does not, tick "No doc impact because: …" in the pull request template with a one-line reason instead of editing docs.
-3. Use clear commit messages (`feat:`, `fix:`, `docs:`, `test:`, `refactor:`, `chore:`).
+3. Give the PR a conventional title such as `fix(player): preserve line breaks`. Check one documentation box in the template and replace the blank with the updated paths or a reason. Editing the title or body reruns the metadata check. Dependabot and Renovate bot PRs are exempt from that check.
+4. Use clear commit messages (`feat:`, `fix:`, `docs:`, `test:`, `refactor:`, `chore:`).
 
 ## Reporting Bugs
 

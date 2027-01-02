@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const read = (p) => readFileSync(join(root, p), "utf8");
 // Host operations tooling with its own runbooks; not part of the release gates.
-const OUTSIDE = ["ops/", "deploy/"];
+const OUTSIDE = ["ops/"];
 const IGNORED = new Set(["node_modules", "dist", ".git", ".astro", ".skill-scratch", ".glassharbor-scratch"]);
 
 function walk(dir, out = []) {
@@ -34,8 +34,15 @@ const packageTests = ["apps/web", "packages/client"].flatMap((dir) =>
   JSON.parse(read(`${dir}/package.json`)).scripts.test.split(/\s+/)
     .filter((w) => /\.test\.mjs$/.test(w)).map((w) => join(dir, w).replaceAll("\\", "/")));
 
+// unittest discovers test_*.py in the named suite directory. A sibling
+// directory (or a new nested suite) still needs its own registration.
+const discovered = new Set([...commands.matchAll(
+  /^\t\$\(PYTHON\) -I -B -m unittest discover -s (deploy\/[\w/-]+) -p 'test_\*\.py'$/gm,
+)].map((m) => m[1]));
+
 test("every JS and Python test file is run by make or CI", () => {
   const unrun = files.filter((f) => /\.test\.(mjs|sh)$|(^|\/)test_\w+\.py$/.test(f))
+    .filter((f) => !(basename(f).startsWith("test_") && f.endsWith(".py") && discovered.has(dirname(f))))
     // release-rehearsal.test.sh is invoked by name from check-scripts.
     .filter((f) => !commands.includes(f) && !commands.includes(`bash ${f}`) && !packageTests.includes(f));
   assert.deepEqual(unrun, []);
@@ -69,4 +76,15 @@ test("release reaches the integration kit and CI runs it", () => {
   assert.match(makefile, /^check: .*\btest-kit\b/m);
   assert.match(makefile, /^release: check\b/m);
   assert.match(read(".github/workflows/ci.yml"), /run: make test-kit$/m);
+});
+
+test("contribution checks stay connected to CI and release", () => {
+  const ci = read(".github/workflows/ci.yml");
+  for (const [parent, target] of [["check", "fmt-check"], ["check", "check-scripts"], ["release", "verify-server"]]) {
+    assert.match(makefile, new RegExp("^" + parent + ": .*?\\b" + target + "\\b", "m"));
+    assert.match(ci, new RegExp("^ +(?:- )?run: make .*?\\b" + target + "\\b", "m"));
+  }
+  const policy = read(".github/workflows/pr-policy.yml");
+  assert.match(policy, /^ +types: .+\bedited\b/m);
+  assert.match(policy, /^ +- run: node scripts\/pr-policy\.mjs$/m);
 });

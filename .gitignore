@@ -20,3 +20,4 @@ data/
 
 # Local Vite dependency cache
 .vite/
+__pycache__/
