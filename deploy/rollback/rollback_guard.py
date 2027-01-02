@@ -311,7 +311,7 @@ def running_servers(data_dir, proc_root="/proc"):
                 found.append(int(entry))
         except (OSError, IOError):
             continue
-    return found
+    return sorted(found)
 
 
 def require_stopped(data_dir, args):

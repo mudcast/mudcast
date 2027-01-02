@@ -31,6 +31,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 TOOL = os.path.join(HERE, "rollback_guard.py")
@@ -504,6 +505,13 @@ class RollbackGuardTest(unittest.TestCase):
                          {k: v for k, v in before.items() if not k.startswith("rollback-guard")})
         code, out = run("plan", "--data-dir", self.d.path)
         self.assertEqual(code, EXIT_OK, out)
+
+    def test_running_servers_sorts_pids_numerically(self):
+        proc = FakeProc(self.tmp)
+        for pid in (10, 4, 1):
+            proc.add(pid, ["mudcast-server", "-data-dir", self.d.path], cwd="/")
+        with mock.patch.object(rollback_guard.os, "listdir", return_value=["10", "4", "1"]):
+            self.assertEqual(rollback_guard.running_servers(self.d.path, proc.root), [1, 4, 10])
 
     def test_apply_refuses_a_running_hub(self):
         typical(self.d)
