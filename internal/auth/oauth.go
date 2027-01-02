@@ -716,18 +716,18 @@ func (m *Manager) verifyJSON(token string, dst any) error {
 	encoded := token[:dot]
 	sigPart := token[dot+1:]
 
-	gotSig, err := base64.RawURLEncoding.DecodeString(sigPart)
-	if err != nil {
-		return errors.New("auth: invalid signature encoding")
+	gotSig, err := base64.RawURLEncoding.Strict().DecodeString(sigPart)
+	if err != nil || base64.RawURLEncoding.EncodeToString(gotSig) != sigPart {
+		return errors.New("auth: non-canonical signature encoding")
 	}
 	wantSig := m.computeMAC(encoded)
 	if !hmac.Equal(gotSig, wantSig) {
 		return errors.New("auth: signature mismatch")
 	}
 
-	raw, err := base64.RawURLEncoding.DecodeString(encoded)
-	if err != nil {
-		return errors.New("auth: invalid payload encoding")
+	raw, err := base64.RawURLEncoding.Strict().DecodeString(encoded)
+	if err != nil || base64.RawURLEncoding.EncodeToString(raw) != encoded {
+		return errors.New("auth: non-canonical payload encoding")
 	}
 	return json.Unmarshal(raw, dst)
 }
