@@ -1,7 +1,7 @@
 <script lang="ts">
   import { tick } from "svelte";
   import type { AuthMeResponse, NavView, ThemeChoice } from "../types";
-  import { providerLabel, safeHttpUrl } from "../utils";
+  import { mudInitials, providerLabel } from "../utils";
   import BroadcastMenu from "./BroadcastMenu.svelte";
   import { BRAND_SVG, PRIMARY_NAV } from "../../../../shared/chrome.mjs";
 
@@ -42,7 +42,12 @@
       : []
   );
 
-  const safeAvatar = $derived(safeHttpUrl(auth.user?.avatar_url));
+  // Public handle only: no provider profile image is ever loaded, and the
+  // provider display name is never shown in place of the handle. The local
+  // initials avatar is decorative (aria-hidden); the handle text beside it
+  // carries the accessible name.
+  const displayHandle = $derived(auth.user?.handle?.trim() || "Signed in");
+  const avatarInitials = $derived(mudInitials(displayHandle));
 
   function buildReturnTo(): string {
     if (typeof window === "undefined") return "/";
@@ -146,11 +151,9 @@
       {#if auth.authenticated && auth.user}
         <div class="account">
           <span class="user-pill">
-            {#if safeAvatar}
-              <img class="user-avatar" src={safeAvatar} alt="" width="20" height="20" />
-            {/if}
+            <span class="user-avatar" aria-hidden="true">{avatarInitials}</span>
             <span class="user-handle">
-              {auth.user.handle || auth.user.display_name || "Signed in"}
+              {displayHandle}
             </span>
           </span>
           <button type="button" class="btn btn-sm" aria-disabled={signingOut} onclick={handleSignOut}>
@@ -376,10 +379,27 @@
   }
 
   .user-avatar {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: 0 0 auto;
     width: 20px;
     height: 20px;
     border-radius: 50%;
-    object-fit: cover;
+    border: 1px solid var(--border-strong);
+    background: var(--surface-elevated);
+    color: var(--ink);
+    font-size: 0.6rem;
+    font-weight: 700;
+    line-height: 1;
+  }
+
+  @media (forced-colors: active) {
+    .user-avatar {
+      border-color: CanvasText;
+      background: Canvas;
+      color: CanvasText;
+    }
   }
 
   .signin-popover {

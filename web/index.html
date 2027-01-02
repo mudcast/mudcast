@@ -297,11 +297,28 @@
     }
 
     .auth-avatar {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
       width: 18px;
       height: 18px;
       border-radius: 50%;
-      object-fit: cover;
       border: 1px solid var(--border-strong);
+      background: var(--surface-alt);
+      color: var(--ink);
+      font-family: var(--font-mono);
+      font-size: 0.55rem;
+      font-weight: 700;
+      line-height: 1;
+    }
+
+    @media (forced-colors: active) {
+      .auth-avatar {
+        border-color: CanvasText;
+        background: Canvas;
+        color: CanvasText;
+      }
     }
 
     .signin-popover {
@@ -1097,6 +1114,13 @@
       return `${window.location.pathname}${window.location.search}`;
     }
 
+    function initialsForHandle(handle) {
+      const parts = String(handle || "").trim().split(/\s+/).filter(Boolean);
+      if (!parts.length) return "?";
+      if (parts.length >= 2) return (parts[0][0] + parts[1][0]).toUpperCase();
+      return parts[0].slice(0, 2).toUpperCase();
+    }
+
     function renderAuthControls(data) {
       const capturedFocus = captureKeyedFocus(authControls);
       authControls.textContent = "";
@@ -1108,17 +1132,20 @@
         const pill = document.createElement("span");
         pill.className = "auth-user-pill";
 
-        const safeAvatar = safeHttpUrl(data.user.avatar_url);
-        if (safeAvatar) {
-          const img = document.createElement("img");
-          img.className = "auth-avatar";
-          img.src = safeAvatar;
-          img.alt = "";
-          pill.appendChild(img);
-        }
+        // Public handle only: no provider profile image is loaded, and the
+        // provider display name is never shown in place of the handle. The
+        // local initials avatar is decorative; the handle text carries the name.
+        const displayHandle = typeof data.user.handle === "string" && data.user.handle.trim()
+          ? data.user.handle.trim()
+          : "Signed in";
+        const avatar = document.createElement("span");
+        avatar.className = "auth-avatar";
+        avatar.setAttribute("aria-hidden", "true");
+        avatar.textContent = initialsForHandle(displayHandle);
+        pill.appendChild(avatar);
 
         const handle = document.createElement("span");
-        handle.textContent = data.user.handle || data.user.display_name || "Signed in";
+        handle.textContent = displayHandle;
         pill.appendChild(handle);
         authControls.appendChild(pill);
 
@@ -1217,7 +1244,17 @@
         }
         const data = await resp.json();
         authFetchFailed = false;
-        renderAuthControls(data);
+        // Keep only the public handle: provider profile fields are dropped
+        // here so they are never retained or rendered by this page.
+        const rawHandle = data?.user?.handle;
+        renderAuthControls({
+          authenticated: Boolean(data?.authenticated && data?.user),
+          providers: Array.isArray(data?.providers) ? data.providers : [],
+          dev_fallback: Boolean(data?.dev_fallback),
+          user: data?.authenticated && data?.user
+            ? { handle: typeof rawHandle === "string" ? rawHandle : undefined }
+            : null,
+        });
       } catch (err) {
         renderAuthControls({ authenticated: false, providers: [], dev_fallback: true });
         if (!authFetchFailed) {

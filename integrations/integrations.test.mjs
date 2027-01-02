@@ -50,6 +50,16 @@ local function said(text)
   for _, s in ipairs(OUT) do if s:find(text, 1, true) then return true end end
   return false
 end
+-- Position of text in the combined output (0 when absent), to check order.
+local function indexOf(text)
+  local offset = 0
+  for _, s in ipairs(OUT) do
+    local at = s:find(text, 1, true)
+    if at then return offset + at end
+    offset = offset + #s
+  end
+  return 0
+end
 local function last() return POSTS[#POSTS] end
 local function done(tbl, url) mudcast._onHttpDone("e", url or last().url, yajl.to_string(tbl)) end
 local function ack(post, accepted)
@@ -86,6 +96,11 @@ const scenarios = {
     mudcast.command("live")
     assert(#POSTS == 0, "posted before consent")
     assert(said("REVIEW") and not said("SECRET"))
+    -- The preview says the stream is listed by default, not merely reachable by
+    -- link, and names the unlisted choice as a choice made in the browser.
+    assert(said("Listing: PUBLIC by default. Anyone can watch, and the stream is listed on the hub's live channels and public stream list while live."))
+    assert(said("When you approve in the browser you can choose Unlisted instead: only people with the link can watch, and nothing is listed."))
+    assert(indexOf("Listing: PUBLIC by default") < indexOf("choose Unlisted instead"))
     mudcast.command("confirm")
     assert(last().body.character == "")
     done({ device_code = "d", user_code = "U", interval = 2, expires_in = 300 })

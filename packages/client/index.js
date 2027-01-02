@@ -24,6 +24,18 @@ function secureURL(raw) {
   return url;
 }
 
+// A kept exit batch is the single 'x' frame stop() mints (it may also
+// carry hello when stop() ran before the first ack). Ordinary batches
+// never consist of one lone exit frame.
+function isExitBatch(batch) {
+  try {
+    const frames = JSON.parse(batch.body)?.frames;
+    return Array.isArray(frames) && frames.length === 1 && frames[0]?.code === 'x';
+  } catch {
+    return false;
+  }
+}
+
 function requireConsent(options) {
   if (options?.consent !== true) {
     throw new Error('explicit consent is required: pass { consent: true } from a deliberate user action');
@@ -102,11 +114,18 @@ export class MUDcastBroadcaster {
     this.#pairing = true;
     let grant;
     try {
+      // Disclose what hello will request; explicit 0 is sent as 0, never omitted.
+      // These are client-reported requests, not enforced delays: hub and game
+      // minimums still apply, and status().effectiveDelaySec reports the hub ack.
       grant = await this.#request('/v1/device/code', {
         mud: this.#meta.mud,
         character: this.#meta.character,
         title: this.#meta.title,
         broadcaster_type: this.#meta.broadcaster_type,
+        delay_sec: this.#meta.delay_sec,
+        privacy_mode: this.#meta.capabilities.privacy_mode,
+        allow_clips: this.#meta.retention.allow_clips,
+        allow_vod: this.#meta.retention.allow_vod,
       }, this.#pairAbort.signal);
       if (!grant.device_code || !grant.user_code) throw new HubError('invalid device code response');
       secureURL(grant.verification_uri);
@@ -356,9 +375,13 @@ export class MUDcastBroadcaster {
     this.#state = 'stopping';
     this.#stopPromise = (async () => {
       try {
+        // On a retry the kept #inflight batch may already be the exit
+        // batch from the failed attempt. It is resent by the drain
+        // below; minting a second exit frame after it lands would end
+        // the stream twice, so only mint when no exit batch was kept.
+        const keptExit = this.#inflight ? isExitBatch(this.#inflight) : false;
         await this.#drain(false);
-        // Kept in #inflight on failure so a retry resends the same exit batch.
-        if (this.#panic === 'none') {
+        if (this.#panic === 'none' && !keptExit) {
           this.#inflight = this.#batch([this.#frame('x', { reason: 'stopped' })]);
           await this.#drain(false);
         }

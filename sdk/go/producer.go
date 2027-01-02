@@ -345,7 +345,20 @@ func (p *Producer) Welcome() WelcomeMessage {
 	return p.welcome
 }
 
-// EmitOutput sends an ANSI/UTF-8 terminal output frame, normalizing source encoding if needed.
+// EmitOutput sends an "o" terminal output frame whose data is UTF-8 JSON text
+// (RFC 8259). raw must be in the original source encoding declared by
+// Term.SourceEncoding: "latin1"/"iso-8859-1", "cp1252"/"windows-1252", or
+// UTF-8 when "utf-8", empty, or unrecognized. EmitOutput converts raw once
+// with NormalizeUTF8 and leaves Term.SourceEncoding unchanged, so hello and
+// stream metadata keep e.g. "source_encoding": "latin1" while frame data is UTF-8.
+//
+// Callers must pass raw source bytes, not text already converted to UTF-8,
+// unless Term.SourceEncoding is "utf-8" (or empty): passing UTF-8 bytes with
+// a latin1/cp1252 SourceEncoding double-encodes them (mojibake such as "Ã©").
+// NormalizeUTF8 is stateless, so when feeding arbitrary byte chunks of a
+// multi-byte UTF-8 stream, callers must carry incomplete trailing runes
+// (e.g. via utf8.FullRune) into the next chunk; partial sequences passed to
+// EmitOutput on their own are replaced with U+FFFD.
 func (p *Producer) EmitOutput(ctx context.Context, raw []byte, pane string) error {
 	text := NormalizeUTF8(raw, p.meta.Term.SourceEncoding)
 	return p.emit(ctx, CodeOutput, text, pane)

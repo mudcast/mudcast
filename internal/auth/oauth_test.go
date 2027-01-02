@@ -62,8 +62,8 @@ func TestOAuthFlow_AllProviders(t *testing.T) {
 			userInfoJSON:    `{"sub":"google-123","name":"Zach Dev","email":"zach@example.com","picture":"https://example.com/z.png"}`,
 			wantSubject:     "google-123",
 			wantHandle:      (&Manager{secret: testSecret()}).googleHandle("google-123"), // not from name or email
-			wantDisplayName: "Zach Dev",
-			wantAvatarURL:   "https://example.com/z.png",
+			wantDisplayName: "",
+			wantAvatarURL:   "",
 		},
 		{
 			name:            "Discord",
@@ -71,8 +71,8 @@ func TestOAuthFlow_AllProviders(t *testing.T) {
 			userInfoJSON:    `{"id":"99887766","username":"arcanis","global_name":"Arcanis the Wise","avatar":"abc123"}`,
 			wantSubject:     "99887766",
 			wantHandle:      "arcanis",
-			wantDisplayName: "Arcanis the Wise",
-			wantAvatarURL:   "https://cdn.discordapp.com/avatars/99887766/abc123.png",
+			wantDisplayName: "",
+			wantAvatarURL:   "",
 		},
 		{
 			name:            "GitHub",
@@ -80,8 +80,8 @@ func TestOAuthFlow_AllProviders(t *testing.T) {
 			userInfoJSON:    `{"id":424242,"login":"darkpawns-dev","name":"Dark Pawns Dev","avatar_url":"https://avatars.githubusercontent.com/u/424242"}`,
 			wantSubject:     "424242",
 			wantHandle:      "darkpawns-dev",
-			wantDisplayName: "Dark Pawns Dev",
-			wantAvatarURL:   "https://avatars.githubusercontent.com/u/424242",
+			wantDisplayName: "",
+			wantAvatarURL:   "",
 		},
 	}
 

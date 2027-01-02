@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import {
   DEMO_DURATION_MS, DEMO_HUB_URL, HOLD_FROM_MS, HOLD_UNTIL_MS, REPLY_MS,
-  demoFrames, demoInit, demoSocket, isDemoPath, playDemo,
+  demoFrames, demoInit, demoSocket, isDemoPath, isDemoQuery, isDemoRoute, playDemo,
 } from "./demo.ts";
 import { formatCapabilities, parseMcast, stripAnsi } from "../../../../packages/core/index.js";
 
@@ -136,6 +136,31 @@ describe("demo route", () => {
   it("matches only /demo", () => {
     for (const path of ["/demo", "/demo/"]) assert.ok(isDemoPath(path));
     for (const path of ["/", "/demos", "/demo/x", "/docs/demo"]) assert.ok(!isDemoPath(path));
+  });
+
+  it("keeps both demo URLs working when a link gains campaign parameters", () => {
+    // Canonical /demo: any query, the path alone decides.
+    for (const [path, search] of [
+      ["/demo", ""], ["/demo/", ""], ["/demo", "?utm_source=discord"],
+      ["/demo", "?stream=synth"], ["/demo", "?fbclid=1&utm_source=x&demo=0"],
+    ]) assert.ok(isDemoRoute(path, search), `${path}${search}`);
+    // Legacy /?demo=1: the flag may sit anywhere among other parameters.
+    for (const [path, search] of [
+      ["/", "?demo=1"], ["/", "?demo=1&utm_source=discord"],
+      ["/", "?fbclid=1&demo=1"], ["/", "?utm_source=x&demo=1&fbclid=y"],
+      ["/", "demo=1"],
+    ]) assert.ok(isDemoRoute(path, search), `${path}${search}`);
+  });
+
+  it("opens nothing else as the demo", () => {
+    for (const [path, search] of [
+      ["/", ""], ["/", "?utm_source=discord"], ["/", "?stream=synth"],
+      ["/", "?demo=0"], ["/", "?demo="], ["/", "?demo=true"], ["/", "?demo=01"],
+      ["/", "?Demo=1"], ["/", "?demo=0&demo=1"],
+      ["/demo/x", "?demo=1"], ["/demos", "?demo=1"], ["/docs/demo", ""],
+    ]) assert.ok(!isDemoRoute(path, search), `${path}${search}`);
+    assert.ok(isDemoQuery("?demo=1&utm_source=x"));
+    assert.ok(!isDemoQuery("?demo=1".replace("1", "0")));
   });
 
   it("makes no requests of its own and loads no app that does", () => {

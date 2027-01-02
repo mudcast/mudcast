@@ -65,9 +65,13 @@ const status = document.querySelector("#status");
 
 // textContent, never innerHTML: stream text is untrusted.
 const render = () => { log.textContent = stripAnsi(client.lines.join("")); };
-client.addEventListener("init", render);
+// `init` sets client.state (live, ended, ...) but emits no status event, and
+// an exit frame emits `ended` only, so sync the status line on those too.
+const syncStatus = () => { status.textContent = client.state; };
+client.addEventListener("init", () => { render(); syncStatus(); });
 client.addEventListener("output", render);
-client.addEventListener("status", () => { status.textContent = client.state; });
+client.addEventListener("status", syncStatus);
+client.addEventListener("ended", syncStatus);
 client.addEventListener("error", (event) => { status.textContent = event.detail.message; });
 client.connect();
 ```
@@ -131,10 +135,11 @@ Try the full loop in this order:
 
 The sample sends one batch and no exit frame. A real producer also needs increasing `seq`. It needs identical-body retries with the same `batch_id`. It needs panic confirmation and a clean stop. The packaged SDK handles those parts for you. See the [protocol reference](/docs/reference/protocol/).
 
-To check this page without a hub, run `node --test docs/docs.test.mjs` from the repository root. The test imports the producer sketch with a fake `fetch`. It also checks the viewer imports against `@mudcast/core`.
+To check this page without a hub, run `node --test docs/docs.test.mjs` from the repository root. The test imports the producer sketch with a fake `fetch`. It also checks the viewer imports against `@mudcast/core`. Run `node --test apps/docs/regressions.test.mjs` to run the printed viewer against `@mudcast/core` with a fake socket, including the late-join status line.
 
 ## Next steps for a bridge or TUI
 
+- Building a server-side JavaScript bridge that your own browser page controls (browser → your bridge → hub → viewer), with pairing approval, synthetic text, panic, and stop? Read [Build a Web Bridge (JavaScript)](/docs/guides/web-bridge/). It uses the packaged SDK below from a local checkout and embeds a tested, zero-dependency example.
 - Read the [protocol reference](/docs/reference/protocol/). It links the normative spec and the golden fixtures.
 - Use the packaged SDK route above for JavaScript and TypeScript work.
 - For a Go bridge, read the [Native Server SDK guide](/docs/guides/native-server/). The `sdk/go` directory in the repository holds the Go SDK.

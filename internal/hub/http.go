@@ -1,6 +1,7 @@
 package hub
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -10,9 +11,11 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/coder/websocket"
@@ -36,6 +39,7 @@ func (h *Hub) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/ingest/stats", h.handleIngestStats)
 	mux.HandleFunc("GET /v1/watch/{id}", h.handleWatchWS)
 	mux.HandleFunc("GET /v1/streams", h.handleStreams)
+	mux.HandleFunc("GET /v1/streams/{id}", h.handleStreamByID)
 	mux.HandleFunc("GET /v1/streams/{id}/clip.mcast", h.handleClipMcast)
 	mux.HandleFunc("POST /v1/streams/{id}/clips", h.handleCreateClip)
 	mux.HandleFunc("GET /v1/muds", h.handleListMUDs)
@@ -54,6 +58,8 @@ func (h *Hub) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/device/approve", h.handleDeviceApprove)
 	mux.HandleFunc("POST /v1/device/revoke", h.handleDeviceRevoke)
 	mux.HandleFunc("GET /pair", h.handlePairPage)
+	mux.HandleFunc("GET /demo", h.handleDemoPage)
+	mux.HandleFunc("GET /demo/{$}", redirectDemoSlash)
 	mux.HandleFunc("GET /auth/me", h.handleAuthMe)
 	mux.HandleFunc("GET /auth/{provider}/login", h.handleAuthLogin)
 	mux.HandleFunc("GET /auth/{provider}/callback", h.handleAuthCallback)
@@ -63,6 +69,10 @@ func (h *Hub) Handler() http.Handler {
 		mux.Handle("/packages/", http.StripPrefix("/packages/", http.FileServer(http.Dir(h.packagesDir))))
 	}
 	if h.webDir != "" {
+		// Exact root only, so /?demo=1 can be kept off a real stream on a
+		// source-only web dir (see handleRootPage); everything else still
+		// falls through to the file server.
+		mux.HandleFunc("GET /{$}", h.handleRootPage)
 		mux.Handle("/", http.FileServer(http.Dir(h.webDir)))
 	}
 
@@ -97,6 +107,9 @@ func isPublicCORSRequest(r *http.Request) bool {
 		return true
 	case strings.HasPrefix(p, "/v1/streams/") && strings.HasSuffix(p, "/clip.mcast"):
 		return true
+	case strings.HasPrefix(p, "/v1/streams/") && isStreamIDPath(strings.TrimPrefix(p, "/v1/streams/")):
+		// The by-id summary is a consumer read, like the list and the clip export.
+		return true
 	case strings.HasPrefix(p, "/v1/watch/"):
 		return true
 	case strings.HasPrefix(p, "/packages/"):
@@ -104,6 +117,12 @@ func isPublicCORSRequest(r *http.Request) bool {
 	default:
 		return false
 	}
+}
+
+// isStreamIDPath reports whether rest is a lone stream id path segment (the
+// /v1/streams/{id} summary), not a sub-resource such as the clip export.
+func isStreamIDPath(rest string) bool {
+	return rest != "" && !strings.Contains(rest, "/")
 }
 
 func isSameOriginOrEmpty(r *http.Request) bool {
@@ -317,10 +336,57 @@ func bucketTokens(b *ipRateBucket, burst, refillPer float64, now time.Time) floa
 	return tokens
 }
 
+// ipRateIdleTTL is the idle lifetime after which an unreferenced per-client
+// rate bucket is evicted from either limiter map. Every configured rate
+// bucket refills to its full burst in a few seconds, far less than 15
+// minutes, so dropping a bucket idle for 15 minutes never restores tokens
+// beyond what an untouched bucket would already hold (limits never relax).
+const (
+	ipRateIdleTTL     = 15 * time.Minute
+	rateSweepInterval = time.Minute
+)
+
+// SweepIdleRateBuckets immediately evicts buckets in both the device/pairing
+// limiter map and the OAuth auth limiter map that have been idle for at least
+// ipRateIdleTTL, and returns the number removed. It runs synchronously with
+// bounded map scans under each map's own mutex and spawns no goroutines.
+func (h *Hub) SweepIdleRateBuckets(now time.Time) int {
+	now = now.UTC()
+	removed := 0
+	sweep := func(mu *sync.Mutex, m map[string]*ipRateBucket) {
+		mu.Lock()
+		for k, b := range m {
+			if b == nil || now.Sub(b.lastSeen) >= ipRateIdleTTL {
+				delete(m, k)
+				removed++
+			}
+		}
+		mu.Unlock()
+	}
+	sweep(&h.rateMu, h.rateBuckets)
+	sweep(&h.authRateMu, h.authRateBuckets)
+	return removed
+}
+
+// maybeSweepIdleRateBuckets runs an idle-bucket sweep at most once per
+// rateSweepInterval. It is driven by Flush (which the server ticks every
+// 100ms even during quiet periods with no traffic) and by rate-limit checks,
+// so idle IP state ages out without needing new background goroutines.
+func (h *Hub) maybeSweepIdleRateBuckets(now time.Time) {
+	last := h.lastRateSweep.Load()
+	if last != 0 && now.Sub(time.Unix(0, last)) < rateSweepInterval {
+		return
+	}
+	if h.lastRateSweep.CompareAndSwap(last, now.UnixNano()) {
+		h.SweepIdleRateBuckets(now)
+	}
+}
+
 // peekRateRetryAfter computes the wait for a class without consuming a token.
 func (h *Hub) peekRateRetryAfter(r *http.Request, class string, burst, refillPer float64) time.Duration {
 	key := h.rateKey(r, class)
 	now := h.nowFn().UTC()
+	h.maybeSweepIdleRateBuckets(now)
 	h.rateMu.Lock()
 	defer h.rateMu.Unlock()
 	b, ok := h.rateBuckets[key]
@@ -336,26 +402,38 @@ func (h *Hub) peekRateRetryAfter(r *http.Request, class string, burst, refillPer
 // allowRateRetry takes one token from the caller's bucket for class and,
 // on refusal, reports how long to wait for the next token.
 func (h *Hub) allowRateRetry(r *http.Request, class string, burst, refillPer float64) (bool, time.Duration) {
-	host := h.rateKey(r, class)
 	now := h.nowFn().UTC()
+	h.maybeSweepIdleRateBuckets(now)
+	return takeRateBucket(&h.rateMu, h.rateBuckets, 16384, h.rateKey(r, class), burst, refillPer, now)
+}
 
-	h.rateMu.Lock()
-	defer h.rateMu.Unlock()
-	const maxBuckets = 16384
-	if len(h.rateBuckets) >= maxBuckets {
-		for k, b := range h.rateBuckets {
-			if now.Sub(b.lastSeen) > 5*time.Minute {
-				delete(h.rateBuckets, k)
+// allowAuthRateRetry draws from a separate bounded bucket map for OAuth
+// login/callback/logout classes so auth traffic can never exhaust or starve
+// device-pairing buckets (and vice versa). Keys come from rateKey, which uses
+// edge-normalised RemoteAddr (never X-Forwarded-For) and IPv6 /64 grouping.
+func (h *Hub) allowAuthRateRetry(r *http.Request, class string, burst, refillPer float64) (bool, time.Duration) {
+	now := h.nowFn().UTC()
+	h.maybeSweepIdleRateBuckets(now)
+	return takeRateBucket(&h.authRateMu, h.authRateBuckets, 8192, h.rateKey(r, class), burst, refillPer, now)
+}
+
+func takeRateBucket(mu *sync.Mutex, buckets map[string]*ipRateBucket, maxBuckets int, key string, burst, refillPer float64, now time.Time) (bool, time.Duration) {
+	mu.Lock()
+	defer mu.Unlock()
+	if len(buckets) >= maxBuckets {
+		for k, b := range buckets {
+			if b == nil || now.Sub(b.lastSeen) >= ipRateIdleTTL {
+				delete(buckets, k)
 			}
 		}
 	}
-	b, ok := h.rateBuckets[host]
+	b, ok := buckets[key]
 	if !ok {
-		if len(h.rateBuckets) >= maxBuckets {
+		if len(buckets) >= maxBuckets {
 			return false, rateRetryAfter(0, refillPer)
 		}
 		b = &ipRateBucket{tokens: burst, lastSeen: now}
-		h.rateBuckets[host] = b
+		buckets[key] = b
 	}
 	elapsed := now.Sub(b.lastSeen).Seconds()
 	if elapsed > 0 {
@@ -502,6 +580,9 @@ func (h *Hub) handleDeviceLookup(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	// The hub's configured floor is separate from the client's requested
+	// delay claim above (and from the ingest-enforced effective_delay_sec).
+	info.HubMinDelaySec = h.minDelaySec
 	writeJSON(w, http.StatusOK, info)
 }
 
@@ -521,13 +602,22 @@ func (h *Hub) handleDeviceApprove(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		UserCode    string `json:"user_code"`
 		Broadcaster string `json:"broadcaster"`
+		// Visibility is the broadcaster's choice on the pairing page: "public"
+		// (the default when absent) or "unlisted". Anything else is public.
+		Visibility string `json:"visibility"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeJSONError(w, http.StatusBadRequest, "bad_json", "invalid approve JSON body", false)
 		return
 	}
+	// Unlisted keeps a broadcast out of every listing, so it is only ever
+	// granted through an approval. Where sign-in is configured the session is
+	// required below whatever the choice; a hub without providers (local test
+	// use) has no account to bind the choice to and behaves as it does for public.
+	visibility := mudcast.NormalizeVisibility(req.Visibility)
 
 	broadcaster := req.Broadcaster
+	principal := ""
 	if h.auth != nil && len(h.auth.EnabledProviders()) > 0 {
 		user, ok := h.auth.VerifySession(r)
 		if !ok {
@@ -536,13 +626,24 @@ func (h *Hub) handleDeviceApprove(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		broadcaster = user.Handle
+		p, err := user.Principal()
+		if err != nil {
+			w.Header().Set("Cache-Control", "no-store")
+			writeJSONError(w, http.StatusBadRequest, "invalid_principal", "session principal is invalid", false)
+			return
+		}
+		principal = p
 	}
 
-	streamID, err := h.pairing.Approve(req.UserCode, broadcaster)
+	streamID, err := h.pairing.ApproveWithPrincipal(req.UserCode, broadcaster, principal, visibility)
 	if err != nil {
 		switch {
+		case errors.Is(err, ErrInvalidPrincipal):
+			writeJSONError(w, http.StatusBadRequest, "invalid_principal", "invalid account principal", false)
 		case errors.Is(err, ErrInvalidBroadcaster):
 			writeJSONError(w, http.StatusBadRequest, "invalid_broadcaster", err.Error(), false)
+		case errors.Is(err, ErrBlocked):
+			writeJSONError(w, http.StatusForbidden, "blocked", err.Error(), false)
 		case errors.Is(err, ErrPairingNotFound):
 			writeJSONError(w, http.StatusNotFound, "not_found", err.Error(), false)
 		case errors.Is(err, ErrPairingExpired):
@@ -559,9 +660,10 @@ func (h *Hub) handleDeviceApprove(w http.ResponseWriter, r *http.Request) {
 
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":        true,
-		"stream_id": streamID,
-		"watch_url": "/?stream=" + url.QueryEscape(streamID),
+		"ok":         true,
+		"stream_id":  streamID,
+		"watch_url":  "/?stream=" + url.QueryEscape(streamID),
+		"visibility": visibility,
 	})
 }
 
@@ -571,6 +673,101 @@ func (h *Hub) handlePairPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	http.ServeFile(w, r, filepath.Join(h.webDir, "pair.html"))
+}
+
+// appShellMarker is the mount point the built app requires (apps/web mounts
+// into #app in main.ts). Its presence is how the hub tells the staged app
+// shell from the source-only legacy viewer in web/, which has no #app.
+var appShellMarker = []byte(`id="app"`)
+
+// demoFallbackPage is served at both demo URLs when the web dir holds the
+// legacy viewer rather than the built app. It carries no script, loads no
+// player and makes no request, so it cannot connect to a real stream —
+// however the visitor arrived, campaign parameters included. The only way
+// onward is the deliberate link to the viewer at /.
+const demoFallbackPage = `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Synthetic demo not built — MUDcast</title>
+</head>
+<body>
+<main>
+<h1>The synthetic demo is not built on this hub</h1>
+<p>This hub is serving the source viewer, not the built site, so there is no
+synthetic demo to show at <code>/demo</code> — and no live stream was connected.</p>
+<p>Build the site to see the demo: run <code>make site</code> and serve
+<code>dist/web</code> (for example <code>mudcast-server -web-dir dist/web</code>).</p>
+<p><a href="/">Go to the live viewer</a></p>
+</main>
+</body>
+</html>
+`
+
+// webIndex reads webDir/index.html with its modification time.
+func (h *Hub) webIndex() (body []byte, modTime time.Time, ok bool) {
+	path := filepath.Join(h.webDir, "index.html")
+	info, err := os.Stat(path)
+	if err != nil || info.IsDir() {
+		return nil, time.Time{}, false
+	}
+	body, err = os.ReadFile(path)
+	if err != nil {
+		return nil, time.Time{}, false
+	}
+	return body, info.ModTime(), true
+}
+
+// serveDemoShell serves the built app shell, or the safe fallback when the
+// web dir is source-only. Shared by /demo and the legacy /?demo=1 alias.
+func (h *Hub) serveDemoShell(w http.ResponseWriter, r *http.Request) {
+	body, modTime, ok := h.webIndex()
+	if !ok {
+		http.NotFound(w, r)
+		return
+	}
+	if !bytes.Contains(body, appShellMarker) {
+		http.ServeContent(w, r, "demo.html", time.Time{}, bytes.NewReader([]byte(demoFallbackPage)))
+		return
+	}
+	http.ServeContent(w, r, "index.html", modTime, bytes.NewReader(body))
+}
+
+// handleDemoPage serves the app shell at /demo; the app picks the view from
+// the path. On a source-only web dir it serves the no-script fallback instead
+// of the legacy viewer, which would otherwise auto-join a live stream.
+func (h *Hub) handleDemoPage(w http.ResponseWriter, r *http.Request) {
+	if h.webDir == "" {
+		http.NotFound(w, r)
+		return
+	}
+	h.serveDemoShell(w, r)
+}
+
+// handleRootPage serves index.html at /. The legacy demo alias /?demo=1 (with
+// any other parameters) gets the same treatment as /demo; every other root
+// visit serves the configured index unchanged, staged app or legacy viewer.
+func (h *Hub) handleRootPage(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Query().Get("demo") == "1" {
+		h.serveDemoShell(w, r)
+		return
+	}
+	body, modTime, ok := h.webIndex()
+	if !ok {
+		http.NotFound(w, r)
+		return
+	}
+	http.ServeContent(w, r, "index.html", modTime, bytes.NewReader(body))
+}
+
+// redirectDemoSlash makes /demo the one address for the demo, keeping any query.
+func redirectDemoSlash(w http.ResponseWriter, r *http.Request) {
+	target := "/demo"
+	if r.URL.RawQuery != "" {
+		target += "?" + r.URL.RawQuery
+	}
+	http.Redirect(w, r, target, http.StatusPermanentRedirect)
 }
 
 func (h *Hub) handleIngestWS(w http.ResponseWriter, r *http.Request) {
@@ -608,7 +805,13 @@ func (h *Hub) handleIngestWS(w http.ResponseWriter, r *http.Request) {
 	}
 
 	hello := *helloEnv.Hello
+	// Identity and visibility come from the approved grant, never from the hello: a
+	// producer holding an unlisted token cannot name another stream or make its
+	// own listed.
+	visibility := mudcast.VisibilityPublic
+	principal := ""
 	if grant != nil {
+		principal = grant.Principal
 		hello.Meta.Broadcaster = grant.Broadcaster
 		hello.Meta.StreamID = grant.StreamID
 		if grant.MUD != "" {
@@ -617,11 +820,14 @@ func (h *Hub) handleIngestWS(w http.ResponseWriter, r *http.Request) {
 		if grant.Character != "" {
 			hello.Meta.Character = grant.Character
 		}
+		visibility = mudcast.NormalizeVisibility(grant.Visibility)
 	}
 
-	attRes, release, err := h.admitHello(ctx, r, &hello)
+	attRes, release, err := h.admitHello(ctx, r, &hello, principal)
 	if err != nil {
 		switch {
+		case errors.Is(err, ErrBlocked):
+			_ = writeWSError(ctx, conn, "blocked", err.Error(), false)
 		case errors.Is(err, errAttestRate):
 			_ = writeWSError(ctx, conn, "rate_limited", err.Error(), true)
 		case errors.Is(err, errPolicyChanged):
@@ -632,15 +838,18 @@ func (h *Hub) handleIngestWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	lease := &producerLease{token: token}
-	welcome, err := h.registerProducer(hello, grant != nil, attRes.verified, attRes.minDelaySec, lease)
+	lease := &producerLease{token: token, principal: principal}
+	welcome, err := h.registerProducer(hello, grant != nil, attRes.verified, attRes.minDelaySec, visibility, lease)
 	release()
 	if err != nil {
-		if errors.Is(err, ErrUnauthorized) {
+		switch {
+		case errors.Is(err, ErrBlocked):
+			_ = writeWSError(ctx, conn, "blocked", err.Error(), false)
+		case errors.Is(err, ErrUnauthorized):
 			_ = writeWSError(ctx, conn, "unauthorized", err.Error(), false)
-			return
+		default:
+			_ = writeWSError(ctx, conn, "invalid_hello", err.Error(), false)
 		}
-		_ = writeWSError(ctx, conn, "invalid_hello", err.Error(), false)
 		return
 	}
 	// Revocation or expiry may have happened while registering. The stream already holds this lease as its live
@@ -745,7 +954,9 @@ func (h *Hub) handleIngestBatch(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	principal := ""
 	if grant != nil {
+		principal = grant.Principal
 		req.StreamID = grant.StreamID
 		if req.Hello != nil {
 			req.Hello.Meta.Broadcaster = grant.Broadcaster
@@ -758,13 +969,20 @@ func (h *Hub) handleIngestBatch(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	// Visibility is the grant's (public without one), never the hello's.
+	visibility := mudcast.VisibilityPublic
+	if grant != nil {
+		visibility = mudcast.NormalizeVisibility(grant.Visibility)
+	}
 
 	var attRes attestResult
 	release := func() {}
 	if req.Hello != nil {
-		res, done, err := h.admitHello(r.Context(), r, req.Hello)
+		res, done, err := h.admitHello(r.Context(), r, req.Hello, principal)
 		if err != nil {
 			switch {
+			case errors.Is(err, ErrBlocked):
+				writeJSONError(w, http.StatusForbidden, "blocked", err.Error(), false)
 			case errors.Is(err, errAttestRate):
 				writeRateLimitedError(w, "rate_limited", err.Error(), h.peekRateRetryAfter(r, "attest", 10, 10.0/60.0))
 			case errors.Is(err, errPolicyChanged):
@@ -779,7 +997,7 @@ func (h *Hub) handleIngestBatch(w http.ResponseWriter, r *http.Request) {
 
 	token, _ := extractBearerToken(r)
 
-	ack, err := h.ingestAuthorizedBatch(req, grant != nil, attRes.verified, attRes.minDelaySec, token)
+	ack, err := h.ingestAuthorizedBatch(req, grant != nil, attRes.verified, attRes.minDelaySec, visibility, token, principal)
 	release() // before writing to a possibly slow client
 	// Surface dropped counts (hub.go constructs BatchAck without them):
 	// per-batch dropped is derived only for acks produced by batch
@@ -813,6 +1031,8 @@ func (h *Hub) handleIngestBatch(w http.ResponseWriter, r *http.Request) {
 			})
 		}
 		switch {
+		case errors.Is(err, ErrBlocked):
+			writeBatchErr(http.StatusForbidden, "blocked", false)
 		case errors.Is(err, ErrUnauthorized):
 			writeBatchErr(http.StatusUnauthorized, "unauthorized", false)
 		case errors.Is(err, ErrPendingOverflow), errors.Is(err, ErrCapacity):
@@ -929,7 +1149,28 @@ func (h *Hub) handleWatchWS(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Hub) handleStreams(w http.ResponseWriter, _ *http.Request) {
+	// The listing follows t_pub and operator stops within a flush; it must
+	// always be revalidated, never served from a shared cache.
+	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, h.Streams())
+}
+
+// handleStreamByID serves one stream's published summary to a caller who
+// holds its id: the share link of an unlisted stream resolves here, so it
+// answers for unlisted streams too (with visibility saying so). It is a
+// consumer read like the list, never cached.
+func (h *Hub) handleStreamByID(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	summary, err := h.StreamByID(r.PathValue("id"))
+	if err != nil {
+		if errors.Is(err, ErrStreamNotFound) {
+			writeJSONError(w, http.StatusNotFound, "stream_not_found", err.Error(), false)
+			return
+		}
+		writeJSONError(w, http.StatusInternalServerError, "stream_error", err.Error(), true)
+		return
+	}
+	writeJSON(w, http.StatusOK, summary)
 }
 
 func (h *Hub) handleLiveHandle(w http.ResponseWriter, r *http.Request) {
@@ -952,9 +1193,13 @@ func (h *Hub) redirectLiveHandle(w http.ResponseWriter, r *http.Request, handle 
 	http.Redirect(w, r, "/", http.StatusFound)
 }
 
+// handleMudSlug is the public short link to a MUD's page. Only a listed
+// record resolves: a pending or hidden slug redirects to the front page
+// exactly like an unknown one, so the link neither publishes a submission
+// nor distinguishes an operator removal from a typo.
 func (h *Hub) handleMudSlug(w http.ResponseWriter, r *http.Request) {
 	slug := strings.TrimSpace(r.PathValue("slug"))
-	if slug == "" {
+	if slug == "" || !h.mudListed(slug) {
 		http.Redirect(w, r, "/", http.StatusFound)
 		return
 	}
@@ -962,6 +1207,9 @@ func (h *Hub) handleMudSlug(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Hub) handleClipMcast(w http.ResponseWriter, r *http.Request) {
+	// The export is a snapshot of the published ring at request time, and a
+	// refusal must not be held either: nothing here is cacheable.
+	w.Header().Set("Cache-Control", "no-store")
 	streamID := r.PathValue("id")
 	header, frames, err := h.ExportClip(streamID)
 	if err != nil {

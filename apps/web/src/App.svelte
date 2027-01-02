@@ -22,6 +22,15 @@
   } from "./lib/types";
 
   const STREAM_POLL_MS = 30_000;
+  // A stream reached by link before its publication start is in neither the
+  // public list nor the by-id summary yet, so the 30s directory poll would
+  // leave the channel count and title stale for up to 30s after it first
+  // publishes. Recheck sooner for that selection only, backing off to a 5s
+  // cadence and stopping once the public list (or, for an unlisted stream,
+  // its by-id summary) carries it; the ordinary 30s poll still applies after.
+  const PREPUBLICATION_RETRY_BASE_MS = 1_000;
+  const PREPUBLICATION_RETRY_MAX_MS = 5_000;
+  const PREPUBLICATION_MAX_RETRIES = 18;
 
   let activeView = $state<NavView>("live");
   let streamFilter = $state<StreamFilter>("all");
@@ -31,6 +40,10 @@
   // its title, retention and visibility come from a by-id lookup instead.
   let directStream = $state<StreamInfo | null>(null);
   let directLookupSequence = 0;
+  let prepublicationTimer: ReturnType<typeof setTimeout> | undefined;
+  let prepublicationKey = "";
+  let prepublicationAttempts = 0;
+  let prepublicationSequence = 0;
   let clips = $state<ClipInfo[]>([]);
   let muds = $state<MudInfo[]>([]);
   let auth = $state<AuthMeResponse>({
@@ -225,6 +238,7 @@
     if (!streamId) return;
     pendingReplayText = null;
     void lookupDirectStream(streamId);
+    schedulePrepublicationRecheck();
     if (playerEl && typeof playerEl.loadStream === "function") {
       playerEl.loadStream(streamId, window.location.origin);
       playerStale = false;
@@ -232,6 +246,63 @@
     } else {
       pendingStreamId = streamId;
     }
+  }
+
+  // What a link-selected stream still waits on, as a key for its recheck
+  // budget: nothing once the public list carries it, or (unlisted) its
+  // by-id summary does; a MUD selection waits for a listed match. A bare
+  // Watch visit with no selection never rechecks faster than the 30s poll.
+  function prepublicationSelectionKey(): string {
+    if (replayActive) return "";
+    if (selectedStreamId) {
+      const carried =
+        streams.some((s) => s.stream_id === selectedStreamId) ||
+        directStream?.stream_id === selectedStreamId;
+      return carried ? "" : selectedStreamId;
+    }
+    if (selectedMudSlug && !streams.some((s) => streamMatchesMud(s, selectedMudSlug))) {
+      return `mud:${selectedMudSlug}`;
+    }
+    return "";
+  }
+
+  function cancelPrepublicationRecheck() {
+    if (prepublicationTimer !== undefined) {
+      clearTimeout(prepublicationTimer);
+      prepublicationTimer = undefined;
+    }
+    prepublicationSequence++;
+  }
+
+  function schedulePrepublicationRecheck() {
+    const key = prepublicationSelectionKey();
+    if (!key) {
+      prepublicationKey = "";
+      prepublicationAttempts = 0;
+      cancelPrepublicationRecheck();
+      return;
+    }
+    if (key !== prepublicationKey) {
+      prepublicationKey = key;
+      prepublicationAttempts = 0;
+    }
+    if (prepublicationTimer !== undefined || prepublicationAttempts >= PREPUBLICATION_MAX_RETRIES) return;
+    const sequence = prepublicationSequence;
+    const delay = Math.min(
+      PREPUBLICATION_RETRY_BASE_MS * 2 ** prepublicationAttempts,
+      PREPUBLICATION_RETRY_MAX_MS
+    );
+    prepublicationTimer = setTimeout(() => {
+      prepublicationTimer = undefined;
+      if (sequence !== prepublicationSequence) return;
+      if (prepublicationSelectionKey() !== key) return;
+      // A poll already in flight reschedules from its own completion, and a
+      // hidden tab polls (and reschedules) when it becomes visible again;
+      // neither consumes a recheck attempt.
+      if (document.hidden || streamsInFlight) return;
+      prepublicationAttempts++;
+      void pollStreams();
+    }, delay);
   }
 
   // Refreshes the selected stream's own summary when the live list does not
@@ -255,6 +326,8 @@
       if (stale()) return;
       if (data && typeof data === "object" && data.stream_id === streamId) {
         directStream = data as StreamInfo;
+        // Now carried by its by-id summary: any pending recheck is done.
+        schedulePrepublicationRecheck();
       }
     } catch {
       // The player's own connection reports connectivity; metadata can retry.
@@ -350,6 +423,7 @@
       void focusStage(trigger, () => selectedMudSlug === query && activeView === "live");
     }
     announce(match? `Watching ${match.mud_name || match.mud || query}.` : `${query} is offline.`);
+    schedulePrepublicationRecheck();
   }
 
   function clearMudFilter() {
@@ -525,9 +599,14 @@
         return;
       }
       const data = await resp.json();
+      // Keep only the public handle from the identity: provider profile
+      // fields (display name, avatar URL, subject, email) are dropped here
+      // so they are never retained or rendered by the UI.
+      const rawHandle = data?.user?.handle;
+      const handle = typeof rawHandle === "string" && rawHandle.trim() ? rawHandle.trim() : undefined;
       auth = {
         authenticated: Boolean(data?.authenticated && data?.user),
-        user: data?.user,
+        user: data?.authenticated && data?.user ? { handle } : undefined,
         providers: Array.isArray(data?.providers) ? data.providers : [],
         dev_fallback: Boolean(data?.dev_fallback),
       };
@@ -549,6 +628,7 @@
     if (streamsInFlight || document.hidden) return;
     streamsInFlight = true;
     streamsLoading = true;
+    let pollSucceeded = false;
     try {
       const resp = await fetchWithTimeout("/v1/streams", { cache: "no-store" });
       if (!resp.ok) throw new Error(`Directory returned HTTP ${resp.status}.`);
@@ -563,6 +643,7 @@
       if (streamsError) announce("Live directory reconnected.");
       streamsError = "";
       streamsLastUpdated = new Date();
+      pollSucceeded = true;
       const carried = list.some((s) => s.stream_id === selectedStreamId);
       if (!replayActive && selectedStreamId && !carried) {
         void lookupDirectStream(selectedStreamId);
@@ -616,6 +697,9 @@
     } finally {
       streamsInFlight = false;
       streamsLoading = false;
+      // Only an answered directory can carry the selected stream sooner;
+      // a failed poll leaves the ordinary 30s cadence to recover.
+      if (pollSucceeded) schedulePrepublicationRecheck();
     }
   }
 
@@ -699,6 +783,9 @@
   }
 
   function applyLocation() {
+    cancelPrepublicationRecheck();
+    prepublicationKey = "";
+    prepublicationAttempts = 0;
     const params = new URLSearchParams(window.location.search);
     const paramStream = params.get("stream") || "";
     const paramClip = params.get("clip") || "";
@@ -765,6 +852,7 @@
       window.removeEventListener("popstate", handlePopState);
       document.removeEventListener("visibilitychange", handleVisibilityChange);
       cancelPendingContentLoads();
+      cancelPrepublicationRecheck();
     };
   });
 </script>

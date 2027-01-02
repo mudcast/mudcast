@@ -16,6 +16,19 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  docs:
+    name: Documentation checks (offline)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      # Offline docs tests (links, anchors, guide claims). No install,
+      # browser or network; also runs inside the packages job via test-node.
+      - run: make docs-check
+
   go:
     name: Go (hub + SDK)
     runs-on: ubuntu-latest
@@ -31,6 +44,8 @@ jobs:
       - run: make build
       - run: make vet
       - run: make test
+      - name: Integration kit, SDK consumer and compatibility kit
+        run: make test-kit
 
   packages:
     name: JS packages and staging tests
@@ -70,8 +85,16 @@ jobs:
           node-version: 22
       - name: Svelte app type check
         run: make web-check
-      - name: Build static site (fails on broken docs links)
-        run: make site
+      # Same pinned browser as the packages job; this job has its own runner.
+      # Installed before the site build because the accessibility suite runs
+      # in the same make invocation below: one web build, staged then tested.
+      - name: Install headless Chromium for browser gates
+        run: npx --yes playwright@1.49.1 install --with-deps chromium
+      - name: Build static site and run accessibility suite (fails on broken docs links)
+        run: make site test-a11y
+      # Offline: scans the staged tree just built (all routes incl. docs/pair).
+      - name: Hosted privacy gate on staged site
+        run: make hosted-privacy
       - name: Build hub binary
         run: make server
       - name: Route smoke with production flags
@@ -79,6 +102,8 @@ jobs:
       # After smoke: rebuilding the site would wipe dist/web/downloads. Nothing is uploaded.
       - name: Build and verify player downloads
         run: make cli downloads verify-downloads
+      - name: Staged-site browser gate (skips fail)
+        run: make test-staged-site
 
   image:
     name: Container image (build only)

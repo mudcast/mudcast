@@ -952,12 +952,19 @@ local function startBroadcastSession(tokenResp)
   mudcast.mask = &#34;none&#34;
 
   state.watch_url = mudcast.hub_url .. &#34;/?stream=&#34; .. urlEncode(state.stream_id)
+  -- The hub&#39;s answer is what counts: an older hub that names no visibility approved public.
+  state.visibility = tokenResp.visibility == &#34;unlisted&#34; and &#34;unlisted&#34; or &#34;public&#34;
 
   info(string.format(
     &#34;Capture on as %s (%ds delay, heuristic privacy filter). Waiting for the hub to accept the stream.&#34;,
     state.broadcaster ~= &#34;&#34; and state.broadcaster or state.stream_id,
     state.effective_delay_sec
   ))
+  if state.visibility == &#34;unlisted&#34; then
+    info(&#34;UNLISTED: only people with the Watch link can watch. It is not on the hub&#39;s live channels, stream list, clips or announcements. Anyone you give the link to can pass it on.&#34;)
+  else
+    info(&#34;PUBLIC: anyone can watch, and the stream is listed on the hub&#39;s live channels and public stream list while live.&#34;)
+  end
   showLink(&#34;Watch&#34;, state.watch_url, &#34;last_watch_url&#34;, &#34;Open live stream in browser&#34;)
 
   -- The first batch always carries a non-empty frames array.
@@ -1217,6 +1224,8 @@ function mudcast.preview()
     &#34;Public name: chosen when you approve in the browser&#34;,
     &#34;Delay: &#34; .. c.delay_sec .. &#34;s. Terminal width and line timing are also sent.&#34;,
     &#34;Text: EVERY incoming line, with colors, unless the heuristic filter recognizes it. Unrecognized private text WILL be published.&#34;,
+    &#34;Listing: PUBLIC by default. Anyone can watch, and the stream is listed on the hub&#39;s live channels and public stream list while live.&#34;,
+    &#34;When you approve in the browser you can choose Unlisted instead: only people with the link can watch, and nothing is listed.&#34;,
     &#34;Party/group chat: &#34; .. (mudcast.include_party_chat and &#34;INCLUDED&#34; or &#34;excluded when recognized&#34;),
     &#34;GMCP (vitals, level/class/race, room): &#34; .. yn(c.share_gmcp),
     &#34;Clips that viewers can save: &#34; .. yn(c.allow_clips),
@@ -1595,6 +1604,7 @@ function mudcast.status()
     lines[#lines + 1] = &#34;Panic: &#34; .. state.panic.status
   end
   if state.status == &#34;live&#34; then
+    lines[#lines + 1] = &#34;Visibility: &#34; .. (state.visibility == &#34;unlisted&#34; and &#34;UNLISTED (link only, not listed)&#34; or &#34;PUBLIC (listed while live)&#34;)
     lines[#lines + 1] = &#34;Stream ID: &#34; .. tostring(state.stream_id)
     lines[#lines + 1] = &#34;Watch URL: &#34; .. tostring(state.watch_url)
     lines[#lines + 1] = string.format(&#34;Frames sent: %d (queued: %d, dropped: %d)&#34;,

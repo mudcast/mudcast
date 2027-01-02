@@ -7,7 +7,7 @@ much more.
 tests check the text the page offers to a screen reader. They cannot tell what you will hear.
 Feedback from this guide is one person's experience. It is not approval, certification, or proof
 that MUDcast is accessible, and the human test stays tracked separately until a reviewer records
-and reviews real results (see the hosted accessibility gate).
+and reviews real results (see [B3 in the acceptance checklist](ACCEPTANCE.md#b-hosted-product)).
 
 ## Invitation
 
@@ -25,14 +25,14 @@ and reviews real results (see the hosted accessibility gate).
 
 ## Before you start
 
-1. Open <https://mudcast.org/?demo=1> in your usual browser, on a phone or a computer.
+1. Open <https://mudcast.org/demo> in your usual browser, on a phone or a computer.
    The main heading is **Synthetic demo**. If the page does not load, asks you to sign in, or asks
    you to install or download something, stop there and tell us that by email below. Do not install
    anything to work around it. That is a finding, not a problem with your setup.
 2. Keep your usual screen-reader settings and speech rate.
 
 The hosted demo is opened to volunteers only after the other opening checks pass and the operator
-records the invitation in the hosted accessibility gate. If you were sent this guide by
+records the invitation in [B3](ACCEPTANCE.md#b-hosted-product). If you were sent this guide by
 someone, they are inviting you to try it once that has happened.
 
 ### How the demo works
@@ -137,7 +137,7 @@ separate private process in [`SECURITY.md`](../SECURITY.md) instead.
 - The game, character, and text are invented and labelled synthetic. Watching the demo needs
   no sign-in. Like any website visit, opening the page sends the host the normal request and
   network details needed to deliver it. The hub code stores no viewer identity for watching.
-  See the [draft privacy notice](../apps/docs/src/content/docs/privacy.md) for details.
+  See the [data inventory](DATA-INVENTORY.md) and the site's privacy notice for details.
 - Only what you choose to send by email reaches us. Your email provider processes the message
   under its own terms, just as it would any other email.
 - The browser remembers your speech mode, font size, and line spacing for this page on your

@@ -11,6 +11,10 @@ import (
 // logout, so the hub's same-origin check stays the single source of truth.
 // The hub's response is held back until the revocation is stored.
 func revokeOnLogout(m *auth.Manager, next http.Handler) http.Handler {
+	return revokeOnLogoutWithCounters(m, nil, next)
+}
+
+func revokeOnLogoutWithCounters(m *auth.Manager, counters *serverCounters, next http.Handler) http.Handler {
 	if m == nil {
 		return next
 	}
@@ -23,6 +27,9 @@ func revokeOnLogout(m *auth.Manager, next http.Handler) http.Handler {
 		next.ServeHTTP(held, r)
 		if held.status == http.StatusOK {
 			if err := m.RevokeSession(r); err != nil {
+				if counters != nil {
+					counters.logoutPersistenceFailures.Add(1)
+				}
 				// Keep the browser cookie so that the user can retry.
 				log.Printf("logout: %v", err)
 				w.Header().Set("Cache-Control", "no-store")

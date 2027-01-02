@@ -93,7 +93,7 @@ func TestPairingStoreNormalisesDisclosureFields(t *testing.T) {
 				DelaySec: -5, PrivacyMode: "bogus", VerifiedMUD: true,
 				AllowClips: true, GMCP: true,
 			},
-			want: DeviceLookupInfo{DelaySec: 0, PrivacyMode: "", VerifiedMUD: false, AllowClips: true, GMCP: true},
+			want: DeviceLookupInfo{DelaySec: ptrInt(0), PrivacyMode: "", VerifiedMUD: false, AllowClips: true, GMCP: true},
 		},
 		{
 			name: "oversized delay clamped, privacy mode trimmed and lowered",
@@ -101,12 +101,12 @@ func TestPairingStoreNormalisesDisclosureFields(t *testing.T) {
 				MUD: "m.example", Character: "c",
 				DelaySec: 1 << 30, PrivacyMode: "  STRUCTURAL\t", AllowVOD: true,
 			},
-			want: DeviceLookupInfo{DelaySec: maxPairingDelaySec, PrivacyMode: mudcast.PrivacyStructural, AllowVOD: true},
+			want: DeviceLookupInfo{DelaySec: ptrInt(maxPairingDelaySec), PrivacyMode: mudcast.PrivacyStructural, AllowVOD: true},
 		},
 		{
-			name: "legacy request without disclosure fields",
+			name: "legacy request without disclosure fields has nil (not 0) delay",
 			req:  mudcast.DeviceCodeRequest{MUD: "m.example", Character: "c"},
-			want: DeviceLookupInfo{DelaySec: 0, PrivacyMode: "", VerifiedMUD: false},
+			want: DeviceLookupInfo{DelaySec: nil, PrivacyMode: "", VerifiedMUD: false},
 		},
 	}
 	for _, tc := range cases {
@@ -119,7 +119,7 @@ func TestPairingStoreNormalisesDisclosureFields(t *testing.T) {
 			if err != nil {
 				t.Fatalf("LookupByUserCode: %v", err)
 			}
-			if info.DelaySec != tc.want.DelaySec || info.PrivacyMode != tc.want.PrivacyMode ||
+			if !sameIntPtr(info.DelaySec, tc.want.DelaySec) || info.PrivacyMode != tc.want.PrivacyMode ||
 				info.VerifiedMUD != tc.want.VerifiedMUD || info.AllowClips != tc.want.AllowClips ||
 				info.AllowVOD != tc.want.AllowVOD || info.GMCP != tc.want.GMCP {
 				t.Fatalf("lookup disclosure = %+v, want %+v", info, tc.want)
@@ -129,4 +129,13 @@ func TestPairingStoreNormalisesDisclosureFields(t *testing.T) {
 			}
 		})
 	}
+}
+
+func ptrInt(v int) *int { return &v }
+
+func sameIntPtr(a, b *int) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
 }

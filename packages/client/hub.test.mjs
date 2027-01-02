@@ -72,6 +72,27 @@ test('unpaired ingest is refused when the hub requires auth', async () => {
   assert.equal(cast.status().state, 'error');
 });
 
+test('pairing lookup shows the requested delay (5s and explicit 0s), never a synthetic 0s', async () => {
+  for (const [requested, wantEffective] of [[5, 5], [0, 0]]) {
+    const cast = new MUDcastBroadcaster({ hubUrl: origin, mud: 'Synthetic', title: 'pair delay', delaySec: requested });
+    const pairing = await cast.pair({ consent: true });
+    const lookup = await (await fetch(`${origin}/v1/device/lookup?code=${encodeURIComponent(pairing.userCode)}`)).json();
+    assert.equal(lookup.delay_sec, requested);
+    assert.equal(typeof lookup.hub_min_delay_sec, 'number');
+    const approved = await fetch(`${origin}/v1/device/approve`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: origin },
+      body: JSON.stringify({ user_code: pairing.userCode, broadcaster: 'tester' }),
+    });
+    assert.equal(approved.status, 200);
+    await pairing.complete();
+    await cast.start({ consent: true });
+    // status().effectiveDelaySec comes from the hub ack at ingest, not the pairing claim.
+    assert.equal(cast.status().effectiveDelaySec, wantEffective);
+    assert.deepEqual(await cast.stop(), { confirmed: true });
+  }
+}, { timeout: 30_000 });
+
 test('pair, publish and stop against the real hub', async () => {
   const cast = await paired({ delaySec: 0 });
   await cast.start({ consent: true });

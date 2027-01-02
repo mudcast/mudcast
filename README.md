@@ -18,9 +18,9 @@ MUDcast lets you follow an adventure like this in your browser as it unfolds. Th
 
 > **Private preview.** `mudcast.org` is not launched publicly yet, and access is limited. The protocol, [MCSP v0.2](docs/spec/MCSP-v0.2.md), is a draft release candidate and open for feedback. You can run your own hub today.
 
-- **Watch the demo.** Wren's story is a 74-second script, with no real player or game behind it. [Build the site](#try-the-complete-site) with Go and Node.js, then open `/?demo=1` on your local hub. You don't need an account.
+- **Watch the demo.** Wren's story is a 74-second script, with no real player or game behind it. [Build the site](#try-the-complete-site) with Go and Node.js, then open `/demo` on your local hub. You don't need an account.
 - **Stream a game you play.** [Set up Mudlet, TinTin++ or the command-line proxy](apps/docs/src/content/docs/guides/setup.md) without installing Go, then [check what viewers will see](apps/docs/src/content/docs/guides/go-live.md) before you start.
-- **Build something.** Start with the [JavaScript guide](apps/docs/src/content/docs/guides/custom-client.md) or the [Go bridge quickstart](skills/mudcast-integration/references/bridge-quickstart.md). For any other language, use the [wire format](docs/spec/MCSP-v0.2.md) and [test fixtures](docs/spec/fixtures/). If you work with a coding agent, give it the [integration skill](skills/mudcast-integration/SKILL.md).
+- **Build something.** Start with the [JavaScript guide](apps/docs/src/content/docs/guides/custom-client.md), build a server-side [web bridge](apps/docs/src/content/docs/guides/web-bridge.md), or follow the [Go bridge quickstart](skills/mudcast-integration/references/bridge-quickstart.md). For any other language, use the [wire format](docs/spec/MCSP-v0.2.md) and [test fixtures](docs/spec/fixtures/). If you work with a coding agent, give it the [integration skill](skills/mudcast-integration/SKILL.md).
 - **List your MUD.** [Prepare a listing](apps/docs/src/content/docs/guides/mud-admins.md) for a hub. Its operator reviews each submission before it appears.
 - **Run a hub.** Follow the [self-hosting guide](deploy/README.md).
 - **Make a small first contribution.** [Run one short local check and pick a task](CONTRIBUTING.md). A clearer help message or a synthetic test is a good start.
@@ -74,7 +74,7 @@ Players can use the [Mudlet package](integrations/mudlet/README.md), or the [Tin
 
 ## Try the complete site
 
-With Go 1.26.9, Node 22 and npm registry access for the first `npm ci` (a warm npm cache also works), run `make site server`, then `dist/bin/mudcast-server -web-dir dist/web -packages-dir dist/packages`. Open [Wren’s scripted adventure](http://127.0.0.1:8787/?demo=1). Start `go run ./cmd/mudcast-demo` in another terminal to watch a live scripted producer.
+With Go 1.26.9, Node 22 and npm registry access for the first `npm ci` (a warm npm cache also works), run `make site server`, then `dist/bin/mudcast-server -web-dir dist/web -packages-dir dist/packages`. Open [Wren’s scripted adventure](http://127.0.0.1:8787/demo). Start `go run ./cmd/mudcast-demo` in another terminal to watch a live scripted producer.
 
 ## Go-only quickstart
 
@@ -204,6 +204,7 @@ New contributors are very welcome. MUDcast is an open protocol first: the specif
 - **Feedback:** open an issue at <https://github.com/mudcast/mudcast/issues> (bugs, accessibility observations, self-hosting findings — synthetic reproductions only, never private logs or tokens). Title protocol proposals `protocol-rfc: <summary>`; see [`CONTRIBUTING.md`](CONTRIBUTING.md) for the RFC process.
 - **Changes:** open a pull request at <https://github.com/mudcast/mudcast/pulls> after running the gates below.
 - Start here: [`CONTRIBUTING.md`](CONTRIBUTING.md) (local setup, starter tasks, protocol RFC process)
+- Release decisions and evidence: [acceptance checklist](docs/ACCEPTANCE.md)
 - Current priorities: [`ROADMAP.md`](ROADMAP.md)
 - Verify before opening a PR: `make check` (see [`Makefile`](Makefile) — Go vet/tests, Node tests, and the Svelte check; browser suites need Chrome/Chromium and self-skip without it unless `REQUIRE_BROWSER=1`)
 - Security reports: [`SECURITY.md`](SECURITY.md) (private disclosure only — please do not open public issues for vulnerabilities)

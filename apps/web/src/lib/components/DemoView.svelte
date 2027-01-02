@@ -15,7 +15,7 @@
   let stacked = $state(false);
   let phase = $state<"loading" | "held" | "playing" | "ended" | "failed">("loading");
 
-  const address = `${window.location.host}${location.pathname === "/" ? "/?demo=1" : "/demo"}`;
+  const address = `${window.location.host}/demo`;
   const action = $derived(
     { loading: "Loading…", held: "Start demo", playing: "Restart demo", ended: "Replay demo", failed: "Try again" }[phase]
   );

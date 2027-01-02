@@ -66,7 +66,8 @@ func TestDirectoryMUDsAndVerifyEndpoints(t *testing.T) {
 		t.Fatalf("unexpected Access-Control-Allow-Origin: * on GET /v1/muds")
 	}
 
-	// 2. POST /v1/muds/verify upserts verified MUD and NEVER sets CORS *.
+	// 2. POST /v1/muds/verify files the MUD as pending (never public by
+	// itself) and NEVER sets CORS *; the response is never cached.
 	vResp, err := srv.Client().Post(srv.URL+"/v1/muds/verify", "application/json", strings.NewReader(`{"domain":"darkpawns.org"}`))
 	if err != nil {
 		t.Fatalf("POST /v1/muds/verify: %v", err)
@@ -78,6 +79,9 @@ func TestDirectoryMUDsAndVerifyEndpoints(t *testing.T) {
 	if vResp.Header.Get("Access-Control-Allow-Origin") != "" {
 		t.Fatalf("POST /v1/muds/verify must NOT set Access-Control-Allow-Origin")
 	}
+	if cc := vResp.Header.Get("Cache-Control"); cc != "no-store" {
+		t.Fatalf("verify Cache-Control = %q, want no-store", cc)
+	}
 	var rec directory.MUDRecord
 	if err := json.NewDecoder(vResp.Body).Decode(&rec); err != nil {
 		t.Fatalf("decode verify response: %v", err)
@@ -85,9 +89,26 @@ func TestDirectoryMUDsAndVerifyEndpoints(t *testing.T) {
 	if !rec.Verified || !rec.SupportsMUDcast || rec.Slug != "darkpawns" || rec.MinDelaySec != 90 {
 		t.Fatalf("unexpected verified MUDRecord: %+v", rec)
 	}
+	if rec.Status != directory.StatusPending {
+		t.Fatalf("verification published the MUD itself: status %q", rec.Status)
+	}
 
-	// 3. GET /v1/muds?verified=true&supports_mudcast=true&q=pawns returns the verified MUD.
-	listResp, err := srv.Client().Get(srv.URL + "/v1/muds?verified=true&supports_mudcast=true&q=pawns")
+	// 2b. Until an operator lists it, the public directory stays empty.
+	listResp, err := srv.Client().Get(srv.URL + "/v1/muds")
+	if err != nil {
+		t.Fatalf("GET /v1/muds: %v", err)
+	}
+	rawList, _ := io.ReadAll(listResp.Body)
+	listResp.Body.Close()
+	if listResp.StatusCode != http.StatusOK || strings.TrimSpace(string(rawList)) != "[]" || listResp.Header.Get("Cache-Control") != "no-store" {
+		t.Fatalf("pending MUD is public: %d %q Cache-Control=%q", listResp.StatusCode, rawList, listResp.Header.Get("Cache-Control"))
+	}
+	if _, err := store.ReviewMUD("darkpawns", directory.StatusListed, "tester", clk.Now()); err != nil {
+		t.Fatalf("list darkpawns: %v", err)
+	}
+
+	// 3. GET /v1/muds?verified=true&supports_mudcast=true&q=pawns returns the listed MUD.
+	listResp, err = srv.Client().Get(srv.URL + "/v1/muds?verified=true&supports_mudcast=true&q=pawns")
 	if err != nil {
 		t.Fatalf("GET /v1/muds filtered: %v", err)
 	}
@@ -96,7 +117,7 @@ func TestDirectoryMUDsAndVerifyEndpoints(t *testing.T) {
 	if err := json.NewDecoder(listResp.Body).Decode(&muds); err != nil {
 		t.Fatalf("decode /v1/muds: %v", err)
 	}
-	if len(muds) != 1 || muds[0].Slug != "darkpawns" {
+	if len(muds) != 1 || muds[0].Slug != "darkpawns" || muds[0].Status != directory.StatusListed {
 		t.Fatalf("unexpected filtered muds: %+v", muds)
 	}
 }

@@ -1,8 +1,9 @@
 node_modules/
 dist/
 bin/
+# The npm launcher is source code, not a compiled binary.
 !/packages/cli/bin/
-packages/cli/bin/*
+/packages/cli/bin/*
 !/packages/cli/bin/mudcast.mjs
 data/
 /mudcast
@@ -16,3 +17,6 @@ data/
 .impeccable/config.local.json
 !/apps/web/public/sample.mcast
 .astro/
+
+# Local Vite dependency cache
+.vite/

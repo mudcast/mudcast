@@ -7,7 +7,7 @@ You don't need to know Go, run a MUD or read a protocol spec to help here. You
 can play, listen, draw, translate, test or build, and a small report of what
 confused you is a real contribution.
 
-If MUDs are new to you, [watch the scripted demo](/?demo=1) first. In 74 seconds,
+If MUDs are new to you, [watch the scripted demo](/demo) first. In 74 seconds,
 Wren fights a troll, meets a ferryman and rings a bell in a drowned chapel.
 There is no real player or game behind it.
 
@@ -49,7 +49,9 @@ where you got stuck.
 
 **Start small:** try one part of the
 [assistive technology walkthrough](https://github.com/mudcast/mudcast/blob/main/docs/AT-WALKTHROUGH.md).
-Its local test page uses invented data and needs a copy of MUDcast and Node.js 22.
+When hosted volunteer testing opens, nontechnical volunteers use the
+no-install [scripted demo](/demo) first, with no sign-in. The walkthrough's
+local test page uses invented data and needs a copy of MUDcast and Node.js 22.
 
 The player uses real, selectable text. It has speech modes, Pause and Catch up
 (`Alt+P` / `Alt+C`), and spoken health, room and AI status on request (`Alt+V` /

@@ -26,6 +26,31 @@ const STREAM = { stream_id: "synth-1", title: "Synthetic", mud: "synthetic.examp
 const STREAM2 = { ...STREAM, stream_id: "synth-2", title: "Synthetic Two", mud: "synthetic2.example", mud_name: "Synth Two", character: "Other" };
 // An unlisted broadcast: never in /v1/streams, reachable only through its link, and honest about it by id.
 const HIDDEN = { ...STREAM, stream_id: "hidden-1", title: "Hidden Practice", visibility: "unlisted", retention: { allow_clips: true } };
+// Streams whose first publication lands after the watch link is opened: the
+// stub hub serves them (in the list, and by id) only once "published".
+const LATE = { ...STREAM, stream_id: "late-1", title: "Late Synthetic", mud_name: "Synth Late", character: "Late Tester" };
+const LATE_HIDDEN = { ...STREAM, stream_id: "late-hidden-1", title: "Late Hidden Practice", visibility: "unlisted", retention: { allow_clips: true } };
+const LATE_DELAY_MS = 2_500;
+const lateFirstRequestAt = new Map();
+const lateListRequests = [];
+const logoutRequests = [];
+// A synthetic signed-in identity carrying every provider profile field the UI
+// must ignore: an external avatar URL, a provider display name, the provider
+// id and subject, and an email. Only the public handle may be shown, and the
+// avatar URL must never be requested.
+const SYNTH_USER = {
+  handle: "synthetic-tester",
+  display_name: "Synthetic Real Name",
+  avatar_url: "https://avatar.invalid/synthetic-avatar.png",
+  provider: "github",
+  subject: "synthetic-subject-123",
+  email: "synthetic-real@example.invalid",
+};
+const lateMode = (cookie) => (cookie.includes("latepub=1") ? "public" : cookie.includes("lateunlisted=1") ? "unlisted" : null);
+const latePublished = (mode) => {
+  const first = lateFirstRequestAt.get(mode);
+  return first !== undefined && Date.now() - first > LATE_DELAY_MS;
+};
 // What the hub's clip window holds for synth-1 when the viewer reviews it: one minute.
 const CLIP_WINDOW = [
   { version: 3, format: "mcast", protocol: "0.2", title: "Synthetic", started_at: "2026-01-01T12:00:00Z" },
@@ -56,10 +81,32 @@ before(async () => {
     const { pathname } = new URL(req.url, "http://localhost");
     const json = (o) => { res.setHeader("content-type", "application/json"); res.end(JSON.stringify(o)); };
     try {
+      // The synthetic signed-in identity, offered only behind its harness cookie.
+      if (pathname === "/auth/me" && (req.headers.cookie ?? "").includes("synthauth=1")) {
+        return json({ authenticated: true, providers: ["github"], dev_fallback: false, user: SYNTH_USER });
+      }
+      if (pathname === "/auth/logout") {
+        logoutRequests.push({ method: req.method, at: Date.now() });
+        req.resume();
+        return json({ ok: true });
+      }
       // The cookie asks for a hub with nobody live, for the standby screen, or a second channel.
       if (pathname === "/v1/streams") {
         const cookie = req.headers.cookie ?? "";
+        const mode = lateMode(cookie);
+        if (mode) {
+          if (!lateFirstRequestAt.has(mode)) lateFirstRequestAt.set(mode, Date.now());
+          lateListRequests.push({ mode, at: Date.now() });
+          return json(mode === "public" && latePublished(mode) ? [LATE] : []);
+        }
         return json(cookie.includes("empty=1") ? [] : cookie.includes("two=1") ? [STREAM, STREAM2] : [STREAM]);
+      }
+      // Before first publication a stream is not a consumer fact yet: no list
+      // entry above, and the by-id summary is a 404, exactly like the real hub.
+      if (pathname === "/v1/streams/late-1" || pathname === "/v1/streams/late-hidden-1") {
+        const mode = pathname === "/v1/streams/late-1" ? "public" : "unlisted";
+        if (!latePublished(mode)) { res.statusCode = 404; return json({ error: "stream_not_found" }); }
+        return json(mode === "public" ? LATE : LATE_HIDDEN);
       }
       // The by-id summary a share link resolves to (an unlisted stream is never in the list above).
       if (pathname === "/v1/streams/hidden-1") return json(HIDDEN);
@@ -89,6 +136,8 @@ before(async () => {
       if (pathname === "/clip/clip1") return res.end(await clipPage());
       if (/^\/demo\/?$/.test(pathname)) return res.end(await readFile(join(dist, "web/index.html")));
       if (pathname === "/pair") return res.end(await readFile(join(dist, "web/pair.html")));
+      // The legacy standalone watch page, served from source beside the staged packages.
+      if (pathname === "/legacy-watch") return res.end(await readFile(join(root, "web/index.html")));
       const dir = pathname.startsWith("/packages/") ? dist : join(dist, "web");
       const file = normalize(join(dir, pathname.endsWith("/") ? `${pathname}index.html` : pathname));
       if (!file.startsWith(join(dir, sep))) throw new Error("outside");
@@ -109,7 +158,7 @@ after(async () => {
   server?.close();
 });
 
-const open = (path, { theme, scheme, contrast, reduced, empty, two, hang, ...rest } = {}) => browser.open(base + path, {
+const open = (path, { theme, scheme, contrast, reduced, empty, two, hang, latePub, lateUnlisted, synthauth, ...rest } = {}) => browser.open(base + path, {
   ...rest,
   media: { "prefers-color-scheme": scheme ?? "dark", ...(contrast && { "prefers-contrast": contrast }),
     ...(reduced && { "prefers-reduced-motion": "reduce" }) },
@@ -118,6 +167,9 @@ const open = (path, { theme, scheme, contrast, reduced, empty, two, hang, ...res
     ${empty ? `document.cookie = "empty=1";` : ""}
     ${two ? `document.cookie = "two=1";` : ""}
     ${hang ? `document.cookie = "hang=1";` : ""}
+    ${latePub ? `document.cookie = "latepub=1";` : ""}
+    ${lateUnlisted ? `document.cookie = "lateunlisted=1";` : ""}
+    ${synthauth ? `document.cookie = "synthauth=1";` : ""}
   }
   window.WebSocket = class extends EventTarget {
     constructor() { super(); setTimeout(() => { this.dispatchEvent(new Event("open"));
@@ -253,10 +305,10 @@ describe("the synthetic demo page", { skip }, () => {
 
   it("is one press away from an empty Watch page", async () => {
     const page = await open("/", { empty: true });
-    await page.evaluate(`document.querySelector('a[href="/?demo=1"]').focus()`);
+    await page.evaluate(`document.querySelector('a[href="/demo"]').focus()`);
     await page.press("Enter");
     await sleep(1200);
-    assert.equal(await page.evaluate("location.pathname + location.search"), "/?demo=1");
+    assert.equal(await page.evaluate("location.pathname"), "/demo");
     assert.equal(await page.evaluate("document.title"), "Synthetic demo — MUDcast");
     await page.close();
   });
@@ -269,6 +321,20 @@ describe("the synthetic demo page", { skip }, () => {
     assert.deepEqual(page.requests.filter((u) => !/^data:|\/demo$|\/assets\/|\/packages\//.test(u)), []);
     await page.close();
   });
+
+  // Both demo addresses, campaign parameters included: a shared link that
+  // gains tracking parameters must still open the demo, never Watch.
+  for (const path of ["/demo?utm_source=discord", "/?demo=1&utm_source=discord", "/?fbclid=1&demo=1&utm_source=x"]) {
+    it(`${path} opens the synthetic demo, not Watch`, async () => {
+      const page = await open(path, { network: true, settle: 2500 });
+      assert.equal(await page.evaluate(`document.querySelector("h1").textContent`), "Synthetic demo");
+      assert.match(await page.evaluate(term), /The Old Bridge/);
+      assert.doesNotMatch(await page.evaluate(term), /Market Square/);
+      assert.equal(await page.evaluate(`document.querySelector("mudcast-player").shadowRoot.querySelector('[data-el="status-text"]').textContent`), "Demo");
+      assert.equal(page.requests.some((u) => /\/v1\//.test(u)), false);
+      await page.close();
+    });
+  }
 
   it("restarts from the keyboard and keeps focus on the button", async () => {
     const page = await open("/demo", { settle: 2500 });
@@ -473,6 +539,79 @@ describe("unlisted broadcast by link", { skip }, () => {
   });
 });
 
+describe("a watch link opened before first publication", { skip }, () => {
+  const waitFor = async (page, expression, tries = 240) => {
+    for (let i = 0; i < tries && !(await page.evaluate(expression)); i++) await sleep(50);
+    return page.evaluate(expression);
+  };
+  const count = `document.querySelector(".count-badge [aria-hidden='true']")?.textContent.trim()`;
+  const rows = `[...document.querySelectorAll("#live-channels .channel-row")]`;
+  const refreshed = `[...document.querySelectorAll(".directory-status .status-copy")].some((n) => /Last refreshed/.test(n.textContent))`;
+  const listRequests = (mode) => lateListRequests.filter((r) => r.mode === mode);
+  const pill = `[...document.querySelectorAll(".meta-row .pill")].find((p) => p.textContent.trim() === "Unlisted")`;
+
+  it("corrects the channel count and title from the public list soon after publication, with no optimistic counting", async () => {
+    const page = await open("/?stream=late-1", { latePub: true });
+    try {
+      // The first directory answer is in, but nothing has published yet:
+      // the count stays at the listed truth and no title is invented.
+      assert.ok(await waitFor(page, refreshed), "the first directory poll answered");
+      assert.equal(await page.evaluate(count), "0", "no optimistic counting before publication");
+      assert.equal(await page.evaluate("document.title"), "MUDcast — Live ANSI Streaming for MUDs");
+      assert.equal(await page.evaluate(`${rows}.length`), 0);
+
+      const publishedAt = lateFirstRequestAt.get("public") + LATE_DELAY_MS;
+      assert.ok(
+        await waitFor(page, `document.title === "Watch: Late Synthetic — MUDcast"`),
+        "the title corrects without waiting for the 30s directory poll"
+      );
+      const correctedAt = Date.now();
+      assert.ok(correctedAt - publishedAt < 10_000, `corrected ${correctedAt - publishedAt}ms after publication`);
+      assert.equal(await page.evaluate(count), "1", "the count is the actual public listing");
+      assert.equal(await page.evaluate(`${rows}.filter((b) => b.getAttribute("aria-current") === "true").length`), 1);
+      // The current row leads with the MUD name (its title is the document title).
+      assert.match(await page.evaluate(`${rows}[0].textContent`), /Synth Late/);
+
+      // The sooner rechecks are bounded, and stop once the stream is listed.
+      const seen = listRequests("public").length;
+      assert.ok(seen <= 6, `${seen} directory polls to correction`);
+      await sleep(5_000);
+      assert.deepEqual(listRequests("public").filter((r) => r.at > correctedAt), [], "no rapid rechecks continue after listing");
+    } finally {
+      await page.close();
+    }
+  });
+
+  it("an unlisted stream publishing after its link opened gets its title by id, and is still never counted or listed", async () => {
+    const page = await open("/?stream=late-hidden-1", { lateUnlisted: true });
+    try {
+      assert.ok(await waitFor(page, refreshed), "the first directory poll answered");
+      assert.equal(await page.evaluate(count), "0");
+      assert.equal(await page.evaluate("document.title"), "MUDcast — Live ANSI Streaming for MUDs");
+      assert.equal(await page.evaluate(`${rows}.length`), 0);
+
+      const publishedAt = lateFirstRequestAt.get("unlisted") + LATE_DELAY_MS;
+      assert.ok(
+        await waitFor(page, `document.title === "Watch: Late Hidden Practice — MUDcast"`),
+        "the title corrects without waiting for the 30s directory poll"
+      );
+      const correctedAt = Date.now();
+      assert.ok(correctedAt - publishedAt < 10_000, `corrected ${correctedAt - publishedAt}ms after publication`);
+      // Publication does not promote it: the listing and count stay public-only.
+      assert.equal(await page.evaluate(count), "0", "an unlisted stream never enters the channel count");
+      assert.equal(await page.evaluate(`${rows}.length`), 0, "an unlisted stream never enters the channel list");
+      assert.ok(await page.evaluate(`!!(${pill})`), "the stage still says it is unlisted");
+
+      const seen = listRequests("unlisted").length;
+      assert.ok(seen <= 6, `${seen} directory polls to correction`);
+      await sleep(5_000);
+      assert.deepEqual(listRequests("unlisted").filter((r) => r.at > correctedAt), [], "no rapid rechecks continue after the by-id summary arrives");
+    } finally {
+      await page.close();
+    }
+  });
+});
+
 describe("just visiting (privacy notice: hosted pages)", { skip }, () => {
   // The notice's "Just visiting" paragraph: files load only from the site
   // itself, a visitor receives no cookie, and only the documented settings
@@ -483,7 +622,7 @@ describe("just visiting (privacy notice: hosted pages)", { skip }, () => {
     "mudcast.speechMode", "mudcast.fontSize", "mudcast.lineSpacing",
   ]);
   // Cookies the harness itself sets to steer the synthetic hub (see open()).
-  const HARNESS_COOKIES = new Set(["empty", "two", "hang"]);
+  const HARNESS_COOKIES = new Set(["empty", "two", "hang", "latepub", "lateunlisted", "synthauth"]);
   it("every surface loads only same-host resources, sets no cookie and stores only documented settings", async () => {
     const got = {};
     await each(async (name, path, options) => {
@@ -507,6 +646,89 @@ describe("just visiting (privacy notice: hosted pages)", { skip }, () => {
       for (const key of [...g.storage.local, ...g.storage.session]) {
         assert.ok(DOCUMENTED_STORAGE.has(key), `${name}: undocumented storage key ${key}`);
       }
+    }
+  });
+});
+
+describe("hosted privacy: identity minimization", { skip }, () => {
+  // The synthetic identity above carries an external avatar URL and provider
+  // profile fields. No surface may request that URL, show the display name,
+  // provider, subject or email, or offer anything but the public handle with
+  // a local initials avatar. Anonymous watching must not call sign-out (which
+  // would set a cookie) or receive cookies of its own.
+  const waitFor = async (page, expression, tries = 120) => {
+    for (let i = 0; i < tries && !(await page.evaluate(expression)); i++) await sleep(50);
+    return page.evaluate(expression);
+  };
+  const FORBIDDEN_TEXT = /Synthetic Real Name|synthetic-subject-123|synthetic-real|avatar\.invalid/i;
+  const sameHostOnly = (page) => [...new Set(page.requests
+    .filter((u) => /^(https?|wss?):/.test(u)).map((u) => new URL(u).host))];
+
+  it("signed-in watch shows only the public handle and never requests the external avatar", async () => {
+    const page = await open("/?stream=synth-1", { network: true, synthauth: true, settle: 800 });
+    try {
+      assert.ok(await waitFor(page, `document.querySelector(".user-handle")?.textContent.trim() === "synthetic-tester"`), "the public handle is shown");
+      const pill = await page.evaluate(`document.querySelector(".user-pill").textContent.replace(/\\s+/g, " ").trim()`);
+      assert.match(pill, /synthetic-tester/);
+      assert.doesNotMatch(pill, FORBIDDEN_TEXT, "no provider profile fields in the identity pill");
+      assert.doesNotMatch(pill, /github/i, "no provider tag beside the handle");
+      const avatar = await page.evaluate(`(() => { const a = document.querySelector(".user-avatar");
+        return a ? { tag: a.tagName, hidden: a.getAttribute("aria-hidden"), text: a.textContent.trim() } : null; })()`);
+      assert.deepEqual(avatar, { tag: "SPAN", hidden: "true", text: "SY" }, "a local initials avatar, decorative only");
+      assert.equal(await page.evaluate(`[...document.images].some((i) => (i.getAttribute("src") || "").includes("avatar.invalid"))`), false, "no image element points at the external avatar");
+      assert.equal(page.requests.some((u) => u.includes("avatar.invalid")), false, "the external avatar URL is never requested");
+      assert.deepEqual(sameHostOnly(page), [new URL(base).host], "every request stays on this host");
+      assert.ok(await page.evaluate(`[...document.querySelectorAll("button")].some((b) => b.textContent.trim() === "Sign out")`), "intentional sign-out stays available when signed in");
+    } finally {
+      await page.close();
+    }
+  });
+
+  it("signed-in pairing shows only the public handle and never requests the external avatar", async () => {
+    const page = await open("/pair", { network: true, synthauth: true, settle: 800 });
+    try {
+      assert.ok(await waitFor(page, `document.querySelector(".auth-handle")?.textContent.trim() === "synthetic-tester"`), "the public handle is shown");
+      const panel = await page.evaluate(`document.getElementById("auth-panel").textContent.replace(/\\s+/g, " ").trim()`);
+      assert.match(panel, /synthetic-tester/);
+      assert.doesNotMatch(panel, FORBIDDEN_TEXT, "no provider profile fields in the account panel");
+      assert.doesNotMatch(panel, /github/i, "no provider tag beside the handle");
+      const avatar = await page.evaluate(`(() => { const a = document.querySelector("#auth-panel .auth-avatar");
+        return a ? { tag: a.tagName, hidden: a.getAttribute("aria-hidden"), text: a.textContent.trim() } : null; })()`);
+      assert.deepEqual(avatar, { tag: "SPAN", hidden: "true", text: "SY" }, "a local initials avatar, decorative only");
+      assert.equal(page.requests.some((u) => u.includes("avatar.invalid")), false, "the external avatar URL is never requested");
+      assert.deepEqual(sameHostOnly(page), [new URL(base).host], "every request stays on this host");
+    } finally {
+      await page.close();
+    }
+  });
+
+  it("signed-in legacy watch shows only the public handle and never requests the external avatar", async () => {
+    const page = await open("/legacy-watch", { network: true, synthauth: true, settle: 800 });
+    try {
+      assert.ok(await waitFor(page, `document.querySelector(".auth-user-pill")?.textContent.includes("synthetic-tester")`), "the public handle is shown");
+      const pill = await page.evaluate(`document.querySelector(".auth-user-pill").textContent.replace(/\\s+/g, " ").trim()`);
+      assert.doesNotMatch(pill, FORBIDDEN_TEXT, "no provider profile fields in the identity pill");
+      const avatar = await page.evaluate(`(() => { const a = document.querySelector(".auth-user-pill .auth-avatar");
+        return a ? { tag: a.tagName, hidden: a.getAttribute("aria-hidden"), text: a.textContent.trim() } : null; })()`);
+      assert.deepEqual(avatar, { tag: "SPAN", hidden: "true", text: "SY" }, "a local initials avatar, decorative only");
+      assert.equal(page.requests.some((u) => u.includes("avatar.invalid")), false, "the external avatar URL is never requested");
+      assert.deepEqual(sameHostOnly(page), [new URL(base).host], "every request stays on this host");
+    } finally {
+      await page.close();
+    }
+  });
+
+  it("anonymous watch offers no sign-out, calls no logout and receives no cookie", async () => {
+    const logoutsBefore = logoutRequests.length;
+    const page = await open("/?stream=synth-1", { network: true, settle: 1500 });
+    try {
+      assert.ok(await waitFor(page, `document.readyState === "complete"`));
+      assert.equal(await page.evaluate(`[...document.querySelectorAll("button, a")].some((b) => /sign out/i.test(b.textContent))`), false, "no sign-out affordance for a visitor");
+      assert.equal(page.requests.some((u) => u.includes("/auth/logout")), false, "anonymous watch never calls sign-out");
+      assert.equal(logoutRequests.length, logoutsBefore, "the hub saw no logout from this visit");
+      assert.deepEqual((await page.cookies()).filter((c) => c.name !== "synthauth"), [], "no cookie is set for a visitor");
+    } finally {
+      await page.close();
     }
   });
 });

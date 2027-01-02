@@ -2,28 +2,17 @@
 
 ## Brand Direction
 
-MUDcast uses a **clean, familiar modern streaming-directory standard** anchored by a dark ANSI terminal hero, crisp terminal-prompt SVG wordmark, and restrained broadcast signal cues. It is completely independent of Dark Pawns' brand and built to earn immediate trust from both MUD players (including blind/screen-reader users) and MUD administrators/developers.
+The spectator experience should feel like opening a MUD client. The transcript is the main event. Keep it selectable, let ANSI carry the game’s voice, and reserve the pixel lettering for the MUDcast logo. Directory artwork stays in the directory.
 
-Reference comp: `.impeccable/mocks/decision/canon.png` (approved).
+Use the split prompt wordmark throughout. A blue chevron and underscore frame the amber Jersey 10 lettering (`>MUDcast_`). Keep the cursor still. Use the compact `>_` mark for favicons and avatars. Keep navigation order and footer links consistent. The shared source lives in `apps/shared/chrome.mjs` and `apps/shared/chrome.css`. After editing, run `node scripts/stage-site.mjs --sync-pair` and `node scripts/sync-clip-chrome.mjs --write`. The staging tests check the embedded copies.
 
 ## Color Tokens (3 First-Class Themes)
 
-All themes meet WCAG AA (≥ 4.5:1 body text) and High Contrast meets WCAG AAA (≥ 7:1).
+Target WCAG AA (≥ 4.5:1 body text) and target WCAG AAA (≥ 7:1) in High Contrast.
 
-### 1. Dark Mode (Default — `data-theme="dark"`)
-- `--bg`: `#0f172a` (deep navy-slate ground)
-- `--surface`: `#1e293b` (elevated slate cards & panels)
-- `--surface-elevated`: `#263348` (hover / active rows)
-- `--terminal-bg`: `#080d18` (crisp ANSI terminal stage)
-- `--border`: `#334155` (subtle 1px hairline)
-- `--border-strong`: `#475569`
-- `--ink`: `#f8fafc` (primary text)
-- `--ink-muted`: `#94a3b8` (secondary text)
-- `--accent`: `#3b82f6` (crisp primary action blue)
-- `--accent-hover`: `#2563eb`
-- `--accent-ink`: `#ffffff`
-- `--live`: `#ef4444` (on-air tally red)
-- `--verified`: `#10b981` (verified MUD emerald)
+### Dark mode
+
+Use the near-black ground (`#090e13`), navy header (`#0c131c`) and thin blue-gray rules (`#334b60`). Amber (`#ffc461`) marks the wordmark, current page and primary actions. Use dark text on amber. Blue (`#65afff`) identifies links. See `apps/web/src/styles/tokens.css` for the app palette.
 
 ### 2. First-Class Light Mode (`data-theme="light"`, `prefers-color-scheme: light`)
 Designed as an authentic daylight & anti-halation accessibility mode (no harsh glare, crisp slate ink):
@@ -32,7 +21,7 @@ Designed as an authentic daylight & anti-halation accessibility mode (no harsh g
 - `--surface-elevated`: `#f1f5f9`
 - `--terminal-bg`: `#0f172a` (crisp dark terminal inset with optional light-terminal toggle)
 - `--border`: `#cbd5e1`
-- `--border-strong`: `#94a3b8`
+- `--border-strong`: `#6d8191` (field borders need at least 3:1)
 - `--ink`: `#0f172a`
 - `--ink-muted`: `#475569`
 - `--accent`: `#2563eb`
@@ -56,13 +45,10 @@ Designed as an authentic daylight & anti-halation accessibility mode (no harsh g
 - `--live`: `#ff4d4d`
 - `--verified`: `#00ff88`
 
-## Typography
+## Typography and layout
 
-- **UI / Display:** Clean geometric/humanist sans (`Inter`, `system-ui`, `-apple-system`, `Segoe UI`, sans-serif) with `font-variant-numeric: tabular-nums` for viewer counts, delays, and timestamps.
-- **Terminal / Code / Badges:** Crisp monospace (`JetBrains Mono`, `Fira Code`, `ui-monospace`, `SFMono-Regular`, `Menlo`, `Consolas`, monospace).
-- **Wordmark:** Canonical `28×26` SVG icon ([`assets/logo.svg`](assets/logo.svg)) — a rounded terminal frame with `>_` inside and **two concentric RSS/cast broadcast waves** radiating from the top-right corner (`viewBox="0 0 28 26"`, `stroke="#3b82f6"` / `currentColor`) + bold `MUDcast` wordmark (never Unicode emoji, never omit the broadcast waves).
-
-## Layout & Accessibility Floor
-
-- **First viewport:** Full-width top navigation bar (Wordmark, `Live` / `Clips` / `MUDs` / `Dev Kit`, Dark/Light/High Contrast switcher, Auth + `Go Live` CTA), main `<mudcast-player>` terminal stage (left, ~70% width on desktop) paired with a scannable `Live Channels` sidebar (right, ~30% width), and `Recent Clips` / `Supports MUDcast` / `Admin Badges` below.
-- **Accessibility:** Skip links (`Skip to terminal`, `Skip to live channels`), full keyboard tab/arrow navigation, visible 3px focus rings, `prefers-reduced-motion: reduce` support, selectable UTF-8 text everywhere, zero untrusted `innerHTML`.
+- Use Fira Sans with system fallbacks for reading, navigation, labels and forms. Keep Starlight’s search, guide navigation and page outline around a comfortable reading column.
+- Use Fira Mono with monospace fallbacks for the transcript, codes, commands and technical values. Keep an adjustable size, preserve whitespace and allow a compact HUD on phones.
+- Use the shared pixel SVG in the header. The standalone mark is in [assets/logo.svg](assets/logo.svg).
+- Keep Watch, Clips, MUDs and Docs in the main navigation. Keep Community in the docs sidebar and footer. Keep Dev Kit, downloads, contribution and legal links available through the footer. Keep the viewer free of decorative banners.
+- Check phones down to 320 CSS pixels and test keyboard focus, reduced motion, contrast and zoom. Use text for status, even where color reinforces it. Preserve skip links, Pause and Catch Up, speech and privacy disclosures.

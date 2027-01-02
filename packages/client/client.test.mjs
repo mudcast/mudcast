@@ -93,6 +93,25 @@ test('failed delivery stops capture and stop() retries the same batch', async ()
   assert.equal(calls.at(-1).body.frames[0].code, 'x');
 });
 
+test('stop() retry after an unconfirmed exit batch resends only that batch, byte-identical', async () => {
+  let exitDown = true;
+  const { cast, calls } = make((call) => {
+    if (exitDown && call.body.frames?.[0]?.code === 'x') throw new Error('offline');
+  });
+  await cast.start({ consent: true });
+  cast.writeOutput('one');
+  assert.deepEqual(await cast.stop(), { confirmed: false });
+  const exitAttempts = calls.filter((c) => c.body.frames?.[0]?.code === 'x');
+  assert.ok(exitAttempts.length >= 2, 'first stop retried the exit batch within its attempts');
+  assert.equal(new Set(exitAttempts.map((c) => c.raw)).size, 1, 'every attempt resent the identical exit batch');
+  const lostExit = exitAttempts.at(-1).raw;
+  const before = calls.length;
+  exitDown = false;
+  assert.deepEqual(await cast.stop(), { confirmed: true });
+  assert.equal(calls.length, before + 1, 'retry sends the kept exit batch once and mints no second exit frame');
+  assert.equal(calls.at(-1).raw, lostExit);
+});
+
 test('panic jumps a hung batch and is unconfirmed until a matching ack', async () => {
   let mode = 'ok';
   const { cast, calls } = make((call) => {
@@ -189,6 +208,26 @@ test('regression: explicit delaySec 0 is sent on the wire (hub minimum still app
   await cast.start({ consent: true });
   assert.equal(calls[0].body.hello.meta.delay_sec, 0);
   await cast.stop();
+});
+
+test('pairing discloses requested delay (explicit 0, default, custom) and privacy metadata', async () => {
+  for (const [options, want] of [
+    [{ delaySec: 5, privacyMode: 'heuristic', allowClips: true }, { delay_sec: 5, privacy_mode: 'heuristic', allow_clips: true, allow_vod: false }],
+    [{ delaySec: 0 }, { delay_sec: 0, privacy_mode: 'none', allow_clips: false, allow_vod: false }],
+    [{}, { delay_sec: 30, privacy_mode: 'none', allow_clips: false, allow_vod: false }],
+  ]) {
+    const { cast, calls } = make((call) => {
+      if (call.url.endsWith('/v1/device/code')) {
+        return reply({ device_code: 'd', user_code: 'ABC-123', verification_uri: 'http://127.0.0.1:1/pair', expires_in: 60, interval: 1 });
+      }
+    }, options);
+    await cast.pair({ consent: true }); // resolves after POST /v1/device/code, before any polling
+    const body = calls[0].body;
+    for (const [k, v] of Object.entries(want)) assert.equal(body[k], v, `${k} for ${JSON.stringify(options)}`);
+    assert.ok(Object.hasOwn(body, 'delay_sec'), 'delay_sec always present on pairing request');
+    assert.equal(body.verified_mud, undefined);
+    await cast.panic();
+  }
 });
 
 test('unsafe verification URL is rejected', async () => {

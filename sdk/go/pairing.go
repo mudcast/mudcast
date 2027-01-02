@@ -20,18 +20,96 @@ import (
 // are hints for that page only: the hub normalises them, never treats
 // VerifiedMUD as evidence of origin, and enforces its own delay policy
 // at ingest regardless of the claimed DelaySec.
+//
+// Visibility is likewise a hint: "unlisted" asks the pairing page to
+// pre-select the unlisted choice, anything else pre-selects public. The
+// broadcaster decides in the browser at approval; the approved value is
+// returned in DeviceTokenResponse.Visibility and the hub binds it to the
+// ingest grant, never to the producer's hello.
 type DeviceCodeRequest struct {
 	MUD             string `json:"mud,omitempty"`
 	MUDName         string `json:"mud_name,omitempty"`
 	Character       string `json:"character,omitempty"`
 	Title           string `json:"title,omitempty"`
 	BroadcasterType string `json:"broadcaster_type,omitempty"`
-	DelaySec        int    `json:"delay_sec,omitempty"`
+	// DelaySec is the requested publication delay in seconds, not the
+	// enforced delay (the hub applies hub and MUD minimums and reports
+	// effective_delay_sec at ingest). DelaySec presence matters on the
+	// pairing page: omitted means undisclosed, explicit 0 requests zero
+	// streamer delay. Set DelaySecSet (or leave DelaySec nonzero) to emit
+	// delay_sec; a plain DelaySec: 0 without DelaySecSet is still omitted
+	// to preserve the pre-existing struct marshalling shape.
+	DelaySec    int    `json:"delay_sec,omitempty"`
+	DelaySecSet bool   `json:"-"` // emit delay_sec even when DelaySec is 0
+	PrivacyMode string `json:"privacy_mode,omitempty"`
+	VerifiedMUD bool   `json:"verified_mud,omitempty"`
+	AllowClips  bool   `json:"allow_clips,omitempty"`
+	AllowVOD    bool   `json:"allow_vod,omitempty"`
+	GMCP        bool   `json:"gmcp,omitempty"`
+	Visibility  string `json:"visibility,omitempty"`
+}
+
+type deviceCodeRequestJSON struct {
+	MUD             string `json:"mud,omitempty"`
+	MUDName         string `json:"mud_name,omitempty"`
+	Character       string `json:"character,omitempty"`
+	Title           string `json:"title,omitempty"`
+	BroadcasterType string `json:"broadcaster_type,omitempty"`
+	DelaySec        *int   `json:"delay_sec,omitempty"`
 	PrivacyMode     string `json:"privacy_mode,omitempty"`
 	VerifiedMUD     bool   `json:"verified_mud,omitempty"`
 	AllowClips      bool   `json:"allow_clips,omitempty"`
 	AllowVOD        bool   `json:"allow_vod,omitempty"`
 	GMCP            bool   `json:"gmcp,omitempty"`
+	Visibility      string `json:"visibility,omitempty"`
+}
+
+// MarshalJSON emits delay_sec only when explicitly set or nonzero.
+func (r DeviceCodeRequest) MarshalJSON() ([]byte, error) {
+	w := deviceCodeRequestJSON{
+		MUD:             r.MUD,
+		MUDName:         r.MUDName,
+		Character:       r.Character,
+		Title:           r.Title,
+		BroadcasterType: r.BroadcasterType,
+		PrivacyMode:     r.PrivacyMode,
+		VerifiedMUD:     r.VerifiedMUD,
+		AllowClips:      r.AllowClips,
+		AllowVOD:        r.AllowVOD,
+		GMCP:            r.GMCP,
+		Visibility:      r.Visibility,
+	}
+	if r.DelaySecSet || r.DelaySec != 0 {
+		v := r.DelaySec
+		w.DelaySec = &v
+	}
+	return json.Marshal(w)
+}
+
+// UnmarshalJSON records whether delay_sec was present, including explicit 0.
+func (r *DeviceCodeRequest) UnmarshalJSON(data []byte) error {
+	var w deviceCodeRequestJSON
+	if err := json.Unmarshal(data, &w); err != nil {
+		return err
+	}
+	*r = DeviceCodeRequest{
+		MUD:             w.MUD,
+		MUDName:         w.MUDName,
+		Character:       w.Character,
+		Title:           w.Title,
+		BroadcasterType: w.BroadcasterType,
+		PrivacyMode:     w.PrivacyMode,
+		VerifiedMUD:     w.VerifiedMUD,
+		AllowClips:      w.AllowClips,
+		AllowVOD:        w.AllowVOD,
+		GMCP:            w.GMCP,
+		Visibility:      w.Visibility,
+	}
+	if w.DelaySec != nil {
+		r.DelaySec = *w.DelaySec
+		r.DelaySecSet = true
+	}
+	return nil
 }
 
 // DeviceCodeResponse is returned by POST /v1/device/code.
@@ -50,12 +128,15 @@ type DeviceTokenRequest struct {
 }
 
 // DeviceTokenResponse is returned by POST /v1/device/token on HTTP 200 or RFC 8628 HTTP 400 error responses.
+// On success, Visibility is the visibility the broadcaster approved (public |
+// unlisted); absent on an older hub means public.
 type DeviceTokenResponse struct {
 	AccessToken      string `json:"access_token,omitempty"`
 	TokenType        string `json:"token_type,omitempty"`
 	Broadcaster      string `json:"broadcaster,omitempty"`
 	StreamID         string `json:"stream_id,omitempty"`
 	ExpiresIn        int    `json:"expires_in,omitempty"`
+	Visibility       string `json:"visibility,omitempty"`
 	Error            string `json:"error,omitempty"`
 	ErrorDescription string `json:"error_description,omitempty"`
 }

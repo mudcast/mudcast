@@ -40,7 +40,79 @@ func badgeStore(t *testing.T) *directory.FileStore {
 			t.Fatal(err)
 		}
 	}
+	listMUD(t, s, "market", "rival", "open")
 	return s
+}
+
+// Badge needles for a MUD that is in the directory but not listed: every
+// resolution tier (slug, domain, Telnet endpoint) must read as unknown, and
+// no stream may light it, while a listed record lights as before.
+func TestBadgeGatesUnlistedRecords(t *testing.T) {
+	s, err := directory.OpenFileStore(filepath.Join(t.TempDir(), "d.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.UpsertMUD(directory.MUDRecord{
+		Slug: "market", Domain: "market.example", Name: "Market MUD",
+		Telnet: "play.market.example:4000", TelnetTLS: "play.market.example:7778",
+		Verified: true, SupportsMUDcast: true, PlayersOnline: 12,
+		LastCrawled: badgeCrawledAt, UpdatedAt: badgeCrawledAt, PolicyCheckedAt: badgeCheckedAt,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	needles := []string{"market", "MARKET.EXAMPLE", "play.market.example:4000", "play.market.example:7778"}
+	claims := []string{"market", "market.example", "play.market.example:4000"}
+	unlisted := func(t *testing.T) {
+		t.Helper()
+		h := New(Config{Directory: s})
+		for i, mud := range claims {
+			registerBadgeStream(t, h, fmt.Sprintf("g%d", i), mud)
+		}
+		for _, needle := range needles {
+			for _, style := range []string{"flat", "broadcast"} {
+				body := badgeSVG(t, h, needle, "style="+style)
+				if strings.Contains(body, "LIVE") || strings.Contains(body, "policy_checked_at") || strings.Contains(body, "verified") {
+					t.Errorf("unlisted badge %q (%s) leaks the record or its streams:\n%s", needle, style, body)
+				}
+				for _, want := range []string{`data-mudcast-status="unlisted"`, `data-last-crawled=""`, "<desc>status: unlisted; last_crawled: unknown (unlisted)</desc>"} {
+					if !strings.Contains(body, want) {
+						t.Errorf("unlisted badge %q (%s) lacks %q:\n%s", needle, style, want, body)
+					}
+				}
+			}
+		}
+	}
+	t.Run("pending", unlisted)
+	if _, err := s.ReviewMUD("market", directory.StatusHidden, "zach", badgeCheckedAt); err != nil {
+		t.Fatal(err)
+	}
+	t.Run("hidden", unlisted)
+	if _, err := s.ReviewMUD("market", directory.StatusListed, "zach", badgeCheckedAt); err != nil {
+		t.Fatal(err)
+	}
+	t.Run("listed", func(t *testing.T) {
+		h := New(Config{Directory: s})
+		registerBadgeStream(t, h, "g9", "market.example")
+		if body := badgeSVG(t, h, "market"); !badgeIsLive(body) {
+			t.Fatalf("listed badge not live after re-listing:\n%s", body)
+		}
+	})
+
+	// Precedence: when a listed record resolves to the needle (here by name)
+	// and an unlisted record does too, the listed one keeps the badge lit
+	// exactly as before the lifecycle existed.
+	if err := s.UpsertMUD(directory.MUDRecord{Slug: "realm", Name: "Avalon", Domain: "realm.example"}); err != nil {
+		t.Fatal(err)
+	}
+	listMUD(t, s, "realm")
+	if err := s.UpsertMUD(directory.MUDRecord{Slug: "copy", Name: "Avalon", Domain: "copy.example"}); err != nil {
+		t.Fatal(err)
+	}
+	h := New(Config{Directory: s})
+	registerBadgeStream(t, h, "g10", "realm.example")
+	if body := badgeSVG(t, h, "avalon"); !badgeIsLive(body) {
+		t.Fatalf("listed name match suppressed by an unlisted record:\n%s", body)
+	}
 }
 
 // badgeSVG fetches the badge for needle (the path segment), with an optional

@@ -76,11 +76,15 @@ export interface MudInfo {
   live_streams?: number;
 }
 
+/**
+ * The only identity field the UI keeps from /auth/me: the public handle.
+ * Provider-side profile data (display name, avatar URL, provider subject,
+ * email) is never read or rendered here, so no remote profile image is
+ * ever requested and no provider name is shown as the user's name.
+ * The stable private provider principal stays server-side for enforcement.
+ */
 export interface AuthUser {
   handle?: string;
-  display_name?: string;
-  avatar_url?: string;
-  provider?: string;
 }
 
 export interface AuthMeResponse {

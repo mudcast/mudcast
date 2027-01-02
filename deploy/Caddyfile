@@ -8,6 +8,12 @@
 # X-Forwarded-For only when the TCP peer is this Caddy on loopback. The header_up lines below
 # REPLACE any client-supplied X-Forwarded-For with Caddy's own view of the remote address, so a
 # visitor cannot spoof their address to the rate limiter.
+#
+# Access logging is intentionally OFF (hosted privacy policy: no access log, no
+# analytics/beacon, no per-viewer history). Do not add a `log` directive here;
+# scripts/ops-retention.py check fails on an active one. Aggregate network
+# counts, if ever enabled at the provider, stay provider-side aggregates:
+# no beacon and no per-user export from this file.
 
 www.mudcast.org {
 	redir https://mudcast.org{uri} permanent

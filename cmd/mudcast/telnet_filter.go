@@ -83,6 +83,14 @@ var privateLinePattern = regexp.MustCompile(strings.Join([]string{
 	`\bwhispers?\b`,
 	`\bpages? you\b`,
 	`\byou page\b`,
+	// Sender-side page echo, past tense: PennMUSH "You paged Bob with 'x'" (also
+	// "You paged Bob and Carol with 'x'") and Evennia "You paged Bob with: 'x'."
+	// (tell is an alias of page). Evennia's page/last echoes the message as
+	// "You last paged Bob:<message>". Without this the outgoing half of a private
+	// conversation published after the delay.
+	`\byou (last )?paged\b`,
+	// PennMUSH pose page (page Bob=:waves) sender echo.
+	`^long distance to\b`,
 	`\bpages ?[:,]`,
 	`\byou reply\b`,
 	`\breplies to you\b`,
@@ -587,7 +595,7 @@ func (f *TelnetFilter) flushLine(events *[]FilterEvent, endedByNewline bool) {
 
 	if f.privateLines > 0 {
 		f.privateLines--
-		if strings.HasSuffix(strings.TrimSpace(part), string(f.privateQuote)) {
+		if closesQuote(part, f.privateQuote) {
 			f.privateLines = 0
 		}
 		return
@@ -616,10 +624,28 @@ func (f *TelnetFilter) notePrivateContinuation(line string) {
 			i++
 		}
 	}
-	if i < 0 || (i < len(line)-1 && line[len(line)-1] == line[i]) {
+	if i < 0 {
+		return
+	}
+	// Only a quote after the opening one closes the message; an opening quote
+	// that ends the line means the message wraps onto the next line.
+	if closesQuote(line[i+1:], line[i]) {
 		return
 	}
 	f.privateQuote, f.privateLines = line[i], maxPrivateContinuation
+}
+
+// closesQuote reports whether a line ends with the closing quote q, allowing
+// one trailing punctuation mark after it: Evennia echoes pages as
+// "You paged Bob with: 'x'.", whose quote is closed even though the line ends
+// in a period. A quote that only opens (the message wraps) does not close.
+func closesQuote(line string, q byte) bool {
+	line = strings.TrimSpace(line)
+	if strings.HasSuffix(line, string(q)) {
+		return true
+	}
+	return len(line) >= 2 && line[len(line)-2] == q &&
+		strings.IndexByte(".,!?;:)]", line[len(line)-1]) >= 0
 }
 
 func parseAllowlistedGMCP(raw []byte, encoding string) (string, json.RawMessage, bool) {

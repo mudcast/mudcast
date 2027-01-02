@@ -6,9 +6,11 @@ banner:
 ---
 
 :::caution[This is a draft]
-MUDcast is pre-release software. These are **proposed** community rules for a
-small hosted service. They may change before anything is offered to the
-public. Last edited 31 December 2026.
+MUDcast is pre-release software. These are the owner-approved community
+rules for the hosted service, adopted here while deployment checks remain
+pending (see the [privacy notice](/docs/privacy/)). They may change before
+anything is offered to the public, and are not legal advice. Last edited
+1 January 2027.
 :::
 
 ## What these cover
@@ -23,6 +25,9 @@ allow.
 
 ## Using the service
 
+- You must be **13 or older**, or the higher minimum age where you live, to
+  use the hosted service. We do not collect date of birth — do not send one
+  in email or on streams.
 - Follow the law and the rules of the MUD you play. A MUD may ban or limit
   streaming.
 - Keep your account and pairing tokens to yourself. You are responsible for
@@ -60,7 +65,9 @@ You keep whatever rights you have in your own content. By broadcasting, you
 give the service permission to send, delay, store, show and make available
 your stream and its title and details, including as clips and preview cards
 where your settings allow. That permission is only for running the service.
-Removing something from the hub does not remove copies others already made.
+We never sell your data, target advertising with it, or train AI on
+broadcasts without your separate explicit permission. Removing something
+from the hub does not remove copies others already made.
 
 Only broadcast what you have the right to share. Game text, maps and art may
 belong to a MUD or its authors. Streaming them through MUDcast does not give
@@ -88,7 +95,11 @@ without advance notice. A verified MUD can also ask the hub to stop
 particular streams of its game.
 
 The operator cannot watch everything and does not promise to catch or remove
-every problem. No formal appeal process has been set up yet.
+every problem. You may appeal a moderation decision by email to
+[privacy@mudcast.org](mailto:privacy@mudcast.org); appeals are decided by a
+human. We aim to acknowledge within 7 days and aim to resolve within
+30 days. See the [privacy notice](/docs/privacy/) for how requests and
+retention work.
 
 ## Reporting a problem or your rights
 
@@ -96,7 +107,7 @@ You can ask for review of content that breaks these rules, exposes private
 information, or uses your work without permission. Say what and where it is
 (a clip or stream link), and why.
 
-Send privacy and removal requests to [privacy@mudcast.org](mailto:privacy@mudcast.org). Keep credentials and private logs out of reports. The process for formal copyright and other rights claims is still under review.
+Send privacy, removal and appeal requests to [privacy@mudcast.org](mailto:privacy@mudcast.org). Keep credentials, private logs and date of birth out of reports. The process for formal copyright and other rights claims is still under review.
 
 For conduct reports, follow the private route in the Code of Conduct. Report
 security vulnerabilities only through GitHub's

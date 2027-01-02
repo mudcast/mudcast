@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="en" data-mode="2">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Watch lab · MUDcast</title>
+<style>
+*{box-sizing:border-box}html{color-scheme:dark;--bg:#0c1017;--panel:#101824;--line:#354661;--fg:#e1e6eb;--dim:#a5b3c9;--gold:#ffca75;--blue:#86c9ff;--green:#87dfbf;--red:#ff938b;--accent:var(--gold)}
+body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.5 'Fira Mono',Consolas,monospace}
+a,button{color:inherit;text-decoration:none}button,select{font:inherit;cursor:pointer;background:transparent;border:0;padding:0 10px;min-height:44px}
+button:hover,a:hover,select:hover{color:var(--accent);text-decoration:underline}button:focus-visible,a:focus-visible,select:focus-visible,article:focus-visible{outline:2px solid var(--blue);outline-offset:-2px}
+header,nav,footer,.tools,.bar,.pick,.stats,.meter,.sidehead{display:flex;align-items:center}
+header{border-bottom:1px solid var(--line)}nav,main{width:min(1160px,94%);margin:auto}nav{gap:26px;min-height:74px}nav a{display:flex;align-items:center;min-height:44px}nav svg{width:154px;color:var(--gold);height:auto}
+nav a:first-child{margin-right:18px}nav a:nth-child(2){color:var(--accent);text-decoration:underline;text-underline-offset:9px}nav a:last-child{margin-left:auto;color:var(--accent)}
+main{margin-block:clamp(14px,4vh,48px) 24px}
+.bar{gap:16px;flex-wrap:wrap;padding:0 0 16px}h1{font-size:1.1rem;margin:0}small,.tools,.bar,aside,.stats,.pick{font-size:.875rem}
+.tag{color:var(--accent);font-weight:bold;letter-spacing:.07em;font-size:.76rem}
+.dim,.tools,.pick,small{color:var(--dim)}.right{margin-left:auto}
+.frame{border:1px solid var(--line);position:relative}
+article{padding:clamp(14px,2vw,28px);height:clamp(410px,55vh,730px);overflow:auto;font-size:var(--size,17px);line-height:1.56;scrollbar-color:var(--line) transparent;overflow-wrap:anywhere}
+p{margin:0;max-width:76ch}p+p{margin-top:.9em}strong,.blue{color:var(--blue)}.red{color:var(--red)}.green{color:var(--green)}.gold{color:var(--gold)}
+.stats{background:var(--panel);border-top:1px solid var(--line);gap:28px;padding:14px 24px;flex-wrap:wrap}
+.meter{gap:9px}i{display:block;width:8ch;height:12px;background:repeating-linear-gradient(to right,transparent 0 calc(10% - 2px),var(--panel) calc(10% - 2px) 10%),linear-gradient(to right,currentColor var(--fill,100%),var(--line) 0)}
+.tools{gap:5px;padding-block:8px;flex-wrap:wrap}.tools button:first-child{color:var(--accent);font-weight:bold;min-width:10ch;text-align:left}.tools input{min-width:65px;flex:1;accent-color:var(--accent)}output{font-variant-numeric:tabular-nums}
+aside{display:none}h2{font-size:.75rem;letter-spacing:.12em;color:var(--dim);margin:0 0 10px}
+footer{justify-content:center;padding:14px 0;border-top:1px solid var(--line);gap:20px;flex-wrap:wrap}.pick{gap:4px}.pick button[aria-pressed=true]{color:var(--bg);background:var(--accent);font-weight:bold}.pick button{padding-inline:16px}
+[data-mode="1"]{--bg:#0e0e10;--line:#37373b;--dim:#aeafb7;--accent:#f1f1ed;--blue:#aad7ff}
+[data-mode="1"] .frame{border-inline:0}[data-mode="1"] article{padding-inline:0;height:clamp(460px,61vh,780px)}
+[data-mode="1"] .stats{display:none}[data-mode="1"] main{max-width:950px}
+[data-mode="3"]{--bg:#0a1214;--panel:#0e1b1e;--line:#335154;--accent:#83efcc;--blue:#89dfe4}
+[data-mode="3"] .frame{display:grid;grid-template-columns:minmax(0,1fr) 255px;grid-template-rows:1fr auto}
+[data-mode="3"] article{grid-row:1/3;height:clamp(450px,57vh,780px)}
+[data-mode="3"] aside{display:block;background:var(--panel);border-left:1px solid var(--line);padding:24px;line-height:1.85}
+aside section+section{margin-top:22px;padding-top:18px;border-top:1px solid var(--line)}
+[data-mode="3"] .stats{border:0;border-left:1px solid var(--line);align-content:start;gap:15px;padding:24px 18px}
+[data-mode="3"] .meter{width:100%;justify-content:space-between}
+[data-mode="3"] .stats .right{display:none}
+@media(max-width:850px){.stats{gap:12px;padding:12px}.stats .right{display:none}nav{gap:14px}nav a:first-child{margin:0}nav svg{width:125px}i{width:5ch}}
+@media(max-width:700px){nav{font-size:13px;min-height:58px}nav a:nth-child(3),nav a:nth-child(4){display:none}nav svg{width:110px}
+.bar{gap:4px 12px}.bar .right{width:100%;margin:0}main{margin-block:12px}.tools{gap:0;font-size:13px}.tools button{padding:0 6px}.tools input{flex-basis:25%}
+[data-mode="3"] .frame{display:flex;flex-direction:column}[data-mode="3"] aside{display:flex;gap:12px;flex-wrap:wrap;padding:12px;border:0;border-top:1px solid var(--line);justify-content:space-between;font-size:12px}
+aside section+section{padding:0;margin:0;border:0}aside section:last-child{display:none}
+.stats,[data-mode="3"] .stats{order:1;padding:9px;gap:4px;justify-content:space-between;border-left:0;font-size:12px}.meter,[data-mode="3"] .meter{width:auto;flex-direction:column;gap:3px}i{width:100%;height:7px}
+article,[data-mode="1"] article,[data-mode="3"] article{font-size:var(--size,15px);height:46dvh;min-height:280px}
+footer{gap:7px;padding:8px 0}.pick{font-size:12px}.pick button{padding:0 8px}h1{font-size:1rem}}
+
+.character,[data-mode="2"] .identity,[data-mode="2"] .exits,
+[data-mode="2"] .stats .right{display:none}
+[data-mode="2"] .frame{
+ display:grid;grid-template-columns:minmax(0,1fr) clamp(240px,22vw,288px);
+ grid-template-areas:"log info" "vitals vitals"
+}
+[data-mode="2"] article{grid-area:log;height:clamp(455px,55vh,680px)}
+[data-mode="2"] .stats{grid-area:vitals}
+[data-mode="2"] aside{
+ display:block;grid-area:info;background:var(--panel);
+ border-left:1px solid var(--line);padding:24px;line-height:1.8
+}
+[data-mode="2"] .character{display:block}
+.character strong{font-size:1.25rem}
+[data-mode="2"] .character+section{border-color:var(--line)}
+@media(max-width:940px){
+ [data-mode="2"] .frame{grid-template-columns:1fr;grid-template-areas:"info" "log" "vitals"}
+ [data-mode="2"] aside{display:grid;grid-template-columns:1fr 1fr;gap:10px;padding:10px 14px;border:0;border-bottom:1px solid var(--line);line-height:1.45}
+ [data-mode="2"] aside section{margin:0;padding:0;border:0}
+ [data-mode="2"] aside section:last-child{display:none}
+ [data-mode="2"] aside h2{margin:0 0 3px;font-size:.6875rem}
+ .character strong{font-size:inherit}
+ [data-mode="2"] article{height:clamp(260px,44dvh,550px)}
+ [data-mode="2"] .bar .right{width:auto;margin-left:auto}
+}
+@media(min-width:1600px){
+ [data-mode="2"] main,[data-mode="2"] nav{width:min(1350px,90%)}
+ [data-mode="2"] article{font-size:var(--size,20px)}
+ [data-mode="2"] aside,[data-mode="2"] .stats{font-size:1rem}
+}
+</style>
+<header><nav aria-label="Main"><a href="/" aria-label="MUDcast home"><svg class="mc-brand-icon" width="174" height="32" viewBox="0 0 189 35" aria-hidden="true" shape-rendering="crispEdges"><path fill="var(--mc-pixel, #509eff)" transform="translate(0 6) scale(3.25)" d="M0 0H2V1H3V2H4V3H5V4H4V5H3V6H2V7H0V6H1V5H2V4H3V3H2V2H1V1H0Z"/><path fill="var(--mc-word, #ffc461)" transform="translate(-18 -1.5)" d="M54.4 19.0H51.8V16.4H49.2V32.0H44.0V6.0H49.2V8.6H51.8V11.2H54.4V13.8H57.0V11.2H59.6V8.6H62.2V6.0H67.4V32.0H62.2V16.4H59.6V19.0H57.0V21.6H54.4ZM80.4 24.2H83.0V6.0H88.2V29.4H85.6V32.0H72.6V29.4H70.0V6.0H75.2V24.2H77.8V26.8H80.4ZM90.8 6.0H106.4V8.6H109.0V29.4H106.4V32.0H90.8ZM101.2 24.2H103.8V13.8H101.2V11.2H96.0V26.8H101.2ZM124.6 24.2H129.8V29.4H127.2V32.0H114.2V29.4H111.6V13.8H114.2V11.2H127.2V13.8H129.8V19.0H124.6V16.4H116.8V26.8H124.6ZM135.0 29.4H132.4V21.6H135.0V19.0H145.4V16.4H132.4V13.8H135.0V11.2H148.0V13.8H150.6V32.0H145.4V29.4H142.8V32.0H135.0ZM137.6 26.8H145.4V24.2H137.6ZM155.8 29.4H153.2V26.8H163.6V24.2H155.8V21.6H153.2V13.8H155.8V11.2H166.2V13.8H168.8V16.4H158.4V19.0H166.2V21.6H168.8V29.4H166.2V32.0H155.8ZM171.4 13.8H174.0V8.6H176.6V6.0H179.2V13.8H184.4V19.0H179.2V26.8H184.4V32.0H176.6V29.4H174.0V19.0H171.4Z"/><path fill="var(--mc-pixel, #509eff)" transform="translate(172 25.625) scale(3.25)" d="M0 0h5v1.5H0Z"/></svg></a><a href="/">Watch</a><a href="/?view=clips">Clips</a><a href="/?view=muds">MUDs</a><a href="/docs/">Docs</a><a href="/pair">Go live ↗</a></nav></header>
+<main>
+<div class="bar"><span class="tag">▷ SAMPLE</span><h1>Dark Pawns</h1><span class="dim identity">Aidan · Level 10 thief</span><span class="right dim">Scripted replay</span></div>
+<div class="frame">
+<article tabindex="0" aria-label="Game transcript"></article>
+<div class="stats"><div class="meter red">HP <span id="health"></span><i></i></div><div class="meter blue">MP 100/100<i></i></div><div class="meter green">MV 102/110<i style="--fill:90%"></i></div><span class="right" id="state"></span></div>
+<aside aria-label="Details"><section class="character"><h2>CHARACTER</h2><strong>Aidan</strong><div>Level 10 thief</div></section><section><h2 id="combat">OPPONENT</h2><div class="gold">A city guard</div><span id="enemy"></span></section><section class="exits"><h2>EXITS</h2>North · East<br>South · West</section><section><h2>EQUIPPED</h2>Steel dagger<br>Leather jerkin<br>Lock picks</section></aside>
+</div>
+<div class="tools"><button id="play">▶ Play</button><button id="reset">Restart</button><input type="range" aria-label="Replay time in seconds" min="0" max="24" value="12"><output></output><select aria-label="Replay speed"><option value="1">1×</option><option value="2">2×</option><option value="0.5">½×</option></select><button id="size" aria-label="Cycle text size">Aa</button></div>
+<footer><small>Compare layouts</small><div class="pick" role="group" aria-label="Watch layout"><button>1 Text</button><button>2 Status</button><button>3 Split</button></div></footer>
+</main>
+<script>
+const $=s=>document.querySelector(s), picks=[...document.querySelectorAll('.pick button')],range=$('input'),screenText=$('article');
+const events=[
+[0,'<p><strong>Market Square</strong><br>This busy square lies in the heart of the city. Travelers come from miles around to drink from the magical fountain here and explore the splendors of the surrounding streets.<br><span class="green">[ Exits: north east south west ]</span></p>'],
+[0,'<p>A large fountain carved from blue-streaked marble is here, bubbling merrily.<br><span class="gold">A city guard</span> patrols the square.</p>'],
+[3,'<p><span class="dim">122H 100M 102V &gt;</span></p>'],
+[5,'<p>You slip behind the city guard and <b class="gold">backstab</b> him!'],
+[8,'<br><span class="red">The city guard wounds you with a slash.</span>'],
+[10,'<br>You pierce the city guard hard.'],
+[12,'<br>The city guard barely misses you.'],
+[15,'<br><span class="red">The city guard hits you hard.</span>'],
+[18,'<br>You dodge the city guard’s slash.'],
+[20,'<br>You pierce the city guard <b class="gold">very hard</b>!'],
+[22,'<br>The city guard flees north.'],
+[24,'<p><span class="green">You gain 120 experience points.</span></p>']];
+let timer,scale=0,previous;
+function layout(n){const pinned=screenText.scrollHeight-screenText.scrollTop-screenText.clientHeight<5;document.documentElement.dataset.mode=n;picks.forEach((b,i)=>b.setAttribute('aria-pressed',i+1===n));history.replaceState(null,'','#'+n);if(pinned)screenText.scrollTop=screenText.scrollHeight}
+picks.forEach((b,i)=>b.onclick=()=>layout(i+1));layout([1,2,3].includes(+location.hash.slice(1))?+location.hash.slice(1):2)
+function stop(){clearInterval(timer);timer=null;$('#play').textContent=+range.value===24?'↻ Replay':'▶ Play'}
+function draw(){
+ const t=+range.value,hp=t>=15?98:t>=8?112:122;
+ const end=screenText.scrollHeight-screenText.scrollTop-screenText.clientHeight<5;
+ const html=events.filter(([at])=>at<=t).map(([,html])=>html).join('')+(t>=5||t<3?'<p class="dim">'+hp+'H 100M 102V &gt;</p>':'');
+ if(previous!==html){screenText.innerHTML=html;previous=html;if(end)screenText.scrollTop=screenText.scrollHeight;}
+ $('#health').textContent=hp+'/122';$('.red i').style.setProperty('--fill',Math.round(hp/12.2)*10+'%');
+ $('#state').textContent=t<5?'Standing':t<22?'Fighting · city guard':'Standing';
+ $('#combat').textContent=t<5?'NEARBY':t<22?'OPPONENT':'LAST OPPONENT';
+ $('#enemy').textContent=t<5?'Watching':t<10?'Wounded':t<20?'Hurt':t<22?'Badly hurt':'Fled north';
+ $('output').textContent='0:'+String(t).padStart(2,'0')+' / 0:24';if(t===24)stop()
+}
+function start(){if(+range.value===24){range.value=0;draw()}$('#play').textContent='Ⅱ Pause';timer=setInterval(()=>{range.stepUp();draw()},1000/+$('select').value)}
+$('#play').onclick=()=>timer?stop():start();$('#reset').onclick=()=>{range.value=0;stop();draw()};
+range.oninput=()=>{stop();draw()};$('select').onchange=()=>{if(timer){stop();start()}};
+$('#size').onclick=()=>{scale=(scale+1)%3;screenText.style.setProperty('--size',['','22px','25px'][scale])};
+draw()
+</script></html>

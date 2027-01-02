@@ -269,6 +269,12 @@ func (d *webhookDispatcher) EmitStreamLive(summary mudcast.StreamSummary, public
 	if d == nil {
 		return
 	}
+	// stream.live announces a broadcast to third parties. An unlisted stream is
+	// never announced: the hub's flush already holds it back, and this guard
+	// keeps any other caller from doing so by mistake.
+	if summary.Visibility == mudcast.VisibilityUnlisted {
+		return
+	}
 	// Location is left out: a map mask applied while the job is queued could not
 	// recall it. summary is a copy, so the caller's value is unchanged.
 	summary.RoomName, summary.ZoneName = "", ""
@@ -341,6 +347,10 @@ func (d *webhookDispatcher) EmitClipCreated(rec directory.ClipRecord, mudName, c
 // emitClipCreated is EmitClipCreated with a delivery-time permission check.
 func (d *webhookDispatcher) emitClipCreated(allow func() bool, rec directory.ClipRecord, mudName, clipURL, cardPNGURL string, ts time.Time, slug string) {
 	if d == nil {
+		return
+	}
+	// An unlisted clip inherits its stream's visibility and is never announced.
+	if rec.Unlisted {
 		return
 	}
 	mudLabel := mudName

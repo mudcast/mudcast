@@ -106,6 +106,7 @@ func TestAdmissionBadgeMatchingAndLabel(t *testing.T) {
 	if err := store.UpsertMUD(directory.MUDRecord{Slug: "market", Domain: "market.example", Name: "Market"}); err != nil {
 		t.Fatal(err)
 	}
+	listMUD(t, store, "market")
 	h := New(Config{Directory: store})
 	meta := testMeta("other", 0, true)
 	meta.MUD, meta.MUDName, meta.Slug = "elsewhere.example", "Market", "market"

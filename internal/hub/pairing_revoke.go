@@ -23,13 +23,13 @@ func (h *Hub) handleDeviceRevoke(w http.ResponseWriter, r *http.Request) {
 	}
 	tok, hasBearer := extractBearerToken(r)
 	if !hasBearer {
-		w.Header().Set("WWW-Authenticate", `Bearer [REDACTED]"mudcast"`)
+		w.Header().Set("WWW-Authenticate", `Bearer realm="mudcast"`)
 		writeJSONError(w, http.StatusUnauthorized, "unauthorized", "bearer token required", false)
 		return
 	}
 	grant, ok := h.pairing.ValidateToken(tok)
 	if !ok {
-		w.Header().Set("WWW-Authenticate", `Bearer [REDACTED]"mudcast", error="invalid_token"`)
+		w.Header().Set("WWW-Authenticate", `Bearer realm="mudcast", error="invalid_token"`)
 		writeJSONError(w, http.StatusUnauthorized, "unauthorized", "invalid or expired bearer token", false)
 		return
 	}

@@ -126,6 +126,10 @@
       outline-offset: 2px;
     }
 
+    .skip-link:hover {
+      color: var(--accent-ink);
+    }
+
     @media (prefers-reduced-motion: reduce) {
       *, *::before, *::after {
         transition: none !important;
@@ -242,6 +246,9 @@
     .btn-primary:hover:not(:disabled) {
       background: var(--accent-action-hover);
       border-color: var(--accent-action-hover);
+      /* Anchors styled as primary buttons keep their dark ink on the amber
+         hover; the global a:hover link blue is 1.3:1 on it. */
+      color: var(--accent-ink);
     }
 
     .main-wrap {
@@ -435,12 +442,28 @@
     }
 
     .auth-avatar {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
       width: 34px;
       height: 34px;
       border-radius: 50%;
       border: 1px solid var(--border-strong);
-      object-fit: cover;
+      background: var(--surface-alt);
+      color: var(--ink);
+      font-family: var(--font-mono);
+      font-size: 0.8rem;
+      font-weight: 700;
+      line-height: 1;
       flex-shrink: 0;
+    }
+
+    @media (forced-colors: active) {
+      .auth-avatar {
+        border-color: CanvasText;
+        background: Canvas;
+        color: CanvasText;
+      }
     }
 
     .auth-handle {
@@ -448,19 +471,6 @@
       font-size: 0.92rem;
       font-weight: 700;
       color: var(--ink);
-    }
-
-    .auth-provider-tag {
-      display: inline-block;
-      margin-left: 0.4rem;
-      padding: 0.1rem 0.4rem;
-      border: 1px solid var(--border-strong);
-      border-radius: var(--radius);
-      font-family: var(--font-mono);
-      font-size: 0.7rem;
-      text-transform: uppercase;
-      letter-spacing: 0.05em;
-      color: var(--ink-muted);
     }
 
     .auth-providers {
@@ -514,6 +524,72 @@
       margin-bottom: 1rem;
     }
 
+    /* Who can find the broadcast: two native radios, each with its consequence.
+       The choice itself is the state; the border and tint only reinforce it. */
+    .visibility-field {
+      display: flex;
+      flex-direction: column;
+      gap: 0.5rem;
+      margin: 0 0 0.75rem;
+      padding: 0;
+      border: 0;
+      min-width: 0;
+    }
+
+    .visibility-field legend {
+      padding: 0;
+      margin-bottom: 0.35rem;
+    }
+
+    .visibility-option {
+      display: flex;
+      align-items: flex-start;
+      gap: 0.65rem;
+      padding: 0.65rem 0.8rem;
+      border: 1px solid var(--border-strong);
+      border-radius: var(--radius);
+      background: var(--surface);
+      cursor: pointer;
+      transition: background 120ms ease, border-color 120ms ease;
+    }
+
+    .visibility-option:has(input:checked) {
+      border-color: var(--accent);
+      background: var(--surface-elevated);
+    }
+
+    .visibility-option:has(input:focus-visible) {
+      outline: 3px solid var(--focus);
+      outline-offset: 3px;
+    }
+
+    .visibility-option input[type="radio"] {
+      width: 22px;
+      height: 22px;
+      flex: 0 0 auto;
+      margin: 0.15rem 0 0;
+      accent-color: var(--accent-action);
+      cursor: pointer;
+    }
+
+    .visibility-option label {
+      display: flex;
+      flex-direction: column;
+      gap: 0.15rem;
+      cursor: pointer;
+    }
+
+    .visibility-name {
+      font-weight: 600;
+      color: var(--ink);
+    }
+
+    .visibility-desc {
+      font-size: 0.9rem;
+      line-height: 1.5;
+      color: var(--ink-muted);
+    }
+
     @media (max-width: 520px) {
       .page {
         padding: 2rem 0 2.75rem;
@@ -543,7 +619,8 @@
     }
 
     @media (pointer: coarse) {
-      .consent-field input[type="checkbox"] {
+      .consent-field input[type="checkbox"],
+      .visibility-option input[type="radio"] {
         width: 26px;
         height: 26px;
       }
@@ -993,6 +1070,8 @@
           <button type="button" id="denied-restart-btn" class="btn hidden">Start a new pairing flow</button>
         </div>
         <div id="status-info" class="hint hidden" role="status" aria-live="polite" style="margin-top: 0.75rem;"></div>
+        <!-- Ticks every second, so it must not be a live region: the start and end are announced instead. -->
+        <div id="rate-limit-note" class="hint hidden" style="margin-top: 0.75rem;"></div>
         <div id="status-announcer" class="sr-only" aria-live="polite" aria-atomic="true"></div>
 
         <section id="auth-panel" class="auth-panel hidden" aria-label="Account status"></section>
@@ -1000,7 +1079,9 @@
         <section id="confirm-panel" class="confirm-box hidden" aria-labelledby="confirm-heading">
           <h2 id="confirm-heading" class="section-heading" tabindex="-1" aria-describedby="next-step">Check the broadcast details</h2>
           <p class="hint" style="margin-bottom: 0.9rem;">
-            Only approve if you started this yourself and recognize the game and character. Your client reports these details.
+            Only approve if you started this yourself and recognize the game and character. MUD, character, title and delay
+            above are unverified claims reported by whoever requested the code, not checked by this hub. Approve only a code
+            currently shown by the client you started on this hub. Then choose who can find the broadcast. <a href="/docs/privacy/">Privacy notice</a>.
           </p>
 
 
@@ -1055,6 +1136,34 @@
               </p>
             </div>
             <div id="oauth-required-notice" class="alert alert-error hidden" role="note"></div>
+            <fieldset class="visibility-field" id="visibility-field">
+              <legend class="label">Who can find this broadcast</legend>
+              <div class="visibility-option">
+                <input
+                  type="radio"
+                  id="visibility-public"
+                  name="visibility"
+                  value="public"
+                  checked
+                />
+                <label for="visibility-public">
+                  <span class="visibility-name">Public</span>
+                  <span class="visibility-desc">Anyone can watch. While it is live, it is listed on this hub's Watch page and public stream list.</span>
+                </label>
+              </div>
+              <div class="visibility-option">
+                <input
+                  type="radio"
+                  id="visibility-unlisted"
+                  name="visibility"
+                  value="unlisted"
+                />
+                <label for="visibility-unlisted">
+                  <span class="visibility-name">Unlisted</span>
+                  <span class="visibility-desc">Anyone with the link can watch. It stays off the Watch page, the stream list, clips and channel announcements. Anyone you share the link with can pass it on.</span>
+                </label>
+              </div>
+            </fieldset>
             <div class="field consent-field">
               <input
                 type="checkbox"
@@ -1067,7 +1176,7 @@
                 <label class="consent-label" for="consent-checkbox">
                   I recognize this MUD client, game, and character, and I allow it to stream this broadcast for up to 24 hours.
                 </label>
-                <p id="consent-hint" class="hint">Tick this box to turn on the approve button.</p>
+                <p id="consent-hint" class="hint">Approve only a code currently shown by the client you started on this hub. Ticking this box turns on the approve button.</p>
               </div>
             </div>
             <div class="row-actions">
@@ -1083,10 +1192,13 @@
             Go back to your MUD client. It can now start streaming. Stream ID:
             <strong id="approved-stream-id" class="mono"></strong>
           </p>
+          <p id="approved-visibility-note" class="hint" style="margin: 0 0 0.75rem;"></p>
           <div class="row-actions">
             <a id="watch-link" class="btn btn-primary" href="/">Watch your stream</a>
+            <button type="button" id="copy-link-btn" class="btn hidden">Copy share link</button>
             <button type="button" id="pair-another-btn" class="btn">Connect another client</button>
           </div>
+          <p id="copy-link-status" class="hint hidden" style="margin: 0.5rem 0 0;"></p>
         </section>
 
         <p class="footer-note">
@@ -1125,6 +1237,7 @@
     const codeInput = document.getElementById("user-code");
     const statusError = document.getElementById("status-error");
     const statusInfo = document.getElementById("status-info");
+    const rateLimitNote = document.getElementById("rate-limit-note");
     const confirmPanel = document.getElementById("confirm-panel");
     const approveForm = document.getElementById("approve-form");
     const approveBtn = document.getElementById("approve-btn");
@@ -1136,11 +1249,16 @@
     const oauthRequiredNotice = document.getElementById("oauth-required-notice");
     const successPanel = document.getElementById("success-panel");
     const approvedStreamId = document.getElementById("approved-stream-id");
+    const approvedVisibilityNote = document.getElementById("approved-visibility-note");
     const watchLink = document.getElementById("watch-link");
+    const copyLinkBtn = document.getElementById("copy-link-btn");
+    const copyLinkStatus = document.getElementById("copy-link-status");
     const pairAnotherBtn = document.getElementById("pair-another-btn");
 
     const nextStep = document.getElementById("next-step");
     const consentField = document.querySelector(".consent-field");
+    const visibilityField = document.getElementById("visibility-field");
+    const visibilityInputs = visibilityField ? [...visibilityField.querySelectorAll('input[name="visibility"]')] : [];
     const confirmHeading = document.getElementById("confirm-heading");
     const confirmSigninBlock = document.getElementById("confirm-signin-block");
     const confirmSigninActions = document.getElementById("confirm-signin-actions");
@@ -1167,6 +1285,7 @@
     let expiryWarned = false;
     let expiryTimer = null;
     let expiresAtMs = 0;
+    let approvedVisibility = "";
     let authState = {
       loaded: false,
       authenticated: false,
@@ -1238,6 +1357,33 @@
       return !authState.authenticated && !authState.dev_fallback && authState.providers.length > 0;
     }
 
+    // Who can find the broadcast. Public is the default; unlisted is link-only.
+    // The client may hint (lookup "visibility"), but only an exact unlisted
+    // hint pre-selects it, and the person approving always makes the choice.
+    // Each option's own text states its consequence, so the control needs no
+    // separate live-region announcement: a screen reader reads the selected
+    // row as the selection moves onto it.
+    const VISIBILITY_PUBLIC = "public";
+    const VISIBILITY_UNLISTED = "unlisted";
+
+    function selectedVisibility() {
+      const checked = visibilityInputs.find((input) => input.checked);
+      return checked && checked.value === VISIBILITY_UNLISTED ? VISIBILITY_UNLISTED : VISIBILITY_PUBLIC;
+    }
+
+    function preselectVisibility(hint) {
+      const want = typeof hint === "string" && hint.trim().toLowerCase() === VISIBILITY_UNLISTED
+        ? VISIBILITY_UNLISTED
+        : VISIBILITY_PUBLIC;
+      for (const input of visibilityInputs) {
+        input.checked = input.value === want;
+      }
+    }
+
+    function resetVisibilityChoice() {
+      preselectVisibility("");
+    }
+
     // Single gate for the Approve button: explicit consent, sign-in
     // state, and code expiry. Never disables a focused button without
     // first moving focus to the pairing summary heading.
@@ -1273,9 +1419,10 @@
       } else if (reviewing && consentCheckbox.checked) {
         next = "Now press Approve & go live.";
       } else if (reviewing) {
-        next = "Check the details below, tick the box, then press Approve & go live.";
+        next = "Check the details below, choose who can find it, tick the box, then press Approve & go live.";
       }
-      nextStep.textContent = next;
+      // Called every second during a countdown: leave unchanged text alone.
+      if (nextStep.textContent !== next) nextStep.textContent = next;
     }
 
     function markFieldInvalid(input, hintId) {
@@ -1345,6 +1492,17 @@
       return `/auth/${encodeURIComponent(provider)}/login?return_to=${encodeURIComponent(buildReturnTo())}`;
     }
 
+    function initialsForHandle(handle) {
+      const parts = String(handle || "").trim().split(/\s+/).filter(Boolean);
+      if (!parts.length) return "?";
+      if (parts.length >= 2) return (parts[0][0] + parts[1][0]).toUpperCase();
+      return parts[0].slice(0, 2).toUpperCase();
+    }
+
+    function publicHandleOf(user) {
+      return typeof user?.handle === "string" && user.handle.trim() ? user.handle.trim() : "";
+    }
+
     function safeRelativeOrHttpUrl(raw) {
       if (!raw || typeof raw !== "string") return "/";
       const trimmed = raw.trim();
@@ -1385,14 +1543,9 @@
 
         verifiedHandleDisplay.textContent = "";
         const handleStrong = document.createElement("strong");
-        handleStrong.textContent = authState.user.handle || authState.user.display_name || "Signed-in user";
+        handleStrong.textContent = publicHandleOf(authState.user) || "Signed-in user";
         verifiedHandleDisplay.appendChild(document.createTextNode("Streaming as: "));
         verifiedHandleDisplay.appendChild(handleStrong);
-        const via = document.createElement("span");
-        via.className = "hint";
-        via.style.color = "inherit";
-        via.textContent = `(signed in with ${providerLabel(authState.user.provider)})`;
-        verifiedHandleDisplay.appendChild(via);
         verifiedHandleDisplay.classList.remove("hidden");
 
         confirmSigninBlock.classList.add("hidden");
@@ -1443,27 +1596,21 @@
         const identity = document.createElement("div");
         identity.className = "auth-identity";
 
-        const safeAvatar = safeHttpUrl(authState.user.avatar_url);
-        if (safeAvatar) {
-          const img = document.createElement("img");
-          img.className = "auth-avatar";
-          img.src = safeAvatar;
-          img.alt = "";
-          identity.appendChild(img);
-        }
+        // Public handle only: no provider profile image is loaded, and no
+        // provider display name or provider tag is shown. The local initials
+        // avatar is decorative; the handle text carries the accessible name.
+        const displayHandle = publicHandleOf(authState.user) || "Authenticated";
+        const avatar = document.createElement("span");
+        avatar.className = "auth-avatar";
+        avatar.setAttribute("aria-hidden", "true");
+        avatar.textContent = initialsForHandle(displayHandle);
+        identity.appendChild(avatar);
 
         const textWrap = document.createElement("div");
         const handleEl = document.createElement("span");
         handleEl.className = "auth-handle";
-        handleEl.textContent = authState.user.handle || authState.user.display_name || "Authenticated";
+        handleEl.textContent = displayHandle;
         textWrap.appendChild(handleEl);
-
-        if (authState.user.provider) {
-          const tag = document.createElement("span");
-          tag.className = "auth-provider-tag";
-          tag.textContent = providerLabel(authState.user.provider);
-          textWrap.appendChild(tag);
-        }
 
         const sub = document.createElement("p");
         sub.className = "hint";
@@ -1551,12 +1698,17 @@
           authState = { loaded: true, authenticated: false, providers: [], dev_fallback: false, user: null };
         } else {
           const data = await resp.json();
+          // Keep only the public handle: provider profile fields are dropped
+          // here so they are never retained or rendered by this page.
+          const rawHandle = data?.user?.handle;
           authState = {
             loaded: true,
             authenticated: Boolean(data?.authenticated),
             providers: Array.isArray(data?.providers) ? data.providers.filter((p) => typeof p === "string" && p) : [],
             dev_fallback: Boolean(data?.dev_fallback),
-            user: data?.user && typeof data.user === "object" ? data.user : null,
+            user: data?.authenticated && data?.user && typeof data.user === "object"
+              ? { handle: typeof rawHandle === "string" ? rawHandle : undefined }
+              : null,
           };
         }
       } catch {
@@ -1658,6 +1810,7 @@
       pairingDenied = false;
       rateLimitedUntilMs = 0;
       if (rateLimitTimer !== null) { clearInterval(rateLimitTimer); rateLimitTimer = null; }
+      rateLimitNote.classList.add("hidden");
       deniedRestartBtn.classList.add("hidden");
     }
 
@@ -1670,13 +1823,13 @@
         if (rem <= 0) {
           if (rateLimitTimer !== null) { clearInterval(rateLimitTimer); rateLimitTimer = null; }
           rateLimitedUntilMs = 0;
-          statusInfo.classList.add("hidden");
+          rateLimitNote.classList.add("hidden");
           lookupBtn.disabled = false;
           updateApproveState();
           announcePolite("You can try pairing again now.");
           return;
         }
-        showInfo(`Too many pairing attempts. Try again in ${rem} seconds.`);
+        showRateLimit(rem);
         updateApproveState();
       };
       tick();
@@ -1685,6 +1838,13 @@
       rateLimitTimer = setInterval(tick, 1000);
     }
 
+
+    // Visible countdown only. Callers announce it once with announcePolite.
+    function showRateLimit(seconds) {
+      statusInfo.classList.add("hidden");
+      rateLimitNote.textContent = `Too many pairing attempts. Try again in ${seconds} seconds.`;
+      rateLimitNote.classList.remove("hidden");
+    }
 
     function showInfo(msg) {
       statusInfo.textContent = msg;
@@ -1706,6 +1866,23 @@
       if (value === true) return "Allowed";
       if (value === false) return "Off";
       return "Not disclosed by client";
+    }
+
+    // Pairing shows a requested delay claim, never the enforced delay: hello and
+    // hub/MUD minimums settle effective_delay_sec at ingest. Absent (null or
+    // omitted, e.g. legacy client or older hub response shape) is never shown as 0.
+    function formatDelayDisclosure(delaySec, hubMinDelaySec) {
+      const hubMin = typeof hubMinDelaySec === "number" && Number.isFinite(hubMinDelaySec)
+        ? Math.max(0, Math.floor(hubMinDelaySec))
+        : 0;
+      const floorNote = hubMin > 0
+        ? `hub minimum ${hubMin}s applies and game policy may require more`
+        : "hub or game minimums may raise the effective delay";
+      if (typeof delaySec !== "number" || !Number.isFinite(delaySec)) {
+        return `Not disclosed by client (${floorNote})`;
+      }
+      const requested = Math.max(0, Math.floor(delaySec));
+      return `${requested}s requested (client-reported, not guaranteed; ${floorNote})`;
     }
 
     function formatRemaining(sec) {
@@ -1737,7 +1914,8 @@
 
     async function lookupCode(rawCode) {
       if (Date.now() < rateLimitedUntilMs) {
-        showInfo(`Too many pairing attempts. Try again in ${Math.ceil((rateLimitedUntilMs - Date.now()) / 1000)} seconds.`);
+        showRateLimit(Math.ceil((rateLimitedUntilMs - Date.now()) / 1000));
+        announcePolite(rateLimitNote.textContent);
         return;
       }
       pairingDenied = false;
@@ -1751,6 +1929,8 @@
       expiresAtMs = 0;
       expiryWarned = false;
       consentCheckbox.checked = false;
+      approvedVisibility = "";
+      resetVisibilityChoice();
       updateApproveState();
 
       if (!normalized) {
@@ -1807,15 +1987,15 @@
         detailCharacter.textContent = data.character || "Unspecified character";
         detailTitle.textContent = data.title || "Untitled broadcast";
         detailHub.textContent = window.location.host || "This hub";
-        detailDelay.textContent = typeof data.delay_sec === "number" && Number.isFinite(data.delay_sec)
-          ? `${Math.max(0, Math.floor(data.delay_sec))}s (client-reported)`
-          : "Not disclosed by client";
+        detailDelay.textContent = formatDelayDisclosure(data.delay_sec, data.hub_min_delay_sec);
         const privacyMode = typeof data.privacy_mode === "string" ? data.privacy_mode.trim().toLowerCase() : "";
         detailPrivacy.textContent = privacyMode ? `${privacyMode} (client-reported)` : "Not disclosed by client";
         detailVerified.textContent = data.verified_mud === true ? "Yes" : "No — not verified by this hub";
         detailClips.textContent = disclosureBool(data.allow_clips);
         detailVod.textContent = disclosureBool(data.allow_vod);
         detailGmcp.textContent = disclosureBool(data.gmcp);
+        // The client's hint only pre-selects; both options stay visible either way.
+        preselectVisibility(data.visibility);
 
         const expiresIn = typeof data.expires_in === "number" ? data.expires_in : 0;
         expiresAtMs = Date.now() + expiresIn * 1000;
@@ -1838,7 +2018,10 @@
         statusError.focus();
       } finally {
         lookupBtn.disabled = Date.now() < rateLimitedUntilMs;
-        if (lookupHadFocus && document.activeElement === document.body) {
+        if (lookupHadFocus && lookupBtn.disabled && [document.body, lookupBtn].includes(document.activeElement)) {
+          // Rate limited: the button cannot hold focus, so use the field beside it.
+          codeInput.focus({ preventScroll: true });
+        } else if (lookupHadFocus && document.activeElement === document.body) {
           lookupBtn.focus({ preventScroll: true });
         }
       }
@@ -1902,6 +2085,7 @@
           body: JSON.stringify({
             user_code: activeCode,
             broadcaster: handle,
+            visibility: selectedVisibility(),
           }),
         });
         const data = await resp.json().catch(() => ({}));
@@ -1936,6 +2120,10 @@
         confirmPanel.classList.add("hidden");
         approvedStreamId.textContent = data.stream_id || "";
         watchLink.href = safeRelativeOrHttpUrl(data.watch_url);
+        // The hub's answer is what counts; an older hub that names no
+        // visibility approved a public stream.
+        approvedVisibility = data.visibility === VISIBILITY_UNLISTED ? VISIBILITY_UNLISTED : VISIBILITY_PUBLIC;
+        renderApprovedVisibility();
         successPanel.classList.remove("hidden");
         watchLink.focus();
       } catch (err) {
@@ -1956,12 +2144,38 @@
       }
     });
 
+    function renderApprovedVisibility() {
+      copyLinkStatus.classList.add("hidden");
+      copyLinkStatus.textContent = "";
+      if (approvedVisibility === VISIBILITY_UNLISTED) {
+        approvedVisibilityNote.textContent = "Unlisted: only people with this link can watch. It is not on Watch, the stream list, clips or channel announcements. Anyone you give the link to can pass it on.";
+        copyLinkBtn.classList.remove("hidden");
+      } else {
+        approvedVisibilityNote.textContent = "Public: anyone can watch, and the stream is listed on Watch while it is live.";
+        copyLinkBtn.classList.add("hidden");
+      }
+    }
+
+    copyLinkBtn.addEventListener("click", async () => {
+      const url = watchLink.href;
+      copyLinkStatus.classList.remove("hidden");
+      try {
+        await navigator.clipboard.writeText(url);
+        copyLinkStatus.textContent = "Share link copied. Anyone with it can watch.";
+      } catch {
+        copyLinkStatus.textContent = `Could not copy automatically. Your share link: ${url}`;
+      }
+      announcePolite(copyLinkStatus.textContent);
+    });
+
     deniedRestartBtn.addEventListener("click", () => {
       resetDeniedAndRateLimit();
       stopExpiryTimer();
       activeCode = "";
       expiresAtMs = 0;
       consentCheckbox.checked = false;
+      approvedVisibility = "";
+      resetVisibilityChoice();
       codeInput.value = "";
       confirmPanel.classList.add("hidden");
       clearError();
@@ -1976,6 +2190,8 @@
       activeCode = "";
       expiresAtMs = 0;
       consentCheckbox.checked = false;
+      approvedVisibility = "";
+      resetVisibilityChoice();
       confirmPanel.classList.add("hidden");
       clearError();
       statusInfo.classList.add("hidden");
@@ -1989,6 +2205,8 @@
       activeCode = "";
       expiresAtMs = 0;
       consentCheckbox.checked = false;
+      approvedVisibility = "";
+      resetVisibilityChoice();
       codeInput.value = "";
       successPanel.classList.add("hidden");
       clearError();

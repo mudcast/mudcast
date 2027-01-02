@@ -1,0 +1,13 @@
+{
+  "format": 1,
+  "note": "Older mudcast-server binaries that deploy/rollback/rollback_launch.py may start, by SHA-256, with the policy each was rehearsed under. A binary not listed here is refused: serve the static site with the hub stopped until it has been rehearsed (deploy/README.md, Rehearsal with the real previous binary) and added here with its evidence. read_only (default true): -read-only must be in effect in the arguments, because the release enforces no moderation block and -read-only is what closes pairing, ingest, clip saves and MUD verification. full_stop: never start it; set when -read-only did not suffice in its rehearsal.",
+  "releases": {
+    "d665a32573929a2be41024d7b9b671a608056e163b38377d34dece32ffcd92f1": {
+      "read_only": true,
+      "full_stop": false,
+      "rehearsed": "2027-01-01",
+      "evidence": "NOTES/rollback-rehearsal-receipt.md",
+      "note": "the release before operator blocks, the listing lifecycle, unlisted streams and declaration checks (go1.26.9, static, CGO_ENABLED=0); it starts on a version 2 blocks.json without a word, lists unlisted clips, publishes pending and hidden listings, enforces no block and has an operator socket with /debug/metrics only"
+    }
+  }
+}

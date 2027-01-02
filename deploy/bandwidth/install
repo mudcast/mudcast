@@ -1,0 +1,32 @@
+#!/bin/sh
+# Install as the current unprivileged account. No change to system crontabs.
+set -eu
+umask 077
+export LC_ALL=C
+cd "$(dirname "$0")"
+dir=$HOME/.local/state/mudcast-bandwidth
+mkdir -p "$dir" "$HOME/.local/bin"
+chmod 700 "$dir"
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+if ! crontab -l >"$tmp/current" 2>"$tmp/error"; then
+  grep -qx "no crontab for $(id -un)" "$tmp/error" || { cat "$tmp/error" >&2; exit 1; }
+fi
+bin="$HOME/.local/bin/mc-traffic"
+if [ -e "$bin" ] && ! grep -q 'mudcast-bandwidth' "$bin"; then
+  echo "Existing unrelated $bin left untouched" >&2
+  exit 1
+fi
+install -m 700 bandwidth.py "$dir/new"
+"$dir/new" sample
+mv "$dir/new" "$bin"
+line='*/5 * * * * umask 077 && "$HOME/.local/bin/mc-traffic" sample >/dev/null 2>>"$HOME/.local/state/mudcast-bandwidth/errors.log"'
+if ! grep -Fxq "$line" "$tmp/current"; then
+  if grep -qF '.local/bin/mc-traffic' "$tmp/current"; then
+    echo "Custom schedule already present. Left untouched." >&2
+    exit 1
+  fi
+  { cat "$tmp/current"; echo "$line"; } | crontab -
+fi
+crontab -l |grep -Fxq "$line"
+"$bin" status

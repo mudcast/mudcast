@@ -200,11 +200,15 @@ func (h *Hub) applyClientPolicy(hello *mudcast.HelloMessage) (attestResult, erro
 }
 
 // listedMUDs fails closed: an unreadable directory must not drop delay floors.
+// It returns every record whatever its listing status. A pending or hidden
+// listing still owns its slug and its policy still binds streams: hiding a
+// MUD removes it from public surfaces, it never relaxes its delay floor,
+// stop list or client-stream switch.
 func (h *Hub) listedMUDs() ([]directory.MUDRecord, error) {
 	if h.directory == nil {
 		return nil, nil
 	}
-	list, err := h.directory.ListMUDs(directory.MUDFilter{})
+	list, err := h.directory.ListMUDs(directory.MUDFilter{IncludeUnlisted: true})
 	if err != nil {
 		return nil, fmt.Errorf("hub: read mud directory: %w", err)
 	}

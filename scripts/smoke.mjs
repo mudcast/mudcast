@@ -43,6 +43,7 @@ const dataDir = mkdtempSync(join(tmpdir(), 'mudcast-smoke-'));
 const env = {
   ...process.env,
   MUDCAST_SESSION_SECRET: randomBytes(32).toString('hex'),
+  MUDCAST_IDENTITY_SECRET: randomBytes(32).toString('hex'),
   MUDCAST_GOOGLE_CLIENT_ID: 'smoke-client-id',
   MUDCAST_GOOGLE_CLIENT_SECRET: 'smoke-client-secret',
 };
@@ -110,6 +111,28 @@ async function main() {
   check('unforwarded access denied', raw.status === 403);
   const home = await get('/');
   check('GET / serves the Svelte app shell', home.status === 200 && /text\/html/.test(home.headers.get('content-type') || ''), `status ${home.status}`);
+
+  // /demo is the same staged shell, under one address.
+  const demo = await get('/demo');
+  check(
+    'GET /demo serves the staged app shell',
+    demo.status === 200 && /text\/html/.test(demo.headers.get('content-type') || '') && demo.body === readFileSync(join(web, 'index.html'), 'utf8'),
+    `status ${demo.status}`,
+  );
+  const demoHead = await get('/demo', { method: 'HEAD' });
+  check('HEAD /demo', demoHead.status === 200, `status ${demoHead.status}`);
+  for (const [from, to] of [['/demo/', '/demo'], ['/demo/?a=1&b=2', '/demo?a=1&b=2']]) {
+    const r = await get(from);
+    check(`GET ${from} redirects to ${to}`, r.status === 308 && r.headers.get('location') === to, `status ${r.status}, location ${r.headers.get('location')}`);
+  }
+  const demoChild = await get('/demo/missing');
+  check('GET /demo/missing is not found', demoChild.status === 404, `status ${demoChild.status}`);
+  const assets = [...demo.body.matchAll(/(?:src|href)="(\/assets\/[^"]+)"/g)].map((m) => m[1]);
+  check('/demo shell references root-absolute assets', assets.length > 0);
+  for (const path of assets) {
+    const r = await get(path);
+    check(`GET ${path} (used by /demo)`, r.status === 200, `status ${r.status}`);
+  }
 
   // /pair must serve web/pair.html (the Go route reads it from the web root).
   const pairSrc = readFileSync(resolve('web/pair.html'), 'utf8');

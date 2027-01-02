@@ -28,6 +28,7 @@ func TestMUDBadgeSVG(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("upsert mud: %v", err)
 	}
+	listMUD(t, store, "darkpawns")
 
 	h := New(Config{
 		Now:       func() time.Time { return now },
@@ -50,6 +51,9 @@ func TestMUDBadgeSVG(t *testing.T) {
 	}
 	if cors := resp.Header.Get("Access-Control-Allow-Origin"); cors != "" {
 		t.Fatalf("unexpected wildcard CORS: %q", cors)
+	}
+	if cc := resp.Header.Get("Cache-Control"); cc != "public, max-age=30" {
+		t.Fatalf("badge Cache-Control = %q, want public, max-age=30", cc)
 	}
 	rawBody, err := io.ReadAll(resp.Body)
 	if err != nil {

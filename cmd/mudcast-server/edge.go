@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/netip"
@@ -12,6 +13,12 @@ import (
 )
 
 const exampleSecret = "replace-with-openssl-rand-hex-32"
+
+// productionMinDelaySec is the publication delay floor -production refuses
+// to start below. The privacy notice promises at least 30 seconds; the unit
+// file and image pass it, and this check makes the promise independent of
+// them so a hand-run or staging production hub cannot open with 0 s.
+const productionMinDelaySec = 30
 
 // httpReadTimeout bounds a whole non-upgrade request read, as the server's
 // ReadTimeout used to. It is a variable so tests can shorten it. WebSocket
@@ -42,7 +49,7 @@ type edgeConfig struct {
 	host  string
 }
 
-func configureEdge(prod bool, proxy, origin string, requireAuth, dev bool) (edgeConfig, error) {
+func configureEdge(prod bool, proxy, origin string, requireAuth, dev bool, minDelay int) (edgeConfig, error) {
 	var e edgeConfig
 	if proxy != "" {
 		ip, err := netip.ParseAddr(proxy)
@@ -54,6 +61,9 @@ func configureEdge(prod bool, proxy, origin string, requireAuth, dev bool) (edge
 	if !prod {
 		return e, nil
 	}
+	if minDelay < productionMinDelaySec {
+		return e, fmt.Errorf("production requires -min-delay of at least %d seconds (got %d)", productionMinDelaySec, minDelay)
+	}
 	u, err := url.Parse(origin)
 	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || (u.Path != "" && u.Path != "/") {
 		return e, errors.New("production requires an HTTPS public-url origin")
@@ -62,8 +72,12 @@ func configureEdge(prod bool, proxy, origin string, requireAuth, dev bool) (edge
 		return e, errors.New("production requires -require-auth and -trusted-proxy, and forbids dev verification")
 	}
 	secret := strings.TrimSpace(os.Getenv("MUDCAST_SESSION_SECRET"))
-	if len(secret) < 32 || secret == exampleSecret {
-		return e, errors.New("production requires a unique random MUDCAST_SESSION_SECRET of at least 32 bytes")
+	if err := validateProductionSecret(secret); err != nil {
+		return e, err
+	}
+	identity := strings.TrimSpace(os.Getenv("MUDCAST_IDENTITY_SECRET"))
+	if err := validateIdentitySecret(identity, secret); err != nil {
+		return e, err
 	}
 	// Browsers and proxies omit the default port from Host.
 	e.host = strings.TrimSuffix(u.Host, ":443")
